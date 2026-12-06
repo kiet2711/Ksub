@@ -61,6 +61,13 @@ bool resolveHongguoFeedAutoNextOnBootstrap({
   required bool persistedSetting,
 }) => isDramaEpisodeMode && persistedSetting;
 
+/// Số tập preload trước theo chế độ: `HF` chỉ preload 1-2 tập (`N+1, N+2`),
+/// các chế độ `Local` và `HF+Local` giữ nguyên cửa sổ 5 tập (`N+1..N+5`).
+List<int> resolveHongguoFeedPreloadOffsets(String resolverEngine) =>
+    SettingsRepository.normalizeHongguoResolverEngine(resolverEngine) == 'hf'
+    ? const <int>[1, 2]
+    : const <int>[1, 2, 3, 4, 5];
+
 /// Hành động tự động bật phụ đề/lồng tiếng ngay khi mở Feed từ trang chi tiết phim.
 enum HongguoFeedInitialAction { none, vietsub, dubbing }
 
@@ -1855,8 +1862,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   /// Phân giải nguồn phát trực tiếp:
   /// - `Local`: lấy link CDN + key trên máy -> stream/giải mã trực tiếp
-  /// - `HF+Local`: lấy link CDN + key từ HF /api/play_info -> stream/giải mã trên máy
-  /// - `HF`: HF tải & giải mã sẵn MP4 -> lưu cache offline trên máy rồi phát
+  /// - `HF+Local`: lấy link CDN + key từ HF /gradio_api/run/get_play_info -> stream/giải mã trên máy
+  /// - `HF`: HF giải mã sẵn MP4 sạch rồi trả link để máy stream trực tiếp (không tải full)
   Future<HongguoFeedPreparedSource> _resolveEpisodeStreamSource(
     FeedDramaPageItem item, {
     bool bypassCache = false,
@@ -1892,8 +1899,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       }
     }
 
-    // 1. Kiểm tra cache offline hoàn chỉnh trên máy nếu có
-    if (!bypassCache || _resolverEngine == 'hf') {
+    // 1. Kiểm tra cache hoàn chỉnh trên máy nếu có
+    if (!bypassCache) {
       try {
         final cached = await VideoCacheManager.findCachedFile(
           url: '',
@@ -1914,19 +1921,17 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       } catch (_) {}
     }
 
-    // 2a. Chế độ HF (Tải Offline): Server HF tải & giải mã sẵn file MP4 sạch về cache máy.
+    // 2a. Chế độ HF: HF giải mã sẵn MP4 sạch trên server -> app stream trực tiếp (không tải full).
     if (_resolverEngine == 'hf') {
-      final localPath = await _resolver.downloadFromHfToCache(
-        seriesId: item.detail.seriesId,
-        vid: item.vid,
-        episodeIndex: item.episodeIndex,
+      final hfStream = await _resolver.resolveDecryptedStreamUrlFromHfApi(
+        item.vid,
       );
       return HongguoFeedPreparedSource(
-        url: localPath,
+        url: hfStream.url,
         vid: item.vid,
         seriesId: item.detail.seriesId,
         episodeIndex: item.episodeIndex,
-        isLocalFile: true,
+        headers: const <String, String>{},
       );
     }
 
@@ -2365,11 +2370,17 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       return;
     }
 
-    // 2. N+2, N+3, N+4: Nạp trước 1.5MB đầu vào FeedByteCacheServer (không tốn decoder)
-    for (final offset in const [2, 3, 4]) {
+    final preloadOffsets = resolveHongguoFeedPreloadOffsets(_resolverEngine);
+    final warmDelay = _resolverEngine == 'hf'
+        ? const Duration(milliseconds: 200)
+        : const Duration(milliseconds: 140);
+
+    // 2. HF chỉ nạp N+2; Local & HF+Local nạp N+2..N+4 vào FeedByteCacheServer
+    for (final offset in preloadOffsets) {
+      if (offset < 2 || offset > 4) continue;
       final targetIdx = currentIndex + offset;
       if (targetIdx >= _feedItems.length) break;
-      await Future<void>.delayed(const Duration(milliseconds: 140));
+      await Future<void>.delayed(warmDelay);
       if (!isStillCurrent() || cancelToken.isCancelled || _isPlayerBuffering) {
         return;
       }
@@ -2383,14 +2394,16 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       return;
     }
 
-    // 3. N+5: Nạp trước URL nguồn phát
-    final fifthNextIndex = currentIndex + 5;
-    if (fifthNextIndex < _feedItems.length) {
-      await _preloadNextPage(
-        fifthNextIndex,
-        warmStream: false,
-        cancelToken: cancelToken,
-      );
+    // 3. N+5 (chỉ Local & HF+Local): Nạp trước URL nguồn phát
+    if (preloadOffsets.contains(5)) {
+      final fifthNextIndex = currentIndex + 5;
+      if (fifthNextIndex < _feedItems.length) {
+        await _preloadNextPage(
+          fifthNextIndex,
+          warmStream: false,
+          cancelToken: cancelToken,
+        );
+      }
     }
   }
 
@@ -6869,60 +6882,98 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
       if (!shouldContinue() || itemToProcess.vid.isEmpty) return;
 
-      final videoInfo = await HongguoLocalEngine.resolveVideoInfo(
-        itemToProcess.vid,
-        preferLowest: true,
-      );
-      if (!shouldContinue()) return;
-      final streamUrl = videoInfo.realMainUrl;
-      if (streamUrl.isEmpty) return;
-
       final tempDir = await getTemporaryDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      tempMp4 = File(
-        '${tempDir.path}/pre_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
-      );
       tempAudio = File(
         '${tempDir.path}/pre_audio_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.m4a',
       );
 
-      if (videoInfo.isDrmProtected) {
-        final keyBytes = Uint8List.fromList(
-          hex.decode(videoInfo.contentKeyHex),
-        );
-        final remote = HongguoRemoteVideo(url: streamUrl, contentKey: keyBytes);
-        try {
-          await remote.streamDecryptedToFile(tempMp4);
-        } finally {
-          remote.close();
-        }
-      } else {
-        final headers = NetworkHeaderHelper.getHeadersForUrl(streamUrl);
-        await MultiThreadDownloader.downloadFile(
-          url: streamUrl,
-          outputFile: tempMp4,
-          headers: headers,
-          concurrency: 4,
-        );
-      }
-
-      if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) return;
-
-      await AudioExtractor.extractAudio(
-        videoPath: tempMp4.path,
-        outputPath: tempAudio.path,
-      );
-
-      final preRealDurationMs =
-          await HongguoLocalEngine.resolveEffectiveDurationMs(
-            localFilePath: tempAudio.path,
-            vid: itemToProcess.vid,
-            videoInfo: videoInfo,
+      HongguoVideoInfo? videoInfo;
+      int preRealDurationMs;
+      if (_resolverEngine == 'hf') {
+        final mediaKey = _mediaKey(itemToProcess);
+        final cachedSrc = _preloadedSources[mediaKey];
+        String hfUrl =
+            (cachedSrc != null &&
+                cachedSrc.isFresh &&
+                !cachedSrc.isLocalFile &&
+                cachedSrc.decryptionKey == null &&
+                cachedSrc.url.startsWith('http'))
+            ? cachedSrc.url
+            : '';
+        var hfDurMs = cachedSrc?.videoInfo?.durationMs ?? 0;
+        if (hfUrl.isEmpty) {
+          final stream = await _resolver.resolveDecryptedStreamUrlFromHfApi(
+            itemToProcess.vid,
           );
+          hfUrl = stream.url;
+          hfDurMs = stream.durationMs;
+        }
+        if (!shouldContinue()) return;
+        tempMp4 = File(
+          '${tempDir.path}/pre_hf_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
+        );
+        await _extractAudioFromCleanHfUrl(
+          hfUrl,
+          outputAudioPath: tempAudio.path,
+          fallbackTempMp4: tempMp4,
+        );
+        if (!shouldContinue()) return;
+        preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
+          localFilePath: tempAudio.path,
+          vid: itemToProcess.vid,
+          apiDurationRaw: hfDurMs > 0 ? hfDurMs : null,
+        );
+      } else {
+        videoInfo = await HongguoLocalEngine.resolveVideoInfo(
+          itemToProcess.vid,
+          preferLowest: true,
+        );
+        if (!shouldContinue()) return;
+        final streamUrl = videoInfo.realMainUrl;
+        if (streamUrl.isEmpty) return;
 
-      try {
-        if (tempMp4.existsSync()) await tempMp4.delete();
-      } catch (_) {}
+        tempMp4 = File(
+          '${tempDir.path}/pre_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
+        );
+
+        if (videoInfo.isDrmProtected) {
+          final keyBytes = Uint8List.fromList(
+            hex.decode(videoInfo.contentKeyHex),
+          );
+          final remote = HongguoRemoteVideo(url: streamUrl, contentKey: keyBytes);
+          try {
+            await remote.streamDecryptedToFile(tempMp4);
+          } finally {
+            remote.close();
+          }
+        } else {
+          final headers = NetworkHeaderHelper.getHeadersForUrl(streamUrl);
+          await MultiThreadDownloader.downloadFile(
+            url: streamUrl,
+            outputFile: tempMp4,
+            headers: headers,
+            concurrency: 4,
+          );
+        }
+
+        if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) return;
+
+        await AudioExtractor.extractAudio(
+          videoPath: tempMp4.path,
+          outputPath: tempAudio.path,
+        );
+
+        preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
+          localFilePath: tempAudio.path,
+          vid: itemToProcess.vid,
+          videoInfo: videoInfo,
+        );
+
+        try {
+          if (tempMp4.existsSync()) await tempMp4.delete();
+        } catch (_) {}
+      }
 
       if (!tempAudio.existsSync() || tempAudio.lengthSync() < 1024) return;
 
@@ -7560,14 +7611,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       _translatingWithTts = enableTts;
       _translationProgress = 0.05;
       _translationStatus = _resolverEngine == 'hf'
-          ? 'Đang chuẩn bị file MP4 từ HF...'
+          ? 'Đang lấy luồng âm thanh trực tiếp từ HF...'
           : 'Đang phân giải luồng 360p...';
     });
 
     File? tempMp4;
     File? tempAudio;
-    bool deleteTempMp4AfterExtract = true;
     HongguoVideoInfo? videoInfo;
+    int hfDurationMs = 0;
 
     try {
       final tempDir = await getTemporaryDirectory();
@@ -7577,31 +7628,44 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       );
 
       if (_resolverEngine == 'hf') {
-        deleteTempMp4AfterExtract = false;
-        final cached = await VideoCacheManager.findCachedFile(
-          url: '',
-          seriesId: seriesId,
-          episodeIndex: epIdx,
-        );
-        if (cached != null &&
-            cached.existsSync() &&
-            cached.lengthSync() > 1024 * 50) {
-          tempMp4 = cached;
-        } else {
-          final downloadedPath = await _resolver.downloadFromHfToCache(
-            seriesId: seriesId,
-            vid: item.vid,
-            episodeIndex: epIdx,
-            onProgress: (p, msg) {
-              if (!mounted) return;
-              setState(() {
-                _translationProgress = (0.05 + p * 0.20).clamp(0.05, 0.25);
-                _translationStatus = msg;
-              });
-            },
+        final mediaKey = _mediaKey(item);
+        final activeSrc = _preloadedSources[mediaKey];
+        String hfUrl =
+            (activeSrc != null &&
+                activeSrc.isFresh &&
+                !activeSrc.isLocalFile &&
+                activeSrc.decryptionKey == null &&
+                activeSrc.url.startsWith('http'))
+            ? activeSrc.url
+            : '';
+        if (hfUrl.isEmpty) {
+          final hfStream = await _resolver.resolveDecryptedStreamUrlFromHfApi(
+            item.vid,
           );
-          tempMp4 = File(downloadedPath);
+          hfUrl = hfStream.url;
+          hfDurationMs = hfStream.durationMs;
         }
+        if (!mounted) return;
+        setState(() {
+          _translationProgress = 0.22;
+          _translationStatus = 'Đang tách âm thanh trực tiếp từ stream HF...';
+        });
+        tempMp4 = File(
+          '${tempDir.path}/feed_hf_${seriesId}_${epIdx}_$timestamp.mp4',
+        );
+        await _extractAudioFromCleanHfUrl(
+          hfUrl,
+          outputAudioPath: tempAudio.path,
+          fallbackTempMp4: tempMp4,
+          onProgress: (p) {
+            if (!mounted) return;
+            setState(() {
+              _translationProgress = (0.10 + p * 0.15).clamp(0.10, 0.25);
+              _translationStatus =
+                  'Đang tải luồng sạch HF: ${(p * 100).toInt()}%';
+            });
+          },
+        );
       } else {
         // Bước A: Lấy URL luồng 360p theo đúng chế độ Local / HF+Local
         videoInfo = await _resolveVideoInfoByEngine(
@@ -7660,31 +7724,30 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             },
           );
         }
-      }
 
-      if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) {
-        throw StateError('Tải tệp video tạm không thành công');
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _translationProgress = 0.28;
-        _translationStatus = 'Đang trích xuất audio ~0.1s...';
-      });
-
-      // Bước C: Bóc tách audio
-      await AudioExtractor.extractAudio(
-        videoPath: tempMp4.path,
-        outputPath: tempAudio.path,
-      );
-
-      // Chỉ xóa file MP4 tạm (giữ nguyên file cache offline nếu tải từ HF)
-      try {
-        if (deleteTempMp4AfterExtract && tempMp4.existsSync()) {
-          await tempMp4.delete();
-          tempMp4 = null;
+        if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) {
+          throw StateError('Tải tệp video tạm không thành công');
         }
-      } catch (_) {}
+
+        if (!mounted) return;
+        setState(() {
+          _translationProgress = 0.28;
+          _translationStatus = 'Đang trích xuất audio ~0.1s...';
+        });
+
+        // Bước C: Bóc tách audio
+        await AudioExtractor.extractAudio(
+          videoPath: tempMp4.path,
+          outputPath: tempAudio.path,
+        );
+
+        try {
+          if (tempMp4.existsSync()) {
+            await tempMp4.delete();
+            tempMp4 = null;
+          }
+        } catch (_) {}
+      }
 
       final audioPath =
           (tempAudio.existsSync() && tempAudio.lengthSync() > 1024)
@@ -7749,6 +7812,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             localFilePath: audioPath,
             vid: item.vid,
             videoInfo: videoInfo,
+            apiDurationRaw: hfDurationMs > 0 ? hfDurationMs : null,
             playerDurationMs: _currentDur.inMilliseconds,
           );
 
@@ -7872,11 +7936,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         );
       }
     } finally {
-      // Đảm bảo dọn dẹp file tạm nếu có lỗi (không xóa file cache offline HF)
+      // Đảm bảo dọn dẹp file tạm nếu có lỗi
       try {
-        if (deleteTempMp4AfterExtract &&
-            tempMp4 != null &&
-            tempMp4.existsSync()) {
+        if (tempMp4 != null && tempMp4.existsSync()) {
           await tempMp4.delete();
         }
         if (tempAudio != null && tempAudio.existsSync()) {
@@ -7891,6 +7953,50 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         });
       }
     }
+  }
+
+  /// Tách track audio trực tiếp qua HTTP Range từ link MP4 sạch trên HF (không tải full file);
+  /// chỉ tải tạm khi MediaExtractor trên thiết bị không mở trực tiếp URL HTTP được.
+  Future<void> _extractAudioFromCleanHfUrl(
+    String cleanMp4Url, {
+    required String outputAudioPath,
+    required File fallbackTempMp4,
+    void Function(double progress)? onProgress,
+  }) async {
+    try {
+      await AudioExtractor.extractAudio(
+        videoPath: cleanMp4Url,
+        outputPath: outputAudioPath,
+      );
+      final out = File(outputAudioPath);
+      if (out.existsSync() && out.lengthSync() > 1024) {
+        return;
+      }
+    } catch (e) {
+      debugPrint(
+        '[HongguoFeed] Direct HTTP extractAudio failed ($e), fallback temp download...',
+      );
+    }
+
+    await MultiThreadDownloader.downloadFile(
+      url: cleanMp4Url,
+      outputFile: fallbackTempMp4,
+      headers: const <String, String>{},
+      concurrency: 4,
+      progressCallback: (p, _) => onProgress?.call(p),
+    );
+    if (!fallbackTempMp4.existsSync() || fallbackTempMp4.lengthSync() < 1024) {
+      throw StateError('Tải luồng sạch HF không thành công');
+    }
+    await AudioExtractor.extractAudio(
+      videoPath: fallbackTempMp4.path,
+      outputPath: outputAudioPath,
+    );
+    try {
+      if (fallbackTempMp4.existsSync()) {
+        await fallbackTempMp4.delete();
+      }
+    } catch (_) {}
   }
 }
 

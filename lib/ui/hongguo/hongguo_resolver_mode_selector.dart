@@ -37,9 +37,9 @@ const List<HongguoResolverModeOption> hongguoResolverModeOptions =
   HongguoResolverModeOption(
     key: 'hf',
     label: 'HF',
-    detailTitle: 'HF (Tải Offline)',
+    detailTitle: 'HF (Stream sạch)',
     description:
-        'Server HF tải & giải mã sẵn file MP4 sạch rồi tải về máy để xem offline (hữu ích khi máy không tự giải mã được).',
+        'Server HF giải mã hộ rồi stream thẳng video sạch về máy (không tải full file về máy, preload nhẹ 1–2 tập).',
   ),
 ];
 

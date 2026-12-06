@@ -1068,6 +1068,21 @@ class HongguoResolver {
     );
   }
 
+  /// Giải mã video trên server HF và trả về URL `.mp4` sạch (stream trực tiếp HTTP Range, không cần tải full).
+  Future<({String url, int durationMs})> resolveDecryptedStreamUrlFromHfApi(
+    String vid,
+  ) async {
+    final cleanVid = vid.trim();
+    if (cleanVid.isEmpty) {
+      throw ArgumentError('video_id không được rỗng');
+    }
+    final record = await _resolveHfStreamRecord(cleanVid);
+    if (record == null || record.url.isEmpty) {
+      throw StateError('Server HF không trả về link stream cho $cleanVid');
+    }
+    return record;
+  }
+
   /// Tải MP4 đã giải mã từ HF (`get_play_url` / `/api/stream`) lưu trực tiếp vào cache offline.
   Future<String> downloadFromHfToCache({
     required String seriesId,
@@ -1154,6 +1169,13 @@ class HongguoResolver {
 
   /// Giải mã video qua Hugging Face Cloud Resolver (Gradio get_play_url)
   Future<String?> _resolveFromHfApi(String vid) async {
+    final record = await _resolveHfStreamRecord(vid);
+    return record?.url;
+  }
+
+  Future<({String url, int durationMs})?> _resolveHfStreamRecord(
+    String vid,
+  ) async {
     try {
       debugPrint(
         '[HongguoResolver] 🌐 Đang gọi Hugging Face Space giải mã video: $vid...',
@@ -1193,8 +1215,17 @@ class HongguoResolver {
               final fileData = parsed[0] as Map;
               final url = fileData['url']?.toString();
               if (url != null && url.startsWith('http')) {
+                var durationMs = 0;
+                if (parsed.length > 1 && parsed[1] is Map) {
+                  durationMs = HongguoLocalEngine.normalizeDurationMs(
+                    (parsed[1] as Map)['duration'],
+                  );
+                  if (durationMs > 0) {
+                    HongguoLocalEngine.rememberDurationMs(vid, durationMs);
+                  }
+                }
                 debugPrint('[HongguoResolver] ✅ HF trả về stream URL: $url');
-                return url;
+                return (url: url, durationMs: durationMs);
               }
             } else if (parsed[0] == null &&
                 parsed.length > 1 &&
@@ -1340,12 +1371,8 @@ class HongguoResolver {
       );
 
       if (preferredEngine == 'hf') {
-        return await downloadFromHfToCache(
-          seriesId: seriesId,
-          vid: actualVid,
-          episodeIndex: episodeIndex,
-          onProgress: onProgress,
-        );
+        final stream = await resolveDecryptedStreamUrlFromHfApi(actualVid);
+        return stream.url;
       }
 
       if (preferredEngine == 'hf_local') {

@@ -155,6 +155,69 @@ void main() {
     );
 
     test(
+      'resolveDecryptedStreamUrlFromHfApi returns direct stream URL and durationMs without full download',
+      () async {
+        final requests = <String>[];
+        final dio = Dio();
+        dio.httpClientAdapter = _FakeDioAdapter((options) async {
+          requests.add('${options.method} ${options.path}');
+          if (options.method == 'POST' &&
+              options.path.endsWith('/gradio_api/call/get_play_url')) {
+            return ResponseBody.fromString(
+              jsonEncode(<String, dynamic>{'event_id': 'evt_stream_1'}),
+              200,
+              headers: <String, List<String>>{
+                Headers.contentTypeHeader: <String>['application/json'],
+              },
+            );
+          }
+          if (options.method == 'GET' &&
+              options.path.endsWith('/gradio_api/call/get_play_url/evt_stream_1')) {
+            const sse =
+                'event: complete\n'
+                'data: [{"url":"https://kietno1-hongqua.hf.space/gradio_api/file=/tmp/771359.mp4"},{"duration":45.0,"status":"ok"}]\n\n';
+            return ResponseBody.fromString(sse, 200);
+          }
+          throw StateError('Unexpected request: ${options.method} ${options.uri}');
+        });
+
+        final resolver = HongguoResolver(dio: dio);
+        final stream = await resolver.resolveDecryptedStreamUrlFromHfApi('771359');
+
+        expect(
+          stream.url,
+          'https://kietno1-hongqua.hf.space/gradio_api/file=/tmp/771359.mp4',
+        );
+        expect(stream.durationMs, 45000);
+        expect(requests.length, 2);
+
+        await expectLater(
+          resolver.resolveDecryptedStreamUrlFromHfApi('   '),
+          throwsArgumentError,
+        );
+      },
+    );
+
+    test(
+      'resolveHongguoFeedPreloadOffsets limits HF mode to N+1..N+2 and preserves N+1..N+5 for other modes',
+      () {
+        expect(resolveHongguoFeedPreloadOffsets('hf'), const <int>[1, 2]);
+        expect(
+          resolveHongguoFeedPreloadOffsets('hf_local'),
+          const <int>[1, 2, 3, 4, 5],
+        );
+        expect(
+          resolveHongguoFeedPreloadOffsets('local'),
+          const <int>[1, 2, 3, 4, 5],
+        );
+        expect(
+          resolveHongguoFeedPreloadOffsets('unknown'),
+          const <int>[1, 2, 3, 4, 5],
+        );
+      },
+    );
+
+    test(
       'autoDeleteWatchedHongguoEpisodes cleans cached offline MP4 files > 3 eps back',
       () async {
         final tempDir = await Directory.systemTemp.createTemp('hg_autodel_');
@@ -250,6 +313,10 @@ void main() {
           find.byType(AnimatedCrossFade),
         );
         expect(crossFadeAfter.crossFadeState, CrossFadeState.showSecond);
+        expect(
+          find.textContaining('HF (Stream sạch)', findRichText: true),
+          findsOneWidget,
+        );
 
         // Tap `HF+Local` -> updates selected mode.
         await tester.tap(find.byKey(const Key('hongguo_resolver_mode_hf_local')));
