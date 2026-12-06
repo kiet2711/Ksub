@@ -61,48 +61,52 @@ void main() {
 
   group('Hongguo HF+Local (/api/play_info) & HF modes', () {
     test(
-      'resolveVideoInfoFromHfApi calls /api/play_info without downloading MP4',
+      'resolveVideoInfoFromHfApi prefers /gradio_api/run/get_play_info and handles HTML responses safely',
       () async {
-        var calledPlayInfo = false;
-        var calledGradio = false;
-        final dio = Dio();
-        dio.httpClientAdapter = _FakeDioAdapter((options) async {
-          if (options.uri.path == '/api/play_info') {
-            calledPlayInfo = true;
-            expect(options.method, 'GET');
-            expect(options.uri.queryParameters['video_id'], '7703596571618708504');
+        final payload = <String, dynamic>{
+          'code': 0,
+          'video_id': '7703596571618708504',
+          'duration': 60,
+          'real_main_url': 'https://v3-reading.qznovelvod.com/1080.mp4',
+          'real_backup_url': 'https://v11-reading.qznovelvod.com/1080.mp4',
+          'content_key': '073c4c5fdeb7916078748b8e501c6bb4',
+          'quality': '1080p',
+          'codec': 'hevc',
+          'variants': [
+            {
+              'real_main_url': 'https://v3-reading.qznovelvod.com/1080.mp4',
+              'backup_url': 'https://v11-reading.qznovelvod.com/1080.mp4',
+              'content_key': '073c4c5fdeb7916078748b8e501c6bb4',
+              'quality': '1080p',
+              'definition': '1080p',
+              'codec': 'hevc',
+              'width': 1080,
+              'height': 1920,
+            },
+            {
+              'real_main_url': 'https://v3-reading.qznovelvod.com/720.mp4',
+              'backup_url': '',
+              'content_key': '073c4c5fdeb7916078748b8e501c6bb4',
+              'quality': '720p',
+              'definition': '720p',
+              'codec': 'h264',
+              'width': 720,
+              'height': 1280,
+            },
+          ],
+        };
+
+        var calledRun = false;
+        var calledDownload = false;
+        final runDio = Dio();
+        runDio.httpClientAdapter = _FakeDioAdapter((options) async {
+          if (options.uri.path == '/gradio_api/run/get_play_info') {
+            calledRun = true;
+            expect(options.method, 'POST');
             return ResponseBody.fromString(
               jsonEncode(<String, dynamic>{
-                'code': 0,
-                'video_id': '7703596571618708504',
-                'duration': 60,
-                'real_main_url': 'https://v3-reading.qznovelvod.com/1080.mp4',
-                'real_backup_url': 'https://v11-reading.qznovelvod.com/1080.mp4',
-                'content_key': '073c4c5fdeb7916078748b8e501c6bb4',
-                'quality': '1080p',
-                'codec': 'hevc',
-                'variants': [
-                  {
-                    'real_main_url': 'https://v3-reading.qznovelvod.com/1080.mp4',
-                    'backup_url': 'https://v11-reading.qznovelvod.com/1080.mp4',
-                    'content_key': '073c4c5fdeb7916078748b8e501c6bb4',
-                    'quality': '1080p',
-                    'definition': '1080p',
-                    'codec': 'hevc',
-                    'width': 1080,
-                    'height': 1920,
-                  },
-                  {
-                    'real_main_url': 'https://v3-reading.qznovelvod.com/720.mp4',
-                    'backup_url': '',
-                    'content_key': '073c4c5fdeb7916078748b8e501c6bb4',
-                    'quality': '720p',
-                    'definition': '720p',
-                    'codec': 'h264',
-                    'width': 720,
-                    'height': 1280,
-                  },
-                ],
+                'data': <dynamic>[payload],
+                'is_generating': false,
               }),
               200,
               headers: {
@@ -111,19 +115,19 @@ void main() {
             );
           }
           if (options.uri.path.contains('get_play_url')) {
-            calledGradio = true;
+            calledDownload = true;
           }
-          return ResponseBody.fromString('not found', 404);
+          return ResponseBody.fromString('<!doctype html><html></html>', 200);
         });
 
-        final resolver = HongguoResolver(dio: dio);
+        final resolver = HongguoResolver(dio: runDio);
         final info = await resolver.resolveVideoInfoFromHfApi(
           '7703596571618708504',
           preferredQuality: '1080',
         );
 
-        expect(calledPlayInfo, isTrue);
-        expect(calledGradio, isFalse);
+        expect(calledRun, isTrue);
+        expect(calledDownload, isFalse);
         expect(info.realMainUrl, 'https://v3-reading.qznovelvod.com/1080.mp4');
         expect(info.realBackupUrl, 'https://v11-reading.qznovelvod.com/1080.mp4');
         expect(info.contentKeyHex, '073c4c5fdeb7916078748b8e501c6bb4');
@@ -136,6 +140,17 @@ void main() {
           forceH264: true,
         );
         expect(h264Only.realMainUrl, 'https://v3-reading.qznovelvod.com/720.mp4');
+
+        // Fallback to /api/play_info when Gradio endpoints return HTML/404,
+        // and ensure pure HTML does not throw raw FormatException: <!doctype html>.
+        final htmlOnlyDio = Dio();
+        htmlOnlyDio.httpClientAdapter = _FakeDioAdapter((options) async {
+          return ResponseBody.fromString('<!doctype html><html></html>', 200);
+        });
+        await expectLater(
+          HongguoResolver(dio: htmlOnlyDio).resolveVideoInfoFromHfApi('771359'),
+          throwsA(isA<StateError>()),
+        );
       },
     );
 
@@ -287,7 +302,7 @@ void main() {
     );
 
     testWidgets(
-      'Drama detail sheet removes swipe button and Vietsub/Lồng Tiếng open HongguoFeedScreen directly',
+      'Drama detail sheet includes swipe button and Swipe/Vietsub/Lồng Tiếng open HongguoFeedScreen directly',
       (tester) async {
         tester.view.physicalSize = const Size(900, 1200);
         tester.view.devicePixelRatio = 1.0;
@@ -337,12 +352,24 @@ void main() {
           await tester.tap(find.text('Open Sheet'));
           await tester.pumpAndSettle();
 
-          // Swipe icon button beside Vietsub is gone.
-          expect(find.byTooltip('Lướt xem thử dạng Shorts'), findsNothing);
-          expect(find.byIcon(Icons.swipe_vertical_rounded), findsNothing);
+          // Swipe button + Vietsub + Lồng Tiếng are all present.
+          expect(find.byTooltip('Lướt xem thử dạng Shorts'), findsOneWidget);
+          expect(find.byIcon(Icons.swipe_vertical_rounded), findsOneWidget);
           expect(find.text('Vietsub Tập 1'), findsOneWidget);
           expect(find.text('Lồng Tiếng Tập 1'), findsOneWidget);
         }
+
+        await openSheet(tester);
+        await tester.tap(find.byTooltip('Lướt xem thử dạng Shorts'));
+        for (var i = 0; i < 4; i++) {
+          await tester.pump(const Duration(milliseconds: 150));
+        }
+
+        final feedSwipe = tester.widget<HongguoFeedScreen>(
+          find.byType(HongguoFeedScreen),
+        );
+        expect(feedSwipe.initialTranslationAction, HongguoFeedInitialAction.none);
+        expect(feedSwipe.initialEpisodeIndex, 1);
 
         await openSheet(tester);
         await tester.tap(find.text('Vietsub Tập 1'));

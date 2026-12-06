@@ -912,7 +912,24 @@ class HongguoResolver {
   /// URL Server API trên Hugging Face Spaces (sử dụng Sixgod signing engine)
   static const String hfApiBase = 'https://kietno1-hongqua.hf.space';
 
-  /// Lấy chỉ đường link CDN + contentKey + ladder từ HF `/api/play_info` (không tải MP4 lên HF).
+  Map<String, dynamic>? _decodeJsonMapSafe(dynamic raw) {
+    dynamic decoded = raw;
+    if (decoded is String) {
+      final trimmed = decoded.trim();
+      if (!trimmed.startsWith('{')) return null;
+      try {
+        decoded = jsonDecode(trimmed);
+      } catch (_) {
+        return null;
+      }
+    }
+    return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+  }
+
+  /// Lấy chỉ đường link CDN + contentKey + ladder từ HF (không tải MP4 lên HF).
+  ///
+  /// Ưu tiên endpoint Gradio 6 đồng bộ (`POST /gradio_api/run/get_play_info` -> 1 request),
+  /// fallback sang hàng đợi SSE `/gradio_api/call/get_play_info` hoặc REST `/api/play_info`.
   Future<HongguoVideoInfo> resolveVideoInfoFromHfApi(
     String vid, {
     String? preferredQuality,
@@ -925,33 +942,125 @@ class HongguoResolver {
       throw ArgumentError('video_id không được rỗng');
     }
     debugPrint(
-      '[HongguoResolver] 🌐 HF+Local: gọi /api/play_info cho $cleanVid...',
+      '[HongguoResolver] 🌐 HF+Local: gọi get_play_info cho $cleanVid...',
     );
-    final res = await dio.get<dynamic>(
-      '$hfApiBase/api/play_info',
-      queryParameters: <String, dynamic>{'video_id': cleanVid},
-      options: Options(
-        receiveTimeout: const Duration(seconds: 25),
-        sendTimeout: const Duration(seconds: 10),
-        responseType: ResponseType.json,
-      ),
-    );
-    dynamic body = res.data;
-    if (body is String && body.trim().isNotEmpty) {
-      body = jsonDecode(body);
+
+    Map<String, dynamic>? payloadMap;
+    Object? lastErr;
+
+    // 1. Endpoint Gradio 6 không cần queue (1 HTTP POST đồng bộ, tương thích HF Spaces sdk=gradio)
+    try {
+      final runRes = await dio.post<dynamic>(
+        '$hfApiBase/gradio_api/run/get_play_info',
+        data: <String, dynamic>{
+          'data': <String>[cleanVid],
+        },
+        options: Options(
+          receiveTimeout: const Duration(seconds: 25),
+          sendTimeout: const Duration(seconds: 10),
+          responseType: ResponseType.plain,
+          validateStatus: (status) => status != null && status < 500,
+        ),
+      );
+      if (runRes.statusCode == 200) {
+        final runMap = _decodeJsonMapSafe(runRes.data);
+        final dataList = runMap?['data'];
+        if (dataList is List && dataList.isNotEmpty) {
+          payloadMap = _decodeJsonMapSafe(dataList.first);
+        }
+      }
+    } catch (e) {
+      lastErr = e;
     }
-    if (body is! Map) {
-      throw StateError('Server HF /api/play_info trả về dữ liệu không hợp lệ');
+
+    // 2. Fallback sang Gradio queue SSE (/gradio_api/call/get_play_info)
+    if (payloadMap == null) {
+      try {
+        final callRes = await dio.post<dynamic>(
+          '$hfApiBase/gradio_api/call/get_play_info',
+          data: <String, dynamic>{
+            'data': <String>[cleanVid],
+          },
+          options: Options(
+            receiveTimeout: const Duration(seconds: 15),
+            sendTimeout: const Duration(seconds: 10),
+            responseType: ResponseType.plain,
+            validateStatus: (status) => status != null && status < 500,
+          ),
+        );
+        final callMap =
+            callRes.statusCode == 200 ? _decodeJsonMapSafe(callRes.data) : null;
+        final eventId = callMap?['event_id']?.toString();
+        if (eventId != null && eventId.isNotEmpty) {
+          final sseRes = await dio.get<String>(
+            '$hfApiBase/gradio_api/call/get_play_info/$eventId',
+            options: Options(
+              responseType: ResponseType.plain,
+              receiveTimeout: const Duration(seconds: 30),
+            ),
+          );
+          for (final line in (sseRes.data ?? '').split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            final jsonText = line.substring(5).trim();
+            if (!jsonText.startsWith('[')) continue;
+            try {
+              final parsed = jsonDecode(jsonText);
+              if (parsed is List && parsed.isNotEmpty) {
+                payloadMap = _decodeJsonMapSafe(parsed.first);
+                if (payloadMap != null) break;
+              }
+            } catch (_) {}
+          }
+        }
+      } catch (e) {
+        lastErr = e;
+      }
     }
-    final map = Map<String, dynamic>.from(body);
-    if ((map['code'] ?? -1) != 0) {
+
+    // 3. Fallback REST GET /api/play_info (dùng khi chạy FastAPI/uvicorn trực tiếp hoặc test mock)
+    if (payloadMap == null) {
+      try {
+        final restRes = await dio.get<dynamic>(
+          '$hfApiBase/api/play_info',
+          queryParameters: <String, dynamic>{'video_id': cleanVid},
+          options: Options(
+            receiveTimeout: const Duration(seconds: 25),
+            sendTimeout: const Duration(seconds: 10),
+            responseType: ResponseType.plain,
+            validateStatus: (status) => status != null && status < 500,
+          ),
+        );
+        if (restRes.statusCode == 200) {
+          payloadMap = _decodeJsonMapSafe(restRes.data);
+          if (payloadMap == null) {
+            lastErr = StateError(
+              'Server HF trả về trang HTML thay vì JSON (/api/play_info)',
+            );
+          }
+        } else {
+          lastErr = StateError(
+            'Server HF /api/play_info trả về HTTP ${restRes.statusCode}',
+          );
+        }
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    if (payloadMap == null) {
       throw StateError(
-        map['detail']?.toString() ?? 'Server HF báo lỗi /api/play_info',
+        lastErr?.toString() ??
+            'Server HF get_play_info trả về dữ liệu không hợp lệ',
+      );
+    }
+    if ((payloadMap['code'] ?? -1) != 0) {
+      throw StateError(
+        payloadMap['detail']?.toString() ?? 'Server HF báo lỗi get_play_info',
       );
     }
     return HongguoLocalEngine.buildVideoInfoFromPlayInfoMap(
       cleanVid,
-      map,
+      payloadMap,
       preferredQuality: preferredQuality,
       preferLowest: preferLowest,
       forceH264: forceH264,

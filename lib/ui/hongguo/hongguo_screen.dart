@@ -3860,6 +3860,28 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                   ),
                   child: Row(
                     children: [
+                      Container(
+                        margin: const EdgeInsets.only(right: 8),
+                        decoration: BoxDecoration(
+                          color: secondary.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: secondary.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: IconButton(
+                          icon: Icon(
+                            Icons.swipe_vertical_rounded,
+                            color: secondary,
+                          ),
+                          tooltip: 'Lướt xem thử dạng Shorts',
+                          onPressed: () => _openSelectedEpisodeInFeed(
+                            context,
+                            initialAction: HongguoFeedInitialAction.none,
+                          ),
+                        ),
+                      ),
+
                       Expanded(
                         child: OutlinedButton.icon(
                           icon: const Icon(Icons.subtitles_rounded, size: 18),
