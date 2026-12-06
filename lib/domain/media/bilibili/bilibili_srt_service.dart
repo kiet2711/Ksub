@@ -3,12 +3,11 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
-import '../../../data/api/capcut_stt_client.dart';
-import '../../../data/api/capcut_vod_uploader.dart';
-import '../../../data/model/device_config.dart';
 import '../../../data/model/subtitle_document.dart';
 import '../../../data/model/subtitle_item.dart';
 import '../../../data/repository/history_repository.dart';
+import '../../../data/repository/settings_repository.dart';
+import '../../ai/smart_stt_orchestrator.dart';
 import '../../pipeline/subtitling_pipeline.dart';
 import '../audio_chunker.dart';
 import '../bilibili_resolver.dart';
@@ -18,6 +17,7 @@ enum BilibiliSrtSourceKind {
   historyCache,
   bilibiliCc,
   capcutStt,
+  groqStt,
   none,
 }
 
@@ -86,6 +86,7 @@ class BilibiliSrtSession {
       BilibiliSrtSourceKind.bilibiliCc =>
         languageLabel.isNotEmpty ? 'CC Bilibili ($languageLabel)' : 'CC Bilibili',
       BilibiliSrtSourceKind.capcutStt => 'CapCut Audio STT',
+      BilibiliSrtSourceKind.groqStt => 'Groq Whisper STT',
       BilibiliSrtSourceKind.none => 'Chưa có SRT',
     };
   }
@@ -662,57 +663,49 @@ class BilibiliSrtService {
         );
       }
 
-      final total = audioChunks.length;
-      final results = List<List<SubtitleItem>?>.filled(total, null);
-      var nextIdx = 0;
-      var completed = 0;
-      final workerCount = concurrency.clamp(1, total);
+      SettingsRepository? settings;
+      try {
+        settings = await SettingsRepository.getInstance();
+      } catch (_) {}
+      final activeSttEngine = settings?.sttEngine ?? 'capcut';
 
-      Future<void> worker() async {
-        while (nextIdx < total) {
-          final idx = nextIdx++;
-          if (idx >= total) break;
-          final chunk = audioChunks[idx];
-          final device = DeviceConfig().randomize();
-          final uploader = CapCutVodUploader(device: device);
-          final uploaded = await uploader.uploadFile(chunk.file);
-          final sttClient = CapCutSttClient(device: device);
-          final chunkDoc = await sttClient.transcribeAudio(
-            audioVid: uploaded.vid,
-            audioMd5: uploaded.md5,
-            durationMs: chunk.durationMs,
-            language: sourceLanguage,
-            useTranslation: false,
-            timeOffsetMs: chunk.startMs,
-          );
-          results[idx] = chunkDoc.items;
-          completed++;
-          onProgress?.call(
-            0.38 + (completed / total) * 0.58,
-            'CapCut STT: Đã xong $completed/$total đoạn audio...',
-          );
-        }
-      }
-
-      await Future.wait(List.generate(workerCount, (_) => worker()));
-
-      final allItems = <SubtitleItem>[];
-      for (final part in results) {
-        if (part != null) allItems.addAll(part);
-      }
+      final allItems = await SmartSttOrchestrator.transcribeChunks(
+        chunks: audioChunks,
+        tempDir: workDir,
+        sttEngine: activeSttEngine,
+        sourceLanguage: sourceLanguage,
+        capcutConcurrency: concurrency,
+        groqApiKeys: settings?.groqApiKeys ?? const <String>[],
+        groqModel: settings?.groqSttModel ?? 'whisper-large-v3-turbo',
+        groqConcurrency: settings?.groqSttConcurrency ?? 3,
+        enableGroqModelFallback: settings?.enableGroqSttModelFallback ?? true,
+        enableGroqDualModelBalancing:
+            settings?.enableGroqSttDualModelBalancing ?? true,
+        enableGroqCapcutFallback:
+            settings?.enableGroqSttCapcutFallback ?? false,
+        progressCallback: (pct, msg) {
+          final normalized = ((pct - 0.20) / 0.50).clamp(0.0, 1.0);
+          onProgress?.call(0.38 + normalized * 0.58, msg);
+        },
+      );
 
       if (allItems.isEmpty) {
-        return const BilibiliSrtLoadResult(
+        return BilibiliSrtLoadResult(
           session: null,
-          statusNote: 'CapCut STT không phát hiện lời thoại trong video này.',
+          statusNote: activeSttEngine == 'groq'
+              ? 'Groq Whisper STT không phát hiện lời thoại trong video này.'
+              : 'CapCut STT không phát hiện lời thoại trong video này.',
         );
       }
 
       final fullDoc = SubtitleDocument(allItems)..reindex();
+      final resolvedSourceKind = activeSttEngine == 'groq'
+          ? BilibiliSrtSourceKind.groqStt
+          : BilibiliSrtSourceKind.capcutStt;
       final session = buildAndCacheSession(
         details: details,
         document: fullDoc,
-        sourceKind: BilibiliSrtSourceKind.capcutStt,
+        sourceKind: resolvedSourceKind,
         languageLabel: sourceLanguage,
       );
       onProgress?.call(

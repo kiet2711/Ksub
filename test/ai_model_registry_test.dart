@@ -46,6 +46,23 @@ void main() {
       expect(ids, contains('qwen/qwen3.8-27b'));
     });
 
+    test('groqSttModels defines both Whisper models separately from LLM translation models', () {
+      final sttIds = AiModelRegistry.groqSttModels.map((m) => m.id).toList();
+      expect(sttIds, equals(['whisper-large-v3-turbo', 'whisper-large-v3']));
+
+      expect(AiModelRegistry.isGroqSttModel('whisper-large-v3-turbo'), isTrue);
+      expect(AiModelRegistry.isGroqSttModel('whisper-large-v3'), isTrue);
+      expect(AiModelRegistry.isGroqSttModel('openai/gpt-oss-120b'), isFalse);
+
+      // Whisper models belong to Groq provider, but are STT (not text LLM translation).
+      expect(AiModelRegistry.detectProvider('whisper-large-v3-turbo'), AiProvider.groq);
+      expect(AiModelRegistry.detectProvider('whisper-large-v3'), AiProvider.groq);
+      expect(AiModelRegistry.isAiTranslationModel('whisper-large-v3-turbo'), isFalse);
+      expect(AiModelRegistry.isAiTranslationModel('whisper-large-v3'), isFalse);
+      expect(AiModelRegistry.normalizeGroqSttModelId('whisper-large-v3'), 'whisper-large-v3');
+      expect(AiModelRegistry.normalizeGroqSttModelId('invalid'), 'whisper-large-v3-turbo');
+    });
+
     test('geminiLiveModels contains all 3 Live API models and candidate mappings', () {
       final names = AiModelRegistry.geminiLiveModels
           .map((m) => m.displayName)

@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 
+import '../../domain/ai/ai_model_registry.dart';
+
 enum GroqKeyStatus {
   alive,
   dead,
@@ -83,25 +85,38 @@ class GroqKeyChecker {
 
     final stopwatch = Stopwatch()..start();
     try {
-      const url = 'https://api.groq.com/openai/v1/chat/completions';
+      if (AiModelRegistry.isGroqSttModel(targetModel)) {
+        // Model STT (Whisper) không hỗ trợ /chat/completions -> kiểm tra quyền truy cập model qua /models/{id}
+        final safeModel = Uri.encodeComponent(targetModel);
+        await client.get<dynamic>(
+          'https://api.groq.com/openai/v1/models/$safeModel',
+          options: Options(
+            headers: {
+              'Authorization': 'Bearer $cleanKey',
+            },
+          ),
+        );
+      } else {
+        const url = 'https://api.groq.com/openai/v1/chat/completions';
 
-      await client.post<dynamic>(
-        url,
-        data: {
-          'model': targetModel,
-          'messages': [
-            {'role': 'user', 'content': 'Ping'}
-          ],
-          'max_tokens': 2,
-          'temperature': 0.1,
-        },
-        options: Options(
-          headers: {
-            'Authorization': 'Bearer $cleanKey',
-            'Content-Type': 'application/json',
+        await client.post<dynamic>(
+          url,
+          data: {
+            'model': targetModel,
+            'messages': [
+              {'role': 'user', 'content': 'Ping'}
+            ],
+            'max_tokens': 2,
+            'temperature': 0.1,
           },
-        ),
-      );
+          options: Options(
+            headers: {
+              'Authorization': 'Bearer $cleanKey',
+              'Content-Type': 'application/json',
+            },
+          ),
+        );
+      }
       stopwatch.stop();
 
       final latency = stopwatch.elapsedMilliseconds;

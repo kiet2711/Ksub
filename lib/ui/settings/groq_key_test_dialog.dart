@@ -200,7 +200,10 @@ class _GroqKeyTestDialogState extends State<GroqKeyTestDialog> {
                     Expanded(
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
-                          value: AiModelRegistry.groqModels.any((m) => m.id == _selectedModel)
+                          value: [
+                            ...AiModelRegistry.allGroqModels,
+                            ...AiModelRegistry.groqSttModels,
+                          ].any((m) => m.id == _selectedModel)
                               ? _selectedModel
                               : 'openai/gpt-oss-120b',
                           isExpanded: true,
@@ -215,11 +218,17 @@ class _GroqKeyTestDialogState extends State<GroqKeyTestDialog> {
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
                           ),
-                          items: AiModelRegistry.groqModels.map((m) {
+                          items: [
+                            ...AiModelRegistry.allGroqModels,
+                            ...AiModelRegistry.groqSttModels,
+                          ].map((m) {
+                            final sttTag = AiModelRegistry.isGroqSttModel(m.id)
+                                ? ' [STT]'
+                                : '';
                             return DropdownMenuItem(
                               value: m.id,
                               child: Text(
-                                '${m.displayName}${m.isRecommended ? ' ★' : ''}',
+                                '${m.displayName}$sttTag${m.isRecommended ? ' ★' : ''}',
                                 overflow: TextOverflow.ellipsis,
                               ),
                             );

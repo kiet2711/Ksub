@@ -6979,18 +6979,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
       final settings = _settings ?? await SettingsRepository.getInstance();
       final isCapcut = settings.hongguoTranslationMode == 'capcut';
-      String engine = 'capcut';
-      if (!isCapcut) {
-        if (settings.geminiApiKeys.isNotEmpty) {
-          engine = settings.selectedGeminiModel.isNotEmpty
-              ? settings.selectedGeminiModel
-              : 'gemini-3.1-flash-lite';
-        } else if (settings.groqApiKeys.isNotEmpty) {
-          engine = settings.selectedGroqModel.isNotEmpty
-              ? settings.selectedGroqModel
-              : 'openai/gpt-oss-120b';
-        }
-      }
+      final engine = isCapcut
+          ? 'capcut'
+          : settings.resolvePreferredOnlineTranslationModel();
 
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,
@@ -7757,29 +7748,20 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         throw StateError('Bóc tách âm thanh thất bại');
       }
 
+      final settings = _settings ?? await SettingsRepository.getInstance();
       if (!mounted) return;
       setState(() {
         _translationProgress = 0.32;
-        _translationStatus = 'CapCut đang nhận diện giọng nói...';
+        _translationStatus = settings.sttEngine == 'groq'
+            ? 'Groq Whisper đang nhận diện giọng nói...'
+            : 'CapCut đang nhận diện giọng nói...';
       });
 
       // Bước D: Chạy SubtitlingPipeline
-      final settings = _settings ?? await SettingsRepository.getInstance();
       final isCapcut = settings.hongguoTranslationMode == 'capcut';
-      String engine = 'capcut';
-      if (!isCapcut) {
-        if (settings.geminiApiKeys.isNotEmpty) {
-          engine = settings.selectedGeminiModel.isNotEmpty
-              ? settings.selectedGeminiModel
-              : 'gemini-3.1-flash-lite';
-        } else if (settings.groqApiKeys.isNotEmpty) {
-          engine = settings.selectedGroqModel.isNotEmpty
-              ? settings.selectedGroqModel
-              : 'openai/gpt-oss-120b';
-        } else {
-          engine = 'capcut';
-        }
-      }
+      final engine = isCapcut
+          ? 'capcut'
+          : settings.resolvePreferredOnlineTranslationModel();
 
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,

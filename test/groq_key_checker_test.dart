@@ -130,5 +130,39 @@ void main() {
       expect(result.statusCode, 429);
       expect(result.message, contains('429'));
     });
+
+    test('Whisper STT models check GET /openai/v1/models/{modelId} instead of chat completions', () async {
+      final dio = Dio();
+      var capturedMethod = '';
+      var capturedPath = '';
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            capturedMethod = options.method;
+            capturedPath = options.uri.path;
+            expect(options.headers['Authorization'], 'Bearer gsk_whisper');
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {'id': 'whisper-large-v3-turbo'},
+              ),
+            );
+          },
+        ),
+      );
+
+      final result = await GroqKeyChecker.checkKey(
+        'gsk_whisper',
+        modelId: 'whisper-large-v3-turbo',
+        dio: dio,
+      );
+
+      expect(capturedMethod, 'GET');
+      expect(capturedPath, '/openai/v1/models/whisper-large-v3-turbo');
+      expect(result.status, GroqKeyStatus.alive);
+      expect(result.isAlive, isTrue);
+      expect(result.testedModel, 'whisper-large-v3-turbo');
+    });
   });
 }

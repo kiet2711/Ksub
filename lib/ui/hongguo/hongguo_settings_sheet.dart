@@ -3,9 +3,11 @@ import 'package:flutter/services.dart';
 
 import '../../data/model/voice_model.dart';
 import '../../data/repository/settings_repository.dart';
+import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/media/hongguo/hongguo_codec_capabilities.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
+import '../widgets/stt_engine_selector.dart';
 import 'hongguo_resolver_mode_selector.dart';
 
 class HongguoSettingsSheet extends StatefulWidget {
@@ -30,6 +32,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
 
   String _translationMode = 'api_online';
   String _videoResolverEngine = 'local';
+  String _sttEngine = 'capcut';
+  String _groqSttModel = AiModelRegistry.groqWhisperTurbo;
   VoiceItem _selectedVoice = VoicePresets.defaultVoice;
   bool _autoPlay = true;
   int _prefetchCount = 2;
@@ -50,6 +54,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
       _settings = s;
       _translationMode = s.hongguoTranslationMode;
       _videoResolverEngine = s.hongguoVideoResolverEngine;
+      _sttEngine = s.sttEngine;
+      _groqSttModel = s.groqSttModel;
       _selectedVoice = VoicePresets.vietnameseVoices.firstWhere(
         (v) => v.voiceType == s.hongguoSelectedTtsVoice,
         orElse: () => VoicePresets.defaultVoice,
@@ -74,6 +80,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     if (s == null) return;
     s.hongguoTranslationMode = _translationMode;
     s.hongguoVideoResolverEngine = _videoResolverEngine;
+    s.sttEngine = _sttEngine;
+    s.groqSttModel = _groqSttModel;
     s.hongguoSelectedTtsVoice = _selectedVoice.voiceType;
     s.autoPlayNextEpisode = _autoPlay;
     s.prefetchEpisodeCount = _prefetchCount;
@@ -262,7 +270,58 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                     ),
                     const SizedBox(height: 16),
 
-                    // ===== 1. CHỌN CHẾ ĐỘ DỊCH =====
+                    // ===== 1. NGUỒN NHẬN DIỆN GIỌNG NÓI (STT -> SRT) =====
+                    Text(
+                      'NGUỒN NHẬN DIỆN GIỌNG NÓI (TẠO SRT):',
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Chọn CapCut hoặc Groq Whisper (xuất SRT & tự xoay API Key + Model Turbo/V3).',
+                      style: TextStyle(
+                        color: palette.textSecondary,
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SttEngineSelectorCard(
+                      compact: true,
+                      sttEngine: _sttEngine,
+                      groqSttModel: _groqSttModel,
+                      groqKeyCount: _settings?.groqApiKeys.length ?? 0,
+                      enableModelFallback:
+                          _settings?.enableGroqSttModelFallback ?? true,
+                      enableDualModelBalancing:
+                          _settings?.enableGroqSttDualModelBalancing ?? true,
+                      accentColor: accent,
+                      onSttEngineChanged: (next) {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _sttEngine = next;
+                          if (next == 'groq' &&
+                              _translationMode == 'capcut' &&
+                              ((_settings?.geminiApiKeys.isNotEmpty ?? false) ||
+                                  (_settings?.groqApiKeys.isNotEmpty ??
+                                      false))) {
+                            _translationMode = 'api_online';
+                          }
+                        });
+                        _persistSettings();
+                      },
+                      onGroqSttModelChanged: (model) {
+                        setState(() => _groqSttModel = model);
+                        _persistSettings();
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // ===== 2. CHỌN CHẾ ĐỘ DỊCH =====
                     Text(
                       'CHẾ ĐỘ DỊCH PHIM (HỒNG QUẢ):',
                       style: TextStyle(

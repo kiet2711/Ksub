@@ -662,21 +662,9 @@ class HongguoPrefetchManager {
       await _pipelineSubs[episodeIndex]?.cancel();
 
       final isCapcut = settings.hongguoTranslationMode == 'capcut';
-      String engine = 'capcut';
-      if (!isCapcut) {
-        if (settings.geminiApiKeys.isNotEmpty) {
-          engine = settings.selectedGeminiModel.isNotEmpty
-              ? settings.selectedGeminiModel
-              : 'gemini-3.1-flash-lite';
-        } else if (settings.groqApiKeys.isNotEmpty) {
-          engine = settings.selectedGroqModel.isNotEmpty
-              ? settings.selectedGroqModel
-              : 'openai/gpt-oss-120b';
-        } else {
-          // Chưa có API key nào -> tự động fallback sang CapCut Free an toàn
-          engine = 'capcut';
-        }
-      }
+      final engine = isCapcut
+          ? 'capcut'
+          : settings.resolvePreferredOnlineTranslationModel();
 
       final modeText = engine == 'capcut' ? 'CapCut Free' : 'API Online';
       debugPrint('[Prefetch] Tập $episodeIndex dùng chế độ: $modeText ($engine)');

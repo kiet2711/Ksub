@@ -345,6 +345,70 @@ class SettingsRepository {
   set capcutSttConcurrency(int v) =>
       prefs.setInt('capcut_stt_concurrency', v.clamp(1, 20));
 
+  static const List<String> validSttEngines = <String>['capcut', 'groq'];
+
+  static String normalizeSttEngine(String? raw) {
+    final clean = raw?.trim().toLowerCase() ?? '';
+    return validSttEngines.contains(clean) ? clean : 'capcut';
+  }
+
+  /// Bộ máy nhận diện giọng nói tạo SRT: 'capcut' hoặc 'groq'.
+  String get sttEngine => normalizeSttEngine(prefs.getString('stt_engine'));
+  set sttEngine(String v) =>
+      prefs.setString('stt_engine', normalizeSttEngine(v));
+
+  /// Model Groq Whisper ưu tiên khi chạy STT ('whisper-large-v3-turbo' | 'whisper-large-v3').
+  String get groqSttModel =>
+      AiModelRegistry.normalizeGroqSttModelId(prefs.getString('groq_stt_model'));
+  set groqSttModel(String v) => prefs.setString(
+    'groq_stt_model',
+    AiModelRegistry.normalizeGroqSttModelId(v),
+  );
+
+  /// Số luồng song song khi nhận diện audio nhiều đoạn qua Groq Whisper STT (1..10).
+  int get groqSttConcurrency =>
+      (prefs.getInt('groq_stt_concurrency') ?? 3).clamp(1, 10);
+  set groqSttConcurrency(int v) =>
+      prefs.setInt('groq_stt_concurrency', v.clamp(1, 10));
+
+  /// Tự động đảo model Groq Whisper (Turbo ⇄ V3) trên cùng API Key khi gặp 429/lỗi.
+  bool get enableGroqSttModelFallback =>
+      prefs.getBool('enable_groq_stt_model_fallback') ?? true;
+  set enableGroqSttModelFallback(bool v) =>
+      prefs.setBool('enable_groq_stt_model_fallback', v);
+
+  /// Cân bằng tải song song giữa 2 model Whisper (mỗi model 20 RPM | 2K RPD -> 40 RPM | 4K RPD/key).
+  bool get enableGroqSttDualModelBalancing =>
+      prefs.getBool('enable_groq_stt_dual_model_balancing') ?? true;
+  set enableGroqSttDualModelBalancing(bool v) =>
+      prefs.setBool('enable_groq_stt_dual_model_balancing', v);
+
+  /// Tự động dự phòng sang CapCut STT nếu toàn bộ API Key/Model Groq bị lỗi hoặc cạn quota.
+  bool get enableGroqSttCapcutFallback =>
+      prefs.getBool('enable_groq_stt_capcut_fallback') ?? false;
+  set enableGroqSttCapcutFallback(bool v) =>
+      prefs.setBool('enable_groq_stt_capcut_fallback', v);
+
+  /// Xác định model AI Online hiệu lực dựa trên danh sách key Gemini/Groq hiện có.
+  String resolvePreferredOnlineTranslationModel({
+    bool preferGroqFirst = false,
+  }) {
+    final gemModel = selectedGeminiModel.isNotEmpty
+        ? selectedGeminiModel
+        : 'gemini-3.1-flash-lite';
+    final groqModel = selectedGroqModel.isNotEmpty
+        ? selectedGroqModel
+        : 'openai/gpt-oss-120b';
+    if (preferGroqFirst) {
+      if (groqApiKeys.isNotEmpty) return groqModel;
+      if (geminiApiKeys.isNotEmpty) return gemModel;
+      return 'capcut';
+    }
+    if (geminiApiKeys.isNotEmpty) return gemModel;
+    if (groqApiKeys.isNotEmpty) return groqModel;
+    return 'capcut';
+  }
+
   int get audioSliceConcurrency =>
       (prefs.getInt('audio_slice_concurrency') ?? 10).clamp(1, 20);
   set audioSliceConcurrency(int v) =>

@@ -96,6 +96,39 @@ class AiModelRegistry {
     ),
   ];
 
+  static const String groqWhisperTurbo = 'whisper-large-v3-turbo';
+  static const String groqWhisperV3 = 'whisper-large-v3';
+
+  /// 2 model Groq Whisper STT hỗ trợ xuất phụ đề có timestamp (SRT).
+  static const List<AiModelInfo> groqSttModels = [
+    AiModelInfo(
+      id: groqWhisperTurbo,
+      displayName: 'Whisper Large V3 Turbo',
+      shortDescription: '20 RPM | 2K RPD — Nhanh, đa ngôn ngữ',
+      provider: AiProvider.groq,
+      isRecommended: true,
+    ),
+    AiModelInfo(
+      id: groqWhisperV3,
+      displayName: 'Whisper Large V3',
+      shortDescription: '20 RPM | 2K RPD — Chính xác nhất, hỗ trợ translations',
+      provider: AiProvider.groq,
+    ),
+  ];
+
+  static String normalizeGroqSttModelId(String? raw) {
+    final clean = normalizeModelId(raw ?? '').toLowerCase();
+    for (final m in groqSttModels) {
+      if (m.id == clean) return m.id;
+    }
+    return groqWhisperTurbo;
+  }
+
+  static bool isGroqSttModel(String modelId) {
+    final clean = normalizeModelId(modelId).toLowerCase();
+    return clean.startsWith('whisper-') || clean == 'whisper';
+  }
+
   static const List<AiModelInfo> geminiModels = [
     AiModelInfo(
       id: 'gemini-3.5-flash-lite',
@@ -241,13 +274,15 @@ class AiModelRegistry {
         clean.startsWith('llama') ||
         clean.startsWith('meta-llama') ||
         clean.startsWith('mixtral') ||
-        clean.startsWith('deepseek')) {
+        clean.startsWith('deepseek') ||
+        clean.startsWith('whisper')) {
       return AiProvider.groq;
     }
     return AiProvider.gemini;
   }
 
   static bool isAiTranslationModel(String modelId) {
+    if (isGroqSttModel(modelId)) return false;
     final p = detectProvider(modelId);
     return p == AiProvider.gemini || p == AiProvider.groq;
   }

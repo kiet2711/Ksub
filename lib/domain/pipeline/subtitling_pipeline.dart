@@ -6,15 +6,14 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../data/api/capcut_stt_client.dart';
-import '../../data/api/capcut_vod_uploader.dart';
-import '../../data/model/device_config.dart';
+import '../../data/api/groq_stt_client.dart';
 import '../../data/model/process_progress.dart';
 import '../../data/model/subtitle_document.dart';
 import '../../data/model/subtitle_item.dart';
 import '../../data/repository/settings_repository.dart';
 import '../ai/ai_model_registry.dart';
 import '../ai/smart_ai_translator.dart';
+import '../ai/smart_stt_orchestrator.dart';
 import '../ai/translation_checkpoint_manager.dart';
 import '../media/audio_chunker.dart';
 import '../media/audio_extractor.dart';
@@ -34,6 +33,14 @@ class SubtitlingPipeline {
   final int? geminiBatchSize;
   final int groqThreadCount;
   final int? groqBatchSize;
+  final String? sttEngine;
+  final String? groqSttModel;
+  final int? groqSttConcurrency;
+  final bool? enableGroqSttModelFallback;
+  final bool? enableGroqSttDualModelBalancing;
+  final bool? enableGroqSttCapcutFallback;
+  final GroqSttClient? groqSttClient;
+  final GroqSttRotationPool? groqSttPool;
 
   final _progressController = StreamController<ProcessProgress>.broadcast();
   Stream<ProcessProgress> get progressStream => _progressController.stream;
@@ -54,6 +61,14 @@ class SubtitlingPipeline {
     this.geminiBatchSize,
     this.groqThreadCount = 3,
     this.groqBatchSize,
+    this.sttEngine,
+    this.groqSttModel,
+    this.groqSttConcurrency,
+    this.enableGroqSttModelFallback,
+    this.enableGroqSttDualModelBalancing,
+    this.enableGroqSttCapcutFallback,
+    this.groqSttClient,
+    this.groqSttPool,
   });
 
   void cancel() {
@@ -105,6 +120,12 @@ class SubtitlingPipeline {
 
     try {
       final settings = await SettingsRepository.getInstance();
+      final effectiveSttEngine = SettingsRepository.normalizeSttEngine(
+        sttEngine ?? settings.sttEngine,
+      );
+      final effectiveGroqKeys = groqApiKeys.isNotEmpty
+          ? groqApiKeys
+          : settings.groqApiKeys;
       final isLocalFile = await File(videoPath).exists();
       var extractionPath = videoPath;
       SubtitleDocument? sourceDocument;
@@ -445,10 +466,12 @@ class SubtitlingPipeline {
 
         // BƯỚC BÓC TÁCH ÂM THANH CỤC BỘ (chạy trên file tải về cực nhanh ~0.1s, 100% không lỗi)
         _emit(
-          const ProcessProgress(
+          ProcessProgress(
             stage: ProcessStage.extractingAudio,
             progress: 0.16,
-            message: 'Đang trích xuất luồng âm thanh để CapCut nhận diện...',
+            message: effectiveSttEngine == 'groq'
+                ? 'Đang trích xuất âm thanh cho Groq Whisper nhận diện...'
+                : 'Đang trích xuất luồng âm thanh để CapCut nhận diện...',
           ),
         );
 
@@ -646,83 +669,43 @@ class SubtitlingPipeline {
         );
 
         // -------------------------------------------------------------
-        // GIAI ĐOẠN 2 & 3: UPLOAD VOD VÀ STT CAPCUT ĐA LUỒNG SONG SONG
+        // GIAI ĐOẠN 2 & 3: NHẬN DIỆN GIỌNG NÓI (CAPCUT CLOUD HOẶC GROQ WHISPER)
         // -------------------------------------------------------------
-        final totalChunks = chunks.length;
-        final chunkResults = List<List<SubtitleItem>?>.filled(totalChunks, null);
-        var nextChunkIndex = 0;
-        var completedChunks = 0;
-        final concurrency = settings.capcutSttConcurrency.clamp(1, totalChunks);
-
-        _emit(
-          ProcessProgress(
-            stage: ProcessStage.uploadingVod,
-            progress: 0.20,
-            message: totalChunks > 1
-                ? 'Bắt đầu xử lý đa luồng ($concurrency luồng) cho $totalChunks phân đoạn...'
-                : 'Bắt đầu tải lên CapCut Cloud...',
-          ),
-        );
-
-        Future<void> sttWorker(int workerId) async {
-          while (nextChunkIndex < totalChunks) {
-            if (_isCancelled) throw Exception('Đã huỷ tác vụ');
-            final idx = nextChunkIndex++;
-            if (idx >= totalChunks) break;
-            final chunk = chunks[idx];
-
-            final device = DeviceConfig().randomize();
-            final uploader = CapCutVodUploader(device: device);
-
-            // 2. Upload VOD
-            final uploadResult = await uploader.uploadFile(
-              chunk.file,
-              isCancelled: () => _isCancelled,
-              progressCallback: (pct, msg) {},
-            );
-
-            // 3. STT CapCut
-            if (_isCancelled) throw Exception('Đã huỷ tác vụ');
-            final sttClient = CapCutSttClient(device: device);
-
-            final chunkDoc = await sttClient.transcribeAudio(
-              audioVid: uploadResult.vid,
-              audioMd5: uploadResult.md5,
-              durationMs: chunk.durationMs,
-              language: sourceLanguage,
-              useTranslation: translationEngine == 'capcut',
-              translationLanguage: targetLanguage,
-              timeOffsetMs: chunk.startMs,
-              isCancelled: () => _isCancelled,
-              progressCallback: (pct, msg) {},
-            );
-
-            chunkResults[idx] = chunkDoc.items;
-            completedChunks++;
-
-            final overallProgress =
-                (0.20 + (completedChunks / totalChunks) * 0.50).clamp(0.20, 0.70);
+        final sttItems = await SmartSttOrchestrator.transcribeChunks(
+          chunks: chunks,
+          tempDir: sessionDir,
+          sttEngine: effectiveSttEngine,
+          sourceLanguage: sourceLanguage,
+          useCapcutTranslation:
+              effectiveSttEngine == 'capcut' && translationEngine == 'capcut',
+          targetLanguage: targetLanguage,
+          capcutConcurrency: settings.capcutSttConcurrency,
+          groqApiKeys: effectiveGroqKeys,
+          groqModel: groqSttModel ?? settings.groqSttModel,
+          groqConcurrency: groqSttConcurrency ?? settings.groqSttConcurrency,
+          enableGroqModelFallback:
+              enableGroqSttModelFallback ?? settings.enableGroqSttModelFallback,
+          enableGroqDualModelBalancing:
+              enableGroqSttDualModelBalancing ??
+              settings.enableGroqSttDualModelBalancing,
+          enableGroqCapcutFallback:
+              enableGroqSttCapcutFallback ?? settings.enableGroqSttCapcutFallback,
+          groqClient: groqSttClient,
+          groqPool: groqSttPool,
+          isCancelled: () => _isCancelled,
+          progressCallback: (pct, msg) {
             _emit(
               ProcessProgress(
-                stage: ProcessStage.sttTranscribing,
-                progress: overallProgress,
-                message: totalChunks > 1
-                    ? 'CapCut STT: Đã hoàn tất $completedChunks/$totalChunks đoạn (${(completedChunks / totalChunks * 100).round()}%)...'
-                    : 'CapCut đã hoàn tất nhận diện âm thanh!',
+                stage: pct <= 0.21
+                    ? ProcessStage.uploadingVod
+                    : ProcessStage.sttTranscribing,
+                progress: pct.clamp(0.20, 0.70),
+                message: msg,
               ),
             );
-          }
-        }
-
-        final activeWorkers = concurrency;
-        final workers = List.generate(activeWorkers, (id) => sttWorker(id + 1));
-        await Future.wait(workers);
-
-        for (var i = 0; i < totalChunks; i++) {
-          if (chunkResults[i] != null) {
-            allItems.addAll(chunkResults[i]!);
-          }
-        }
+          },
+        );
+        allItems.addAll(sttItems);
       }
 
       final fullDoc = SubtitleDocument(allItems);
@@ -731,7 +714,23 @@ class SubtitlingPipeline {
       // -------------------------------------------------------------
       // GIAI ĐOẠN 4: DỊCH PHỤ ĐỀ BẰNG AI THÔNG MINH ĐA TẦNG
       // -------------------------------------------------------------
-      final isAi = AiModelRegistry.isAiTranslationModel(translationEngine);
+      // Nếu người dùng nhận diện bằng Groq Whisper nhưng chọn mục dịch là 'capcut',
+      // tự động nâng bước dịch sang AI Online (Groq LLM / Gemini) để tránh sót phụ đề gốc chưa dịch.
+      var effectiveTranslationEngine = translationEngine;
+      if (effectiveSttEngine == 'groq' && translationEngine == 'capcut') {
+        final fallbackOnline = settings.resolvePreferredOnlineTranslationModel(
+          preferGroqFirst:
+              effectiveGroqKeys.isNotEmpty &&
+              apiKeys.isEmpty &&
+              settings.geminiApiKeys.isEmpty,
+        );
+        if (fallbackOnline != 'capcut') {
+          effectiveTranslationEngine = fallbackOnline;
+        }
+      }
+      final isAi = AiModelRegistry.isAiTranslationModel(
+        effectiveTranslationEngine,
+      );
 
       // Chỉ lưu bản nháp Checkpoint nếu sử dụng mô hình dịch AI (phòng trường hợp rớt mạng/hết quota)
       if (isAi && fullDoc.isNotEmpty) {
@@ -767,20 +766,19 @@ class SubtitlingPipeline {
         );
 
         final effectiveGeminiKeys = apiKeys.isNotEmpty ? apiKeys : settings.geminiApiKeys;
-        final effectiveGroqKeys = groqApiKeys.isNotEmpty ? groqApiKeys : settings.groqApiKeys;
         final effectiveThreadCount =
-            AiModelRegistry.isGeminiFamily(translationEngine)
+            AiModelRegistry.isGeminiFamily(effectiveTranslationEngine)
             ? geminiThreadCount
             : groqThreadCount;
         final effectiveBatchSize =
-            AiModelRegistry.isGeminiFamily(translationEngine)
+            AiModelRegistry.isGeminiFamily(effectiveTranslationEngine)
             ? (geminiBatchSize ?? settings.geminiBatchSize)
             : (groqBatchSize ?? settings.groqBatchSize);
 
         final smartTranslator = SmartAiTranslator(
           geminiKeys: effectiveGeminiKeys,
           groqKeys: effectiveGroqKeys,
-          initialModelId: translationEngine,
+          initialModelId: effectiveTranslationEngine,
           enableSmartModelFallback: settings.enableSmartModelFallback,
           enableCrossProviderFallback: settings.enableCrossProviderFallback,
           enableDualModelBalancing: settings.enableDualModelBalancing,

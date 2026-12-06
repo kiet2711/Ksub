@@ -8,6 +8,7 @@ import '../../domain/font/custom_font_manager.dart';
 import '../storage/storage_cleaner_screen.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ksub_logo.dart';
+import '../widgets/stt_engine_selector.dart';
 import 'gemini_key_test_dialog.dart';
 import 'groq_key_test_dialog.dart';
 
@@ -31,6 +32,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Kiểu A Accordion expansion states (all collapsed by default)
   bool _expandAppearance = false;
   bool _expandAi = false;
+  bool _expandStt = false;
   bool _expandCapcut = false;
   bool _expandFont = false;
   bool _expandCdn = false;
@@ -100,7 +102,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  void _openGroqKeyTestDialog() {
+  void _openGroqKeyTestDialog([String? overrideModel]) {
     final keys = _parseKeys(_groqApiKeysController.text);
 
     if (_settings != null && keys.isNotEmpty) {
@@ -116,9 +118,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
-    final currentModel = (_settings?.selectedGroqModel.isNotEmpty == true)
-        ? _settings!.selectedGroqModel
-        : 'openai/gpt-oss-120b';
+    final currentModel = (overrideModel != null && overrideModel.trim().isNotEmpty)
+        ? overrideModel.trim()
+        : ((_settings?.selectedGroqModel.isNotEmpty == true)
+              ? _settings!.selectedGroqModel
+              : 'openai/gpt-oss-120b');
 
     showDialog(
       context: context,
@@ -171,6 +175,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final groqKeyCount = _parseKeys(_groqApiKeysController.text).length;
         final aiSummary =
             'Gemini $gemKeyCount key (${_settings!.geminiThreadCount}L) • Groq $groqKeyCount key (${_settings!.groqThreadCount}L)';
+        final sttSummary = _settings!.sttEngine == 'groq'
+            ? 'Groq Whisper (${_settings!.groqSttModel == AiModelRegistry.groqWhisperV3 ? 'V3' : 'Turbo'}) • $groqKeyCount key • ${_settings!.groqSttConcurrency}L'
+            : 'CapCut Cloud • ${_settings!.capcutSttConcurrency} luồng';
         final capcutSummary =
             'STT ${_settings!.capcutSttConcurrency}x • Cắt ${_settings!.audioSliceConcurrency}x • ${_settings!.audioChunkDurationMin}p';
         final fontSummary = _settings!.selectedFontFamily.isEmpty
@@ -245,6 +252,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   isExpanded: _expandAi,
                   onToggle: () => setState(() => _expandAi = !_expandAi),
                   child: _buildAiSectionBody(palette, accent),
+                ),
+                const SizedBox(height: 12),
+
+                // Card 2b (Accordion): Nhận diện giọng nói & Xuất SRT (CapCut / Groq Whisper)
+                _buildAccordionCard(
+                  palette: palette,
+                  accent: accent,
+                  icon: Icons.graphic_eq_rounded,
+                  iconBgColor: const Color(0xFFD97706),
+                  title: 'Nhận diện giọng nói & Xuất SRT (STT)',
+                  summary: sttSummary,
+                  isExpanded: _expandStt,
+                  onToggle: () => setState(() => _expandStt = !_expandStt),
+                  child: _buildSttEngineSectionBody(
+                    palette,
+                    accent,
+                    groqKeyCount,
+                  ),
                 ),
                 const SizedBox(height: 12),
 
@@ -1813,6 +1838,195 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildSttEngineSectionBody(
+    AppThemePalette palette,
+    Color accent,
+    int groqKeyCount,
+  ) {
+    final s = _settings!;
+    final groqAmber = palette.isDark ? Colors.amber : const Color(0xFFD97706);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Chọn bộ máy chuyển âm thanh video sang phụ đề SRT (dùng chung cho Studio, Hồng Quả & Bilibili khi không có CC):',
+          style: TextStyle(color: palette.textSecondary, fontSize: 12, height: 1.35),
+        ),
+        const SizedBox(height: 10),
+        SttEngineSelectorCard(
+          sttEngine: s.sttEngine,
+          groqSttModel: s.groqSttModel,
+          groqKeyCount: groqKeyCount,
+          enableModelFallback: s.enableGroqSttModelFallback,
+          enableDualModelBalancing: s.enableGroqSttDualModelBalancing,
+          accentColor: accent,
+          onSttEngineChanged: (next) {
+            setState(() => s.sttEngine = next);
+          },
+          onGroqSttModelChanged: (model) {
+            setState(() => s.groqSttModel = model);
+          },
+          onConfigureGroqKey: () {
+            if (groqKeyCount > 0) {
+              _openGroqKeyTestDialog(s.groqSttModel);
+            } else {
+              setState(() {
+                _expandAi = true;
+                _selectedAiProviderTab = 1;
+              });
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Đã mở mục Groq AI bên trên — hãy dán Groq API Key (gsk_...) vào ô danh sách Key!',
+                  ),
+                ),
+              );
+            }
+          },
+        ),
+        const SizedBox(height: 12),
+        Material(
+          color: palette.surfaceAlt,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: groqAmber.withValues(alpha: 0.28)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.swap_horiz_rounded, color: groqAmber, size: 17),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'CƠ CHẾ ĐẢO API KEY & MODEL GROQ WHISPER',
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  activeThumbColor: groqAmber,
+                  title: Text(
+                    'Đảo Model phụ (Turbo ⇄ V3) khi 429/lỗi',
+                    style: TextStyle(
+                      color: palette.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Tự động nhảy giữa whisper-large-v3-turbo và whisper-large-v3 trên cùng API Key trước khi đổi sang Key tiếp theo.',
+                    style: TextStyle(
+                      color: palette.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                  value: s.enableGroqSttModelFallback,
+                  onChanged: (val) =>
+                      setState(() => s.enableGroqSttModelFallback = val),
+                ),
+                Divider(color: palette.border, height: 1),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  activeThumbColor: groqAmber,
+                  title: Text(
+                    'Cân bằng tải song song 2 Model (40 RPM | 4K RPD/key)',
+                    style: TextStyle(
+                      color: palette.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Mỗi model Whisper có hạn mức riêng 20 RPM / 2K RPD — bật để chia đều các đoạn/tập qua cả 2 model.',
+                    style: TextStyle(
+                      color: palette.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                  value: s.enableGroqSttDualModelBalancing,
+                  onChanged: (val) =>
+                      setState(() => s.enableGroqSttDualModelBalancing = val),
+                ),
+                Divider(color: palette.border, height: 1),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  activeThumbColor: accent,
+                  title: Text(
+                    'Dự phòng CapCut STT nếu hết toàn bộ Key Groq',
+                    style: TextStyle(
+                      color: palette.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Chỉ tự động nhảy sang CapCut nếu mọi Key & Model Groq đều lỗi hoặc cạn hạn mức.',
+                    style: TextStyle(
+                      color: palette.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                  value: s.enableGroqSttCapcutFallback,
+                  onChanged: (val) =>
+                      setState(() => s.enableGroqSttCapcutFallback = val),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'SỐ LUỒNG GROQ WHISPER SONG SONG:',
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${s.groqSttConcurrency} LUỒNG',
+                      style: TextStyle(
+                        color: groqAmber,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: s.groqSttConcurrency.toDouble(),
+                  min: 1,
+                  max: 10,
+                  divisions: 9,
+                  activeColor: groqAmber,
+                  onChanged: (val) =>
+                      setState(() => s.groqSttConcurrency = val.toInt()),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 

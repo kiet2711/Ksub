@@ -312,38 +312,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     String customPrompt = _settings.geminiCustomPrompt;
 
     if (isBilibili) {
-      if (_settings.bilibiliTranslationMode == 'capcut') {
-        translationEngine = 'capcut';
-      } else {
-        if (_settings.geminiApiKeys.isNotEmpty) {
-          translationEngine = _settings.selectedGeminiModel.isNotEmpty
-              ? _settings.selectedGeminiModel
-              : 'gemini-3.1-flash-lite';
-        } else if (_settings.groqApiKeys.isNotEmpty) {
-          translationEngine = _settings.selectedGroqModel.isNotEmpty
-              ? _settings.selectedGroqModel
-              : 'openai/gpt-oss-120b';
-        } else {
-          translationEngine = 'capcut';
-        }
-      }
+      translationEngine = _settings.bilibiliTranslationMode == 'capcut'
+          ? 'capcut'
+          : _settings.resolvePreferredOnlineTranslationModel();
     } else if (isHongguo) {
       customPrompt = _settings.hongguoCustomPrompt;
-      if (_settings.hongguoTranslationMode == 'capcut') {
-        translationEngine = 'capcut';
-      } else {
-        if (_settings.geminiApiKeys.isNotEmpty) {
-          translationEngine = _settings.selectedGeminiModel.isNotEmpty
-              ? _settings.selectedGeminiModel
-              : 'gemini-3.1-flash-lite';
-        } else if (_settings.groqApiKeys.isNotEmpty) {
-          translationEngine = _settings.selectedGroqModel.isNotEmpty
-              ? _settings.selectedGroqModel
-              : 'openai/gpt-oss-120b';
-        } else {
-          translationEngine = 'capcut';
-        }
-      }
+      translationEngine = _settings.hongguoTranslationMode == 'capcut'
+          ? 'capcut'
+          : _settings.resolvePreferredOnlineTranslationModel();
     }
 
     try {
