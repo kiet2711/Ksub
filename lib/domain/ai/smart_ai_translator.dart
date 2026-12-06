@@ -76,9 +76,9 @@ class SmartAiTranslator {
            dio ??
            Dio(
              BaseOptions(
-               connectTimeout: const Duration(seconds: 30),
-               receiveTimeout: const Duration(seconds: 90),
-               sendTimeout: const Duration(seconds: 30),
+               connectTimeout: const Duration(seconds: 20),
+               receiveTimeout: const Duration(seconds: 35),
+               sendTimeout: const Duration(seconds: 25),
              ),
            ) {
     _geminiTranslator = GeminiTranslator(
@@ -193,10 +193,26 @@ class SmartAiTranslator {
     _modelServerCooldowns[modelKey] = DateTime.now().add(duration);
   }
 
-  void _recordProviderServerError(AiProvider provider) {
-    final streak = (_providerServerErrorStreak[provider] ?? 0) + 1;
+  static bool isTimeoutError(Object error) {
+    if (error is DioException) {
+      if (error.type == DioExceptionType.receiveTimeout ||
+          error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.sendTimeout) {
+        return true;
+      }
+    }
+    final msg = error.toString().toLowerCase();
+    return msg.contains('receive timeout') ||
+        msg.contains('connection timeout') ||
+        msg.contains('took longer than') ||
+        msg.contains('timed out');
+  }
+
+  void _recordProviderServerError(AiProvider provider, {bool isTimeout = false}) {
+    final step = isTimeout ? 2 : 1;
+    final streak = (_providerServerErrorStreak[provider] ?? 0) + step;
     _providerServerErrorStreak[provider] = streak;
-    // Chỉ cần quá tải 2-3 model/slot liên tiếp là tạm nghỉ cả provider 45s để nhảy ngay sang provider dự phòng.
+    // Khi quá tải 3 lần 5xx liên tiếp (hoặc 2 lần timeout khi có provider dự phòng) -> nghỉ provider 45s.
     if (streak >= 3) {
       _providerServerCooldowns[provider] = DateTime.now().add(
         const Duration(seconds: 45),
@@ -690,7 +706,10 @@ class SmartAiTranslator {
                   target,
                   duration: const Duration(seconds: 45),
                 );
-                _recordProviderServerError(provider);
+                _recordProviderServerError(
+                  provider,
+                  isTimeout: isTimeoutError(err),
+                );
                 progressCallback?.call(
                   0.05,
                   'Server $provider (${target.modelId}) quá tải (503/5xx) ➔ Chuyển nhanh sang model/nhà cung cấp khác...',

@@ -3379,6 +3379,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   /// Mở bảng cài đặt nhanh khi nhấn giữ vào video (gồm 4 tác vụ nhanh + Tốc độ, Chất lượng & Dịch ML Kit).
   Future<void> _showFeedQuickSettingsSheet() async {
     HapticFeedback.mediumImpact();
+    final quickSettings = _settings ?? await SettingsRepository.getInstance();
+    _settings = quickSettings;
+    if (!mounted) return;
     final currentItem =
         (_currentIndex >= 0 && _currentIndex < _feedItems.length)
         ? _feedItems[_currentIndex]
@@ -3795,6 +3798,21 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                               child: Divider(height: 1, color: Colors.white10),
                             ),
 
+                            // 2c. Nguồn dịch AI ưu tiên (CapCut | Gemini | Groq AI)
+                            _buildFeedQuickAiEngineSelector(
+                              quickSettings: quickSettings,
+                              onChanged: () {
+                                if (sheetCtx.mounted) {
+                                  setSheetState(() {});
+                                }
+                              },
+                            ),
+
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 10),
+                              child: Divider(height: 1, color: Colors.white10),
+                            ),
+
                             // 3. Hàng đáy gọn: nút Dịch ML Kit thu gọn + nút Cài đặt nút ngoài màn hình
                             Row(
                               children: [
@@ -3975,6 +3993,130 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           },
         );
       },
+    );
+  }
+
+  Widget _buildFeedQuickAiEngineSelector({
+    required SettingsRepository quickSettings,
+    required VoidCallback onChanged,
+  }) {
+    final activeMode = quickSettings.hongguoTranslationMode;
+    final activeProvider = quickSettings.hongguoOnlineProvider;
+    final selectedKey = activeMode == 'capcut'
+        ? 'capcut'
+        : (activeProvider == 'groq' ? 'groq' : 'gemini');
+    final activeEngineLabel = switch (selectedKey) {
+      'capcut' => 'CapCut Free',
+      'groq' => 'Groq • ${quickSettings.selectedGroqModel}',
+      _ => 'Gemini • ${quickSettings.selectedGeminiModel}',
+    };
+    const options = <({String key, String label, Color color})>[
+      (key: 'capcut', label: 'CapCut', color: Color(0xFFFF6A00)),
+      (key: 'gemini', label: 'Gemini', color: Color(0xFF60A5FA)),
+      (key: 'groq', label: 'Groq AI', color: Colors.amber),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(
+              Icons.translate_rounded,
+              color: Colors.white,
+              size: 16.5,
+            ),
+            const SizedBox(width: 8),
+            const Text(
+              'AI dịch phụ đề',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                activeEngineLabel,
+                textAlign: TextAlign.end,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selectedKey == 'groq'
+                      ? Colors.amber
+                      : (selectedKey == 'gemini'
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFFFF6A00)),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: const Color(0xFF15171E),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            children: options
+                .map((opt) {
+                  final selected = selectedKey == opt.key;
+                  return Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        if (opt.key == 'capcut') {
+                          quickSettings.hongguoTranslationMode = 'capcut';
+                        } else {
+                          quickSettings.hongguoTranslationMode = 'api_online';
+                          quickSettings.hongguoOnlineProvider = opt.key;
+                        }
+                        if (mounted) setState(() {});
+                        onChanged();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? opt.color.withValues(alpha: 0.22)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(8),
+                          border: selected
+                              ? Border.all(
+                                  color: opt.color.withValues(alpha: 0.72),
+                                  width: 0.8,
+                                )
+                              : null,
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            opt.label,
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: selected ? opt.color : Colors.white70,
+                              fontSize: 11.5,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                })
+                .toList(growable: false),
+          ),
+        ),
+      ],
     );
   }
 
@@ -6978,10 +7120,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       if (!tempAudio.existsSync() || tempAudio.lengthSync() < 1024) return;
 
       final settings = _settings ?? await SettingsRepository.getInstance();
-      final isCapcut = settings.hongguoTranslationMode == 'capcut';
-      final engine = isCapcut
-          ? 'capcut'
-          : settings.resolvePreferredOnlineTranslationModel();
+      final engine = settings.resolveHongguoTranslationEngine();
 
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,
@@ -7758,10 +7897,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       });
 
       // Bước D: Chạy SubtitlingPipeline
-      final isCapcut = settings.hongguoTranslationMode == 'capcut';
-      final engine = isCapcut
-          ? 'capcut'
-          : settings.resolvePreferredOnlineTranslationModel();
+      final engine = settings.resolveHongguoTranslationEngine();
 
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,

@@ -312,14 +312,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     String customPrompt = _settings.geminiCustomPrompt;
 
     if (isBilibili) {
-      translationEngine = _settings.bilibiliTranslationMode == 'capcut'
-          ? 'capcut'
-          : _settings.resolvePreferredOnlineTranslationModel();
+      translationEngine = _settings.resolveBilibiliTranslationEngine();
     } else if (isHongguo) {
       customPrompt = _settings.hongguoCustomPrompt;
-      translationEngine = _settings.hongguoTranslationMode == 'capcut'
-          ? 'capcut'
-          : _settings.resolvePreferredOnlineTranslationModel();
+      translationEngine = _settings.resolveHongguoTranslationEngine();
     }
 
     try {

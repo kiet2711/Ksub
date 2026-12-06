@@ -380,5 +380,64 @@ void main() {
       expect(results[1], equals('Tôi hiểu rồi'));
       expect(results[2], equals('Được thôi'));
     });
+
+    test('Fast cross-provider circuit breaker switches to Groq after 2 consecutive Gemini timeouts', () async {
+      final providersCalled = <String>[];
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            final uri = options.uri.toString();
+            if (uri.contains('googleapis.com')) {
+              providersCalled.add('gemini');
+              return handler.reject(
+                DioException(
+                  requestOptions: options,
+                  type: DioExceptionType.receiveTimeout,
+                  message: 'The request took longer than 35000ms',
+                ),
+              );
+            } else if (uri.contains('api.groq.com')) {
+              providersCalled.add('groq');
+              return handler.resolve(
+                Response(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: {
+                    'choices': [
+                      {
+                        'message': {
+                          'content': '1\n00:00:00,000 --> 00:00:01,000\nNhảy nhanh sang Groq\n',
+                        },
+                      },
+                    ],
+                  },
+                ),
+              );
+            }
+            return handler.next(options);
+          },
+        ),
+      );
+
+      final translator = SmartAiTranslator(
+        geminiKeys: ['gem-1', 'gem-2', 'gem-3'],
+        groqKeys: ['groq-1'],
+        initialModelId: 'gemini-3.1-flash-lite',
+        enableCrossProviderFallback: true,
+        dio: dio,
+      );
+
+      final doc = SubtitleDocument([
+        SubtitleItem(id: 1, startMs: 0, endMs: 1000, originalText: 'Fast failover'),
+      ]);
+      final result = await translator.translateSubtitles(
+        document: doc,
+        threadCount: 1,
+      );
+
+      expect(result.items.first.translatedText, 'Nhảy nhanh sang Groq');
+      expect(providersCalled, equals(['gemini', 'gemini', 'groq']));
+    });
   });
 }

@@ -661,10 +661,7 @@ class HongguoPrefetchManager {
       _activePipelines[episodeIndex]?.cancel();
       await _pipelineSubs[episodeIndex]?.cancel();
 
-      final isCapcut = settings.hongguoTranslationMode == 'capcut';
-      final engine = isCapcut
-          ? 'capcut'
-          : settings.resolvePreferredOnlineTranslationModel();
+      final engine = settings.resolveHongguoTranslationEngine();
 
       final modeText = engine == 'capcut' ? 'CapCut Free' : 'API Online';
       debugPrint('[Prefetch] Tập $episodeIndex dùng chế độ: $modeText ($engine)');

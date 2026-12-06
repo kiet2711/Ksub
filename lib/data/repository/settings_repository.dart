@@ -389,6 +389,48 @@ class SettingsRepository {
   set enableGroqSttCapcutFallback(bool v) =>
       prefs.setBool('enable_groq_stt_capcut_fallback', v);
 
+  static const List<String> validOnlineAiProviders = <String>[
+    'gemini',
+    'groq',
+  ];
+
+  static String normalizeOnlineAiProvider(String? raw) {
+    final clean = raw?.trim().toLowerCase() ?? '';
+    return validOnlineAiProviders.contains(clean) ? clean : 'gemini';
+  }
+
+  /// Nhà cung cấp AI Online ưu tiên cho Hồng Quả ('gemini' | 'groq').
+  /// Mặc định 'gemini', tự ưu tiên 'groq' nếu chỉ có Groq Key và chưa lưu lựa chọn.
+  String get hongguoOnlineProvider {
+    final raw = prefs.getString('hongguo_online_provider');
+    if (raw != null && validOnlineAiProviders.contains(raw.trim().toLowerCase())) {
+      return raw.trim().toLowerCase();
+    }
+    if (geminiApiKeys.isEmpty && groqApiKeys.isNotEmpty) return 'groq';
+    return 'gemini';
+  }
+
+  set hongguoOnlineProvider(String v) => prefs.setString(
+    'hongguo_online_provider',
+    normalizeOnlineAiProvider(v),
+  );
+
+  /// Nhà cung cấp AI Online ưu tiên cho Bilibili ('gemini' | 'groq').
+  /// Mặc định 'gemini', tự ưu tiên 'groq' nếu chỉ có Groq Key và chưa lưu lựa chọn.
+  String get bilibiliOnlineProvider {
+    final raw = prefs.getString('bilibili_online_provider');
+    if (raw != null && validOnlineAiProviders.contains(raw.trim().toLowerCase())) {
+      return raw.trim().toLowerCase();
+    }
+    if (geminiApiKeys.isEmpty && groqApiKeys.isNotEmpty) return 'groq';
+    return 'gemini';
+  }
+
+  set bilibiliOnlineProvider(String v) => prefs.setString(
+    'bilibili_online_provider',
+    normalizeOnlineAiProvider(v),
+  );
+
   /// Xác định model AI Online hiệu lực dựa trên danh sách key Gemini/Groq hiện có.
   String resolvePreferredOnlineTranslationModel({
     bool preferGroqFirst = false,
@@ -408,6 +450,28 @@ class SettingsRepository {
     if (groqApiKeys.isNotEmpty) return groqModel;
     return 'capcut';
   }
+
+  String resolvePlatformTranslationEngine({
+    required String mode,
+    required String onlineProvider,
+  }) {
+    if (mode.trim().toLowerCase() == 'capcut') {
+      return 'capcut';
+    }
+    return resolvePreferredOnlineTranslationModel(
+      preferGroqFirst: normalizeOnlineAiProvider(onlineProvider) == 'groq',
+    );
+  }
+
+  String resolveHongguoTranslationEngine() => resolvePlatformTranslationEngine(
+    mode: hongguoTranslationMode,
+    onlineProvider: hongguoOnlineProvider,
+  );
+
+  String resolveBilibiliTranslationEngine() => resolvePlatformTranslationEngine(
+    mode: bilibiliTranslationMode,
+    onlineProvider: bilibiliOnlineProvider,
+  );
 
   int get audioSliceConcurrency =>
       (prefs.getInt('audio_slice_concurrency') ?? 10).clamp(1, 20);

@@ -7,6 +7,7 @@ import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/media/bilibili_resolver.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
+import '../widgets/online_ai_provider_selector.dart';
 import '../widgets/stt_engine_selector.dart';
 
 class BilibiliSettingsSheet extends StatefulWidget {
@@ -35,6 +36,9 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
   SettingsRepository? _settings;
 
   String _translationMode = 'api_online';
+  String _onlineProvider = 'gemini';
+  String _selectedGeminiModel = 'gemini-3.1-flash-lite';
+  String _selectedGroqModel = 'openai/gpt-oss-120b';
   String _subtitleSource = 'bilibili_first';
   String _sttEngine = 'capcut';
   String _groqSttModel = AiModelRegistry.groqWhisperTurbo;
@@ -57,6 +61,9 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
     setState(() {
       _settings = settings;
       _translationMode = settings.bilibiliTranslationMode;
+      _onlineProvider = settings.bilibiliOnlineProvider;
+      _selectedGeminiModel = settings.selectedGeminiModel;
+      _selectedGroqModel = settings.selectedGroqModel;
       _subtitleSource = settings.bilibiliSubtitleSource;
       _sttEngine = settings.sttEngine;
       _groqSttModel = settings.groqSttModel;
@@ -100,6 +107,9 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
     final settings = _settings;
     if (settings == null) return;
     settings.bilibiliTranslationMode = _translationMode;
+    settings.bilibiliOnlineProvider = _onlineProvider;
+    settings.selectedGeminiModel = _selectedGeminiModel;
+    settings.selectedGroqModel = _selectedGroqModel;
     settings.bilibiliSubtitleSource = _subtitleSource;
     settings.sttEngine = _sttEngine;
     settings.groqSttModel = _groqSttModel;
@@ -275,6 +285,30 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                         ],
                       ),
                     ),
+
+                    if (_translationMode == 'api_online') ...[
+                      const SizedBox(height: 12),
+                      OnlineAiProviderSelectorCard(
+                        provider: _onlineProvider,
+                        selectedGeminiModel: _selectedGeminiModel,
+                        selectedGroqModel: _selectedGroqModel,
+                        geminiKeyCount: _settings?.geminiApiKeys.length ?? 0,
+                        groqKeyCount: _settings?.groqApiKeys.length ?? 0,
+                        accentColor: secondary,
+                        onProviderChanged: (p) {
+                          setState(() => _onlineProvider = p);
+                          _persistSettings();
+                        },
+                        onGeminiModelChanged: (m) {
+                          setState(() => _selectedGeminiModel = m);
+                          _persistSettings();
+                        },
+                        onGroqModelChanged: (m) {
+                          setState(() => _selectedGroqModel = m);
+                          _persistSettings();
+                        },
+                      ),
+                    ],
 
                     const SizedBox(height: 18),
 

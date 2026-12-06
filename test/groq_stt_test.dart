@@ -552,5 +552,91 @@ Tạm biệt
       await tester.pumpAndSettle();
       expect(s.sttEngine, 'capcut');
     });
+
+    test('SettingsRepository resolves direct Groq vs Gemini online translation independently for Hongguo & Bilibili', () async {
+      final s = await SettingsRepository.getInstance();
+      s.geminiApiKeys = ['gza_gem_1'];
+      s.groqApiKeys = ['gsk_groq_1'];
+      s.selectedGeminiModel = 'gemini-3.1-flash-lite';
+      s.selectedGroqModel = 'qwen/qwen3.8-27b';
+      s.hongguoTranslationMode = 'api_online';
+      s.bilibiliTranslationMode = 'api_online';
+      s.hongguoOnlineProvider = 'groq';
+      s.bilibiliOnlineProvider = 'gemini';
+
+      // Hồng Quả ưu tiên Groq -> trả về thẳng model Groq (không qua Gemini)
+      expect(s.resolveHongguoTranslationEngine(), 'qwen/qwen3.8-27b');
+      // Bilibili vẫn giữ Gemini độc lập
+      expect(s.resolveBilibiliTranslationEngine(), 'gemini-3.1-flash-lite');
+
+      // Tắt về CapCut Free
+      s.hongguoTranslationMode = 'capcut';
+      expect(s.resolveHongguoTranslationEngine(), 'capcut');
+    });
+
+    testWidgets('HongguoSettingsSheet and BilibiliSettingsSheet let user pick Groq AI & model directly under API Online', (tester) async {
+      tester.view.physicalSize = const Size(760, 1024);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final s = await SettingsRepository.getInstance();
+      s.geminiApiKeys = ['gem_1'];
+      s.groqApiKeys = ['gsk_1'];
+      s.hongguoTranslationMode = 'api_online';
+      s.hongguoOnlineProvider = 'gemini';
+      s.bilibiliTranslationMode = 'api_online';
+      s.bilibiliOnlineProvider = 'gemini';
+      s.selectedGroqModel = 'openai/gpt-oss-120b';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: const Scaffold(body: HongguoSettingsSheet()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('AI DỊCH ƯU TIÊN (CHẠY THẲNG TỪ ĐẦU):'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const Key('online_ai_provider_groq_btn')),
+      );
+      await tester.tap(find.byKey(const Key('online_ai_provider_groq_btn')));
+      await tester.pumpAndSettle();
+
+      expect(s.hongguoOnlineProvider, 'groq');
+      expect(find.textContaining('Gọi thẳng Groq AI trước'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('online_ai_model_dropdown')),
+      );
+      await tester.tap(find.byKey(const Key('online_ai_model_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Qwen 3.8 27B').last);
+      await tester.pumpAndSettle();
+      expect(s.selectedGroqModel, 'qwen/qwen3.8-27b');
+      expect(s.resolveHongguoTranslationEngine(), 'qwen/qwen3.8-27b');
+
+      // Kiểm tra BilibiliSettingsSheet ở chiều rộng điện thoại 390px
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: const Scaffold(body: BilibiliSettingsSheet()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(s.bilibiliOnlineProvider, 'gemini');
+      await tester.ensureVisible(
+        find.byKey(const Key('online_ai_provider_groq_btn')),
+      );
+      await tester.tap(find.byKey(const Key('online_ai_provider_groq_btn')));
+      await tester.pumpAndSettle();
+      expect(s.bilibiliOnlineProvider, 'groq');
+      expect(s.resolveBilibiliTranslationEngine(), 'qwen/qwen3.8-27b');
+    });
   });
 }

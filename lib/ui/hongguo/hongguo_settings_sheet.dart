@@ -7,6 +7,7 @@ import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/media/hongguo/hongguo_codec_capabilities.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
+import '../widgets/online_ai_provider_selector.dart';
 import '../widgets/stt_engine_selector.dart';
 import 'hongguo_resolver_mode_selector.dart';
 
@@ -31,6 +32,9 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
   late TextEditingController _promptController;
 
   String _translationMode = 'api_online';
+  String _onlineProvider = 'gemini';
+  String _selectedGeminiModel = 'gemini-3.1-flash-lite';
+  String _selectedGroqModel = 'openai/gpt-oss-120b';
   String _videoResolverEngine = 'local';
   String _sttEngine = 'capcut';
   String _groqSttModel = AiModelRegistry.groqWhisperTurbo;
@@ -53,6 +57,9 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     setState(() {
       _settings = s;
       _translationMode = s.hongguoTranslationMode;
+      _onlineProvider = s.hongguoOnlineProvider;
+      _selectedGeminiModel = s.selectedGeminiModel;
+      _selectedGroqModel = s.selectedGroqModel;
       _videoResolverEngine = s.hongguoVideoResolverEngine;
       _sttEngine = s.sttEngine;
       _groqSttModel = s.groqSttModel;
@@ -79,6 +86,9 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     final s = _settings;
     if (s == null) return;
     s.hongguoTranslationMode = _translationMode;
+    s.hongguoOnlineProvider = _onlineProvider;
+    s.selectedGeminiModel = _selectedGeminiModel;
+    s.selectedGroqModel = _selectedGroqModel;
     s.hongguoVideoResolverEngine = _videoResolverEngine;
     s.sttEngine = _sttEngine;
     s.groqSttModel = _groqSttModel;
@@ -397,6 +407,27 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                     const SizedBox(height: 16),
 
                     if (_translationMode == 'api_online') ...[
+                      OnlineAiProviderSelectorCard(
+                        provider: _onlineProvider,
+                        selectedGeminiModel: _selectedGeminiModel,
+                        selectedGroqModel: _selectedGroqModel,
+                        geminiKeyCount: _settings?.geminiApiKeys.length ?? 0,
+                        groqKeyCount: _settings?.groqApiKeys.length ?? 0,
+                        accentColor: accent,
+                        onProviderChanged: (p) {
+                          setState(() => _onlineProvider = p);
+                          _persistSettings();
+                        },
+                        onGeminiModelChanged: (m) {
+                          setState(() => _selectedGeminiModel = m);
+                          _persistSettings();
+                        },
+                        onGroqModelChanged: (m) {
+                          setState(() => _selectedGroqModel = m);
+                          _persistSettings();
+                        },
+                      ),
+                      const SizedBox(height: 14),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
