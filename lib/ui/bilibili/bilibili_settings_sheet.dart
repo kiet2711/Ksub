@@ -7,6 +7,7 @@ import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/media/bilibili_resolver.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
+import '../widgets/custom_prompt_editor_sheet.dart';
 import '../widgets/online_ai_provider_selector.dart';
 import '../widgets/stt_engine_selector.dart';
 
@@ -306,6 +307,95 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                         onGroqModelChanged: (m) {
                           setState(() => _selectedGroqModel = m);
                           _persistSettings();
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      Builder(
+                        builder: (ctx) {
+                          final currentPrompt =
+                              (_settings?.geminiCustomPrompt ?? '').trim();
+                          return InkWell(
+                            key: const Key('bilibili_prompt_editor_btn'),
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () {
+                              CustomPromptEditorSheet.show(
+                                context,
+                                title: 'Prompt dịch Bilibili (AI)',
+                                subtitle:
+                                    'Hướng dẫn văn phong, xưng hô khi dịch bằng Gemini / Groq',
+                                initialPrompt: currentPrompt,
+                                defaultPromptValue: '',
+                                defaultButtonLabel: 'Reset mặc định',
+                                accentColor: secondary,
+                                onSave: (val) {
+                                  if (!mounted) return;
+                                  setState(() {
+                                    _settings?.geminiCustomPrompt = val;
+                                    _settings?.selectedStyle =
+                                        val.isNotEmpty ? 'custom' : 'Auto';
+                                  });
+                                },
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cardBg,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: palette.border,
+                                  width: 1.1,
+                                ),
+                                boxShadow: cardShadows,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.edit_note_rounded,
+                                    color: readableSecondary,
+                                    size: 19,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Prompt dịch phụ đề (AI)',
+                                          style: TextStyle(
+                                            color: palette.textPrimary,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          currentPrompt.isEmpty
+                                              ? 'Đang tự động • Chạm để thêm ghi chú xưng hô/phong cách'
+                                              : currentPrompt,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: palette.textSecondary,
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: palette.textMuted,
+                                    size: 18,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
                         },
                       ),
                     ],

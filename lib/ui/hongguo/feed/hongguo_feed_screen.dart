@@ -50,6 +50,7 @@ import '../../player/subtitle_control_sheet.dart';
 import '../../player/subtitle_overlay.dart';
 import '../../settings/settings_screen.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/custom_prompt_editor_sheet.dart';
 
 export '../../../domain/media/hongguo/hongguo_feed_warmup_service.dart'
     show FeedDramaPageItem;
@@ -3808,6 +3809,20 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                               },
                             ),
 
+                            const SizedBox(height: 10),
+
+                            // 2d. Chỉnh nhanh Prompt dịch phim ngay khi giữ video
+                            _buildFeedQuickPromptTile(
+                              sheetCtx: sheetCtx,
+                              quickSettings: quickSettings,
+                              currentItem: currentItem,
+                              onChanged: () {
+                                if (sheetCtx.mounted) {
+                                  setSheetState(() {});
+                                }
+                              },
+                            ),
+
                             const Padding(
                               padding: EdgeInsets.symmetric(vertical: 10),
                               child: Divider(height: 1, color: Colors.white10),
@@ -3970,12 +3985,16 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                                       size: 16,
                                     ),
                                     SizedBox(width: 6),
-                                    Text(
-                                      'Âm lượng & Tinh chỉnh Giọng AI',
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
+                                    Flexible(
+                                      child: Text(
+                                        'Âm lượng & Tinh chỉnh Giọng AI',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -4117,6 +4136,163 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildFeedQuickPromptTile({
+    required BuildContext sheetCtx,
+    required SettingsRepository quickSettings,
+    required FeedDramaPageItem? currentItem,
+    required VoidCallback onChanged,
+  }) {
+    final seriesId = currentItem?.detail.seriesId.trim() ?? '';
+    final dramaTitle = currentItem?.detail.title.trim() ?? '';
+    final hasSeriesPrompt =
+        seriesId.isNotEmpty && quickSettings.hasHongguoSeriesPrompt(seriesId);
+    final outerPrompt = quickSettings.hongguoCustomPrompt.trim().isNotEmpty
+        ? quickSettings.hongguoCustomPrompt
+        : SettingsRepository.defaultHongguoPrompt;
+    final effectivePrompt = seriesId.isNotEmpty
+        ? quickSettings.resolveHongguoPromptForSeries(seriesId)
+        : outerPrompt;
+    final statusLabel = hasSeriesPrompt
+        ? 'Riêng phim này: $effectivePrompt'
+        : 'Đang dùng prompt mặc định • Chạm để sửa cho phim này';
+
+    return GestureDetector(
+      key: const Key('feed_quick_prompt_btn'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        CustomPromptEditorSheet.show(
+          sheetCtx,
+          title: seriesId.isNotEmpty
+              ? 'Prompt cho phim này'
+              : 'Prompt dịch phim Hồng Quả',
+          subtitle: seriesId.isNotEmpty
+              ? (dramaTitle.isNotEmpty
+                    ? '$dramaTitle • Chỉ áp dụng cho phim này, không ảnh hưởng prompt ngoài'
+                    : 'Chỉ áp dụng cho riêng phim này, không ảnh hưởng prompt ngoài')
+              : 'Áp dụng cho phim Hồng Quả',
+          initialPrompt: effectivePrompt,
+          defaultPromptValue: outerPrompt,
+          defaultButtonLabel: 'Reset mặc định',
+          accentColor: const Color(0xFFFF6A00),
+          onSave: (val) {
+            if (seriesId.isNotEmpty) {
+              quickSettings.setHongguoSeriesPrompt(seriesId, val);
+            } else {
+              quickSettings.hongguoCustomPrompt = val;
+            }
+            onChanged();
+            if (mounted) {
+              setState(() {});
+              final usingDefault =
+                  seriesId.isEmpty ||
+                  !quickSettings.hasHongguoSeriesPrompt(seriesId);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    seriesId.isNotEmpty
+                        ? (usingDefault
+                              ? '↩️ Phim này đã quay về dùng Prompt mặc định.'
+                              : '✅ Đã lưu Prompt riêng cho phim này (không ảnh hưởng phim khác).')
+                        : '✅ Đã lưu Prompt dịch phim Hồng Quả.',
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+          },
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF15171E),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: (hasSeriesPrompt
+                    ? AppColors.primaryEmerald
+                    : const Color(0xFFFF6A00))
+                .withValues(alpha: 0.45),
+            width: 0.8,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.edit_note_rounded,
+              color: hasSeriesPrompt
+                  ? AppColors.primaryEmerald
+                  : const Color(0xFFFF6A00),
+              size: 18,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          seriesId.isNotEmpty
+                              ? 'Prompt cho phim này'
+                              : 'Prompt dịch phim',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (hasSeriesPrompt) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.primaryEmerald.withValues(
+                              alpha: 0.18,
+                            ),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: const Text(
+                            'Đã chỉnh riêng',
+                            style: TextStyle(
+                              color: AppColors.primaryEmerald,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    statusLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white54, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: Colors.white54,
+              size: 18,
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -7127,7 +7303,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         groqApiKeys: settings.groqApiKeys,
         translationEngine: engine,
         stylePreset: 'Zhihu',
-        customPrompt: settings.hongguoCustomPrompt,
+        customPrompt: settings.resolveHongguoPromptForSeries(
+          itemToProcess.detail.seriesId,
+        ),
         targetLanguage: 'vi-VN',
         geminiThreadCount: settings.geminiThreadCount,
         geminiBatchSize: settings.geminiBatchSize,
@@ -7904,7 +8082,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         groqApiKeys: settings.groqApiKeys,
         translationEngine: engine,
         stylePreset: 'Zhihu',
-        customPrompt: settings.hongguoCustomPrompt,
+        customPrompt: settings.resolveHongguoPromptForSeries(seriesId),
         targetLanguage: 'vi-VN',
         geminiThreadCount: settings.geminiThreadCount,
         geminiBatchSize: settings.geminiBatchSize,

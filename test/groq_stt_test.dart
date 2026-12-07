@@ -17,6 +17,7 @@ import 'package:ksub/ui/bilibili/bilibili_settings_sheet.dart';
 import 'package:ksub/ui/hongguo/hongguo_settings_sheet.dart';
 import 'package:ksub/ui/settings/settings_screen.dart';
 import 'package:ksub/ui/theme/app_theme.dart';
+import 'package:ksub/ui/widgets/custom_prompt_editor_sheet.dart';
 import 'package:ksub/ui/widgets/stt_engine_selector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -638,5 +639,166 @@ Tạm biệt
       expect(s.bilibiliOnlineProvider, 'groq');
       expect(s.resolveBilibiliTranslationEngine(), 'qwen/qwen3.8-27b');
     });
+
+    testWidgets(
+      'CustomPromptEditorSheet renders single text input, reset button, and save without chips or retranslate button',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        String? savedPrompt;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const Key('open_prompt_sheet_btn'),
+                  onPressed: () {
+                    CustomPromptEditorSheet.show(
+                      context,
+                      title: 'Prompt cho phim này',
+                      subtitle: 'Chỉ áp dụng cho phim này',
+                      initialPrompt: 'Prompt ban đầu',
+                      defaultPromptValue: 'Prompt mặc định',
+                      onSave: (value) => savedPrompt = value,
+                    );
+                  },
+                  child: const Text('Mở'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('open_prompt_sheet_btn')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Prompt ban đầu'), findsOneWidget);
+        expect(find.byType(ActionChip), findsNothing);
+        expect(
+          find.byKey(const Key('custom_prompt_save_retranslate_btn')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(const Key('custom_prompt_reset_btn')));
+        await tester.pumpAndSettle();
+        final fieldAfterReset = tester.widget<TextField>(
+          find.byKey(const Key('custom_prompt_editor_field')),
+        );
+        expect(fieldAfterReset.controller?.text, 'Prompt mặc định');
+
+        await tester.enterText(
+          find.byKey(const Key('custom_prompt_editor_field')),
+          'Xưng hô đại hiệp/tiểu muội',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('custom_prompt_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(savedPrompt, 'Xưng hô đại hiệp/tiểu muội');
+      },
+    );
+
+    test(
+      'SettingsRepository isolates per-movie Hongguo prompts from global default and other films',
+      () async {
+        final s = await SettingsRepository.getInstance();
+        expect(s.hongguoCustomPrompt, SettingsRepository.defaultHongguoPrompt);
+        expect(s.resolveHongguoPromptForSeries('film_A'), s.hongguoCustomPrompt);
+        expect(s.resolveHongguoPromptForSeries('film_B'), s.hongguoCustomPrompt);
+
+        s.setHongguoSeriesPrompt(
+          'film_A',
+          'Phim cổ trang tu tiên, xưng hô sư tôn / đồ nhi.',
+        );
+
+        expect(
+          s.resolveHongguoPromptForSeries('film_A'),
+          'Phim cổ trang tu tiên, xưng hô sư tôn / đồ nhi.',
+        );
+        expect(s.hasHongguoSeriesPrompt('film_A'), isTrue);
+        // Prompt ngoài & các phim khác giữ nguyên mặc định
+        expect(s.hongguoCustomPrompt, SettingsRepository.defaultHongguoPrompt);
+        expect(s.hasHongguoSeriesPrompt('film_B'), isFalse);
+        expect(
+          s.resolveHongguoPromptForSeries('film_B'),
+          SettingsRepository.defaultHongguoPrompt,
+        );
+
+        // Reset về đúng prompt mặc định -> tự xóa override riêng của film_A
+        s.setHongguoSeriesPrompt(
+          'film_A',
+          SettingsRepository.defaultHongguoPrompt,
+        );
+        expect(s.hasHongguoSeriesPrompt('film_A'), isFalse);
+        expect(
+          s.resolveHongguoPromptForSeries('film_A'),
+          SettingsRepository.defaultHongguoPrompt,
+        );
+      },
+    );
+
+    testWidgets(
+      'BilibiliSettingsSheet opens CustomPromptEditorSheet at phone width and persists prompt',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final s = await SettingsRepository.getInstance();
+        s.bilibiliTranslationMode = 'api_online';
+        s.geminiCustomPrompt = '';
+        s.selectedStyle = 'Zhihu';
+
+        var retranslatedCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: BilibiliSettingsSheet(
+                onRecreateSubtitles: () => retranslatedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(
+          find.byKey(const Key('bilibili_prompt_editor_btn')),
+        );
+        await tester.tap(find.byKey(const Key('bilibili_prompt_editor_btn')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('custom_prompt_editor_field')),
+          findsOneWidget,
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('custom_prompt_editor_field')),
+          'Phong cách Bilibili hài hước.',
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(const Key('custom_prompt_save_btn')),
+        );
+        await tester.tap(find.byKey(const Key('custom_prompt_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(s.geminiCustomPrompt, 'Phong cách Bilibili hài hước.');
+        expect(s.selectedStyle, 'custom');
+        expect(retranslatedCount, 0);
+      },
+    );
   });
 }

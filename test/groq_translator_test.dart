@@ -1,3 +1,4 @@
+import 'package:ksub/data/api/gemini_translator.dart';
 import 'package:ksub/data/api/groq_translator.dart';
 import 'package:ksub/data/model/subtitle_document.dart';
 import 'package:ksub/data/model/subtitle_item.dart';
@@ -28,6 +29,22 @@ void main() {
       );
 
       expect(translator.modelId, 'qwen/qwen3.8-27b');
+    });
+
+    test('uses the exact same unified system prompt as GeminiTranslator', () {
+      final groqTranslator = GroqTranslator(apiKeys: const ['gsk-test-key']);
+      final geminiTranslator = GeminiTranslator(apiKeys: const ['gem-test-key']);
+
+      for (final style in ['Zhihu', 'Cổ trang', 'Hài hước', 'custom']) {
+        final custom = style == 'custom'
+            ? 'Giữ nguyên tên môn phái, xưng hô huynh/muội.'
+            : '';
+        final groqPrompt = groqTranslator.buildSystemPrompt(style, 'vi-VN', custom);
+        final geminiPrompt =
+            geminiTranslator.buildSystemPrompt(style, 'vi-VN', custom);
+        expect(groqPrompt, equals(geminiPrompt));
+        expect(groqPrompt, contains('BỐI CẢNH TÁC PHẨM'));
+      }
     });
   });
 

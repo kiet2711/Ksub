@@ -842,7 +842,7 @@ class GeminiTranslator {
     }
   }
 
-  String buildSystemPrompt(
+  static String buildUnifiedSystemPrompt(
     String stylePreset,
     String targetLanguage,
     String customPrompt, {
@@ -892,6 +892,18 @@ $structuralRules
 '''
         .trim();
   }
+
+  String buildSystemPrompt(
+    String stylePreset,
+    String targetLanguage,
+    String customPrompt, {
+    bool isSrt = true,
+  }) => buildUnifiedSystemPrompt(
+    stylePreset,
+    targetLanguage,
+    customPrompt,
+    isSrt: isSrt,
+  );
 
   static String _normalizeTimecode(String value) =>
       value.replaceAll(' ', '').replaceAll('.', ',');

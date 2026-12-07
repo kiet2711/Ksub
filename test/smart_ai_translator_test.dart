@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ksub/data/model/subtitle_document.dart';
@@ -439,5 +441,108 @@ void main() {
       expect(result.items.first.translatedText, 'Nhảy nhanh sang Groq');
       expect(providersCalled, equals(['gemini', 'gemini', 'groq']));
     });
+
+    test(
+      'Groq direct mode keeps selected lead model without mixing small 20b model and sends unified Vietnamese user prompt',
+      () async {
+        final modelsCalled = <String>[];
+        final systemPrompts = <String>[];
+        final userPrompts = <String>[];
+
+        final dio = Dio();
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              final data = Map<String, dynamic>.from(options.data as Map);
+              final model = data['model'] as String;
+              final messages = (data['messages'] as List)
+                  .map((e) => Map<String, dynamic>.from(e as Map))
+                  .toList();
+              final systemContent = messages[0]['content'] as String;
+              final userContent = messages[1]['content'] as String;
+
+              modelsCalled.add(model);
+              systemPrompts.add(systemContent);
+              userPrompts.add(userContent);
+
+              final jsonStart = userContent.indexOf('{');
+              final decoded = jsonDecode(
+                userContent.substring(jsonStart).trim(),
+              );
+              final payloadItems = decoded is Map
+                  ? (decoded['items'] as List? ?? const [])
+                  : (decoded as List);
+
+              final buffer = StringBuffer();
+              for (final entry in payloadItems) {
+                final id = (entry as Map)['id'];
+                buffer.writeln(id);
+                buffer.writeln('00:00:00,000 --> 00:00:01,000');
+                buffer.writeln('Dịch $id');
+                buffer.writeln();
+              }
+
+              return handler.resolve(
+                Response(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: {
+                    'choices': [
+                      {
+                        'message': {'content': buffer.toString()},
+                      },
+                    ],
+                  },
+                ),
+              );
+            },
+          ),
+        );
+
+        final translator = SmartAiTranslator(
+          geminiKeys: const [],
+          groqKeys: const ['gsk-1', 'gsk-2'],
+          initialModelId: 'openai/gpt-oss-120b',
+          enableDualModelBalancing: true,
+          dio: dio,
+        );
+
+        final doc = SubtitleDocument(
+          List.generate(
+            15,
+            (i) => SubtitleItem(
+              id: i + 1,
+              startMs: i * 1000,
+              endMs: (i + 1) * 1000,
+              originalText: '第${i + 1}句测试台词',
+            ),
+          ),
+        );
+
+        final result = await translator.translateSubtitles(
+          document: doc,
+          chunkSize: 5,
+          threadCount: 3,
+          stylePreset: 'Zhihu',
+          customPrompt: 'Giữ nguyên danh xưng Tổng tài.',
+        );
+
+        expect(modelsCalled.length, equals(3));
+        expect(modelsCalled.toSet(), equals({'openai/gpt-oss-120b'}));
+        expect(
+          systemPrompts.every((s) => s.contains('BỐI CẢNH TÁC PHẨM')),
+          isTrue,
+        );
+        expect(
+          userPrompts.every(
+            (u) => u.contains('PHIÊN ÂM TẤT CẢ HỌ TÊN NHÂN VẬT SANG HÁN VIỆT'),
+          ),
+          isTrue,
+        );
+        expect(result.items.length, equals(15));
+        expect(result.items.first.translatedText, equals('Dịch 1'));
+        expect(result.items.last.translatedText, equals('Dịch 15'));
+      },
+    );
   });
 }

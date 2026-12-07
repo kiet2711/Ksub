@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -798,6 +799,73 @@ class SettingsRepository {
       prefs.getString('hongguo_custom_prompt') ?? defaultHongguoPrompt;
   set hongguoCustomPrompt(String v) =>
       prefs.setString('hongguo_custom_prompt', v);
+
+  static const String _hongguoSeriesPromptsKey = 'hongguo_series_prompts_json';
+  static const int _maxStoredSeriesPrompts = 300;
+
+  /// Map lưu prompt dịch riêng theo từng `seriesId` của phim Hồng Quả.
+  Map<String, String> get hongguoSeriesPrompts {
+    final raw = prefs.getString(_hongguoSeriesPromptsKey);
+    if (raw == null || raw.trim().isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final result = <String, String>{};
+      decoded.forEach((key, value) {
+        final k = key?.toString().trim() ?? '';
+        final v = value?.toString().trim() ?? '';
+        if (k.isNotEmpty && v.isNotEmpty) {
+          result[k] = v;
+        }
+      });
+      return result;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Lấy prompt riêng đã lưu cho một bộ phim (`seriesId`), trả về null nếu dùng mặc định chung.
+  String? getHongguoSeriesPrompt(String? seriesId) {
+    final id = seriesId?.trim() ?? '';
+    if (id.isEmpty) return null;
+    final val = hongguoSeriesPrompts[id]?.trim() ?? '';
+    return val.isNotEmpty ? val : null;
+  }
+
+  bool hasHongguoSeriesPrompt(String? seriesId) =>
+      getHongguoSeriesPrompt(seriesId) != null;
+
+  /// Lưu prompt riêng cho một phim (`seriesId`) mà không làm thay đổi prompt mặc định ngoài.
+  /// Nếu truyền rỗng hoặc trùng với prompt mặc định ngoài hiện tại thì xóa cấu hình riêng của phim này.
+  void setHongguoSeriesPrompt(String? seriesId, String prompt) {
+    final id = seriesId?.trim() ?? '';
+    if (id.isEmpty) return;
+
+    final clean = prompt.trim();
+    final outer = hongguoCustomPrompt.trim();
+    final updated = Map<String, String>.from(hongguoSeriesPrompts);
+    updated.remove(id);
+
+    if (clean.isNotEmpty && clean != outer) {
+      updated[id] = clean;
+      while (updated.length > _maxStoredSeriesPrompts) {
+        updated.remove(updated.keys.first);
+      }
+    }
+
+    if (updated.isEmpty) {
+      prefs.remove(_hongguoSeriesPromptsKey);
+    } else {
+      prefs.setString(_hongguoSeriesPromptsKey, jsonEncode(updated));
+    }
+  }
+
+  void clearHongguoSeriesPrompt(String? seriesId) =>
+      setHongguoSeriesPrompt(seriesId, '');
+
+  /// Trả về prompt hiệu lực cho một phim Hồng Quả: ưu tiên prompt riêng của phim, không có thì lấy prompt mặc định ngoài.
+  String resolveHongguoPromptForSeries(String? seriesId) =>
+      getHongguoSeriesPrompt(seriesId) ?? hongguoCustomPrompt;
 
   /// Chất lượng video ưu tiên khi phát online hoặc tải về: '80' (1080p - mặc định), '64' (720p), '32' (480p), '16' (360p)
   String get preferredVideoQuality =>

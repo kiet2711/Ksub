@@ -310,11 +310,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     String translationEngine = _settings.selectedModel;
     String customPrompt = _settings.geminiCustomPrompt;
+    String stylePreset = _settings.selectedStyle;
 
     if (isBilibili) {
       translationEngine = _settings.resolveBilibiliTranslationEngine();
     } else if (isHongguo) {
-      customPrompt = _settings.hongguoCustomPrompt;
+      customPrompt = _settings.resolveHongguoPromptForSeries(
+        widget.dramaDetail?.seriesId,
+      );
+      stylePreset = 'Zhihu';
       translationEngine = _settings.resolveHongguoTranslationEngine();
     }
 
@@ -323,7 +327,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         apiKeys: _settings.geminiApiKeys,
         groqApiKeys: _settings.groqApiKeys,
         translationEngine: translationEngine,
-        stylePreset: _settings.selectedStyle,
+        stylePreset: stylePreset,
         customPrompt: customPrompt,
         targetLanguage: _settings.targetLanguage,
         geminiThreadCount: _settings.geminiThreadCount,

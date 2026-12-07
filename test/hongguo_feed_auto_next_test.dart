@@ -216,4 +216,102 @@ void main() {
       expect(settings.hongguoAutoNextEpisode, isFalse);
     },
   );
+
+  testWidgets(
+    'long-pressing video opens per-movie prompt editor that leaves global prompt and other films unchanged',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const drama2 = HongguoDramaItem(
+        seriesId: 'drama-2',
+        title: 'Phim Khác',
+        cover: '',
+        episodeCount: 2,
+        vidList: ['vid-201', 'vid-202'],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HongguoFeedScreen(
+            discoverDramas: <HongguoDramaItem>[_sampleDrama(), drama2],
+            enablePlayer: false,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // Nhấn giữ vùng giữa video để mở Cài đặt nhanh
+      await tester.longPressAt(const Offset(206, 457));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('feed_quick_prompt_btn')),
+      );
+      await tester.tap(find.byKey(const Key('feed_quick_prompt_btn')));
+      await tester.pumpAndSettle();
+
+      // Đảm bảo chỉ có 1 ô nhập chữ duy nhất, không có chip gợi ý hay nút Dịch lại
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.byType(ActionChip), findsNothing);
+      expect(find.textContaining('Dịch lại'), findsNothing);
+
+      final settings = await SettingsRepository.getInstance();
+      final initialField = tester.widget<TextField>(
+        find.byKey(const Key('custom_prompt_editor_field')),
+      );
+      expect(
+        initialField.controller?.text,
+        SettingsRepository.defaultHongguoPrompt,
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('custom_prompt_editor_field')),
+        'Phim 1: Xưng hô thiếu gia / tiểu thư, giữ tên Diệp Phàm.',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('custom_prompt_save_btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        settings.getHongguoSeriesPrompt('drama-1'),
+        'Phim 1: Xưng hô thiếu gia / tiểu thư, giữ tên Diệp Phàm.',
+      );
+      expect(
+        settings.hongguoCustomPrompt,
+        SettingsRepository.defaultHongguoPrompt,
+      );
+      expect(
+        settings.resolveHongguoPromptForSeries('drama-2'),
+        SettingsRepository.defaultHongguoPrompt,
+      );
+      expect(find.text('Đã chỉnh riêng'), findsOneWidget);
+
+      // Mở lại -> bấm Reset mặc định -> Lưu -> phim 1 quay về mặc định
+      await tester.tap(find.byKey(const Key('feed_quick_prompt_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('custom_prompt_reset_btn')));
+      await tester.pumpAndSettle();
+      final resetField = tester.widget<TextField>(
+        find.byKey(const Key('custom_prompt_editor_field')),
+      );
+      expect(
+        resetField.controller?.text,
+        SettingsRepository.defaultHongguoPrompt,
+      );
+
+      await tester.tap(find.byKey(const Key('custom_prompt_save_btn')));
+      await tester.pumpAndSettle();
+      expect(settings.hasHongguoSeriesPrompt('drama-1'), isFalse);
+      expect(
+        settings.resolveHongguoPromptForSeries('drama-1'),
+        SettingsRepository.defaultHongguoPrompt,
+      );
+    },
+  );
 }

@@ -787,10 +787,12 @@ class SmartAiTranslator {
     AiProvider provider,
     List<String> candidateModels,
   ) {
-    if (provider != AiProvider.gemini) {
-      return candidateModels;
-    }
     final lead = candidateModels.first;
+    if (provider != AiProvider.gemini) {
+      // Với Groq, giữ đúng model chất lượng cao đã chọn thay vì trộn ngầm bản nhỏ 20B
+      // vào giữa các đoạn; các model khác vẫn giữ nguyên trong danh sách fallback khi 429/lỗi.
+      return [lead];
+    }
     final isGemmaLead = AiModelRegistry.isGemmaModel(lead);
     if (isGemmaLead) {
       final gemmaPool = candidateModels
@@ -822,6 +824,12 @@ class SmartAiTranslator {
       items: items,
       contextItems: contextItems,
     );
+    final unifiedUserPrompt =
+        '''
+[NỘI DUNG BẮT BUỘC DỊCH SANG $targetLanguage 100% CÁC KHỐI PHỤ ĐỀ DƯỚI ĐÂY. PHIÊN ÂM TẤT CẢ HỌ TÊN NHÂN VẬT SANG HÁN VIỆT KHI NGÔN NGỮ ĐÍCH LÀ TIẾNG VIỆT. TUYỆT ĐỐI KHÔNG ĐỂ SÓT CÂU]:
+
+$payloadJson
+''';
 
     if (target.provider == AiProvider.gemini) {
       final systemPrompt = _geminiTranslator.buildSystemPrompt(
@@ -829,14 +837,8 @@ class SmartAiTranslator {
         targetLanguage,
         customPrompt,
       );
-      final userPrompt =
-          '''
-[NỘI DUNG BẮT BUỘC DỊCH SANG $targetLanguage 100% CÁC KHỐI PHỤ ĐỀ DƯỚI ĐÂY. PHIÊN ÂM TẤT CẢ HỌ TÊN NHÂN VẬT SANG HÁN VIỆT KHI NGÔN NGỮ ĐÍCH LÀ TIẾNG VIỆT. TUYỆT ĐỐI KHÔNG ĐỂ SÓT CÂU]:
-
-$payloadJson
-''';
       return await _geminiTranslator.callGeminiRestApi(
-        userPrompt,
+        unifiedUserPrompt,
         systemPrompt,
         target.apiKey,
         overrideModelId: target.modelId,
@@ -848,15 +850,8 @@ $payloadJson
         targetLanguage,
         customPrompt,
       );
-      final userPrompt =
-          '''
-Translate the following subtitles into $targetLanguage.
-Return ONLY valid JSON according to instructions.
-INPUT:
-$payloadJson
-''';
       final raw = await _groqTranslator.callGroqRestApi(
-        userPrompt,
+        unifiedUserPrompt,
         systemPrompt,
         target.apiKey,
         overrideModelId: target.modelId,

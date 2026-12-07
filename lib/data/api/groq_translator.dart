@@ -494,53 +494,12 @@ class GroqTranslator {
     String targetLanguage,
     String customPrompt, {
     bool isSrt = true,
-  }) {
-    final styleGuide = switch (stylePreset.trim().toLowerCase()) {
-      'zhihu' =>
-        'Phong cách phim ngắn Zhihu vả mặt kịch tính, nhịp điệu dồn dập, sắc bén, gãy gọn, gay cấn.',
-      'thuanviet' || 'thuần việt' =>
-        'Phong cách văn học trau chuốt, mượt mà, giàu cảm xúc, thoát ý tự nhiên.',
-      'cotrang' || 'cổ trang' =>
-        'Phong cách cổ trang tiên hiệp huyền huyễn, bảo lưu chuẩn mực danh xưng, đại từ xưng hô và pháp bảo môn phái.',
-      _ =>
-        'Tự động nhận diện thể loại câu chuyện để dịch thoát nghĩa, tự nhiên và lôi cuốn nhất.',
-    };
-
-    final userCustomSection = customPrompt.trim().isNotEmpty
-        ? '''
-HƯỚNG DẪN BỔ SUNG ĐẶC BIỆT TỪ NGƯỜI DÙNG:
-${customPrompt.trim()}
-'''
-        : '';
-
-    final structuralRules = '''
-
-QUY TẮC BẮT BUỘC ĐỂ KHÔNG BỊ DỊCH THIẾU HOẶC MẤT DÒNG PHỤ ĐỀ (BẢO TOÀN 100% CẤU TRÚC SRT VÀ ID):
-1. BẢO TOÀN 100% CẤU TRÚC SRT và ID: Mỗi input ID trong "items" phải có đúng 1 bản dịch trong output items. KHÔNG bỏ qua bất kỳ khối nào.
-2. TUYỆT ĐỐI không tạo, xóa, gộp (merge), tách (split) hoặc đổi số ID.
-3. Chỉ xuất định dạng JSON hợp lệ: {"items": [{"id": ..., "translation": "..."}]}.
-4. duration_ms là thời lượng hiển thị phụ đề tính bằng mili-giây. Với câu có duration_ms rất ngắn, ưu tiên câu văn ngắn gọn, súc tích tự nhiên mà vẫn giữ trọn ý nghĩa cốt lõi.
-5. "context" (nếu có) CHỈ DÙNG ĐỂ THAM KHẢO NGỮ CẢNH (xưng hô, diễn biến câu chuyện), TUYỆT ĐỐI KHÔNG dịch lại các câu trong context và không đưa context vào danh sách output IDs.
-6. TUYỆT ĐỐI KHÔNG thay câu thoại bằng dấu chấm, dấu hỏi hoặc dấu ba chấm. Câu ngắn và thán từ vẫn BẮT BUỘC PHẢI DỊCH ĐẦY ĐỦ; không được nuốt câu.
-7. TUYỆT ĐỐI KHÔNG xuất timestamp, timecode, markdown hay bất kỳ lời giải thích nào ngoài JSON.
-''';
-
-    return '''
-Bạn là chuyên gia dịch thuật phụ đề video và lời thoại phim chuyên nghiệp hàng đầu.
-NGÔN NGỮ ĐÍCH CẦN DỊCH: $targetLanguage.
-
-YÊU CẦU PHONG CÁCH:
-$styleGuide
-
-$userCustomSection
-QUY TẮC BẮT BUỘC VỀ TÊN NHÂN VẬT VÀ TỪ NGỮ:
-1. Khi dịch sang tiếng Việt, toàn bộ họ tên nhân vật, tên riêng, biệt danh và chức vụ tiếng Trung phải được chuyển sang âm Hán Việt chuẩn mực (ví dụ: 余昭昭 -> Dư Chiêu Chiêu, 顾总 -> Cố tổng, 陆爷 -> Lục gia).
-2. Không dịch nửa vời và không để lẫn chữ Hán trong kết quả khi ngôn ngữ đích không phải tiếng Trung.
-3. Kết quả phải dùng 100% ngôn ngữ đích: $targetLanguage.
-$structuralRules
-'''
-        .trim();
-  }
+  }) => GeminiTranslator.buildUnifiedSystemPrompt(
+    stylePreset,
+    targetLanguage,
+    customPrompt,
+    isSrt: isSrt,
+  );
 
   static bool _containsLetterOrNumber(String value) =>
       RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(value);
