@@ -54,7 +54,7 @@ class SubtitlingPipeline {
     required this.apiKeys,
     this.groqApiKeys = const [],
     this.translationEngine = 'gemini-3.5-flash-lite',
-    this.stylePreset = 'Zhihu',
+    this.stylePreset = 'Auto',
     this.customPrompt = '',
     this.targetLanguage = 'vi-VN',
     this.geminiThreadCount = 2,

@@ -318,7 +318,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       customPrompt = _settings.resolveHongguoPromptForSeries(
         widget.dramaDetail?.seriesId,
       );
-      stylePreset = 'Zhihu';
+      stylePreset = 'Auto';
       translationEngine = _settings.resolveHongguoTranslationEngine();
     }
 

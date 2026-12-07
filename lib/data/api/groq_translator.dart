@@ -47,7 +47,7 @@ class GroqTranslator {
 
   Future<SubtitleDocument> translateSubtitles({
     required SubtitleDocument document,
-    String stylePreset = 'Zhihu',
+    String stylePreset = 'Auto',
     String customPrompt = '',
     String targetLanguage = 'Tiếng Việt',
     int chunkSize = 45,
@@ -210,7 +210,7 @@ class GroqTranslator {
 
   Future<List<String>> translateItemsByStableId({
     required List<SubtitleItem> items,
-    String stylePreset = 'Zhihu',
+    String stylePreset = 'Auto',
     String customPrompt = '',
     String targetLanguage = 'Tiếng Việt',
     int threadCount = 3,

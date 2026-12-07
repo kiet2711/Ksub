@@ -755,9 +755,13 @@ Tạm biệt
         });
 
         final s = await SettingsRepository.getInstance();
+        // Legacy stored 'Zhihu' normalizes cleanly to 'Auto'
+        await s.prefs.setString('selected_style', 'Zhihu');
+        expect(s.selectedStyle, 'Auto');
+
         s.bilibiliTranslationMode = 'api_online';
         s.geminiCustomPrompt = '';
-        s.selectedStyle = 'Zhihu';
+        s.selectedStyle = 'Auto';
 
         var retranslatedCount = 0;
 

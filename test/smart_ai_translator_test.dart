@@ -523,14 +523,18 @@ void main() {
           document: doc,
           chunkSize: 5,
           threadCount: 3,
-          stylePreset: 'Zhihu',
+          stylePreset: 'Auto',
           customPrompt: 'Giữ nguyên danh xưng Tổng tài.',
         );
 
         expect(modelsCalled.length, equals(3));
         expect(modelsCalled.toSet(), equals({'openai/gpt-oss-120b'}));
         expect(
-          systemPrompts.every((s) => s.contains('BỐI CẢNH TÁC PHẨM')),
+          systemPrompts.every(
+            (s) =>
+                s.contains('BỐI CẢNH TÁC PHẨM') &&
+                !s.contains('Zhihu vả mặt kịch tính'),
+          ),
           isTrue,
         );
         expect(

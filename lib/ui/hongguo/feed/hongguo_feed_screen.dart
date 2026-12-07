@@ -7302,7 +7302,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         apiKeys: settings.geminiApiKeys,
         groqApiKeys: settings.groqApiKeys,
         translationEngine: engine,
-        stylePreset: 'Zhihu',
+        stylePreset: 'Auto',
         customPrompt: settings.resolveHongguoPromptForSeries(
           itemToProcess.detail.seriesId,
         ),
@@ -8081,7 +8081,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         apiKeys: settings.geminiApiKeys,
         groqApiKeys: settings.groqApiKeys,
         translationEngine: engine,
-        stylePreset: 'Zhihu',
+        stylePreset: 'Auto',
         customPrompt: settings.resolveHongguoPromptForSeries(seriesId),
         targetLanguage: 'vi-VN',
         geminiThreadCount: settings.geminiThreadCount,

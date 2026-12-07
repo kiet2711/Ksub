@@ -47,7 +47,7 @@ class GeminiTranslator {
 
   Future<SubtitleDocument> translateSubtitles({
     required SubtitleDocument document,
-    String stylePreset = 'Zhihu',
+    String stylePreset = 'Auto',
     String customPrompt = '',
     String targetLanguage = 'Tiếng Việt',
     int chunkSize = 45,
@@ -210,7 +210,7 @@ class GeminiTranslator {
 
   Future<Map<int, String>> translateItems({
     required Map<int, String> items,
-    String stylePreset = 'Zhihu',
+    String stylePreset = 'Auto',
     String customPrompt = '',
     String targetLanguage = 'Tiếng Việt',
     int chunkSize = 15,
@@ -303,7 +303,7 @@ class GeminiTranslator {
 
   Future<String> translateSingleText({
     required String text,
-    String stylePreset = 'Zhihu',
+    String stylePreset = 'Auto',
     String customPrompt = '',
     String targetLanguage = 'Tiếng Việt',
   }) async {
@@ -848,17 +848,18 @@ class GeminiTranslator {
     String customPrompt, {
     bool isSrt = true,
   }) {
-    final styleGuide = switch (stylePreset.trim().toLowerCase()) {
-      'zhihu' => 'Phong cách phim ngắn Zhihu vả mặt kịch tính, nhịp điệu dồn dập, sắc bén, gãy gọn, gay cấn.',
-      'thuanviet' || 'thuần việt' => 'Phong cách văn học trau chuốt, mượt mà, giàu cảm xúc, thoát ý tự nhiên.',
-      'cotrang' || 'cổ trang' => 'Phong cách cổ trang tiên hiệp huyền huyễn, bảo lưu chuẩn mực danh xưng, đại từ xưng hô và pháp bảo môn phái.',
-      _ => 'Tự động nhận diện thể loại câu chuyện để dịch thoát nghĩa, tự nhiên và lôi cuốn nhất.',
-    };
+    final trimmedCustom = customPrompt.trim();
+    final styleSection = trimmedCustom.isEmpty
+        ? '''
+YÊU CẦU PHONG CÁCH:
+Tự động nhận diện thể loại câu chuyện để dịch thoát nghĩa, tự nhiên và lôi cuốn nhất.
+'''
+        : '';
 
-    final userCustomSection = customPrompt.trim().isNotEmpty
+    final userCustomSection = trimmedCustom.isNotEmpty
         ? '''
 HƯỚNG DẪN BỔ SUNG ĐẶC BIỆT TỪ NGƯỜI DÙNG:
-${customPrompt.trim()}
+$trimmedCustom
 '''
         : '';
 
@@ -880,10 +881,7 @@ BỐI CẢNH TÁC PHẨM:
 Toàn bộ nội dung là kịch bản phim ảnh nghệ thuật hư cấu (fictional creative drama). Hãy dịch trung thực, tự nhiên và trọn vẹn toàn bộ lời thoại, bao gồm cả những phân đoạn kịch tính hay tình cảm. TUYỆT ĐỐI không kiểm duyệt làm mất nội dung và không được thay câu thoại bằng dấu chấm.
 NGÔN NGỮ ĐÍCH CẦN DỊCH: $targetLanguage.
 
-YÊU CẦU PHONG CÁCH:
-$styleGuide
-
-$userCustomSection
+$styleSection$userCustomSection
 QUY TẮC BẮT BUỘC VỀ TÊN NHÂN VẬT VÀ TỪ NGỮ:
 1. Khi dịch sang tiếng Việt, toàn bộ họ tên nhân vật, tên riêng, biệt danh và chức vụ tiếng Trung phải được chuyển sang âm Hán Việt chuẩn mực (ví dụ: 余昭昭 -> Dư Chiêu Chiêu, 顾总 -> Cố tổng, 陆爷 -> Lục gia).
 2. Không dịch nửa vời và không để lẫn chữ Hán trong kết quả khi ngôn ngữ đích không phải tiếng Trung.

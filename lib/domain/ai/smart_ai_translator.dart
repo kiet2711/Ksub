@@ -313,7 +313,7 @@ class SmartAiTranslator {
   /// Dịch phụ đề toàn diện cho [SubtitleDocument] với cơ chế xoay đa tầng thông minh
   Future<SubtitleDocument> translateSubtitles({
     required SubtitleDocument document,
-    String stylePreset = 'Zhihu',
+    String stylePreset = 'Auto',
     String customPrompt = '',
     String targetLanguage = 'vi-VN',
     int chunkSize = 45,
@@ -483,7 +483,7 @@ class SmartAiTranslator {
   /// Dịch danh sách các câu đơn lẻ có ID (dành cho bảng sửa lỗi TTS hoặc các câu lỗi)
   Future<Map<int, String>> translateItems({
     required Map<int, String> items,
-    String stylePreset = 'Zhihu',
+    String stylePreset = 'Auto',
     String customPrompt = '',
     String targetLanguage = 'vi-VN',
     int chunkSize = 15,
@@ -526,7 +526,7 @@ class SmartAiTranslator {
   /// Dịch một câu đơn lẻ với cơ chế xoay thông minh
   Future<String> translateSingleText({
     required String text,
-    String stylePreset = 'Zhihu',
+    String stylePreset = 'Auto',
     String customPrompt = '',
     String targetLanguage = 'vi-VN',
     bool Function()? isCancelled,

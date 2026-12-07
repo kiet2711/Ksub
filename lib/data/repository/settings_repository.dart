@@ -194,8 +194,13 @@ class SettingsRepository {
     }
   }
 
-  String get selectedStyle => prefs.getString('selected_style') ?? 'Zhihu';
-  set selectedStyle(String v) => prefs.setString('selected_style', v);
+  String get selectedStyle {
+    final raw = prefs.getString('selected_style')?.trim() ?? '';
+    return raw == 'custom' ? 'custom' : 'Auto';
+  }
+
+  set selectedStyle(String v) =>
+      prefs.setString('selected_style', v == 'custom' ? 'custom' : 'Auto');
 
   String get defaultSourceLanguage => prefs.getString('source_lang') ?? 'zh-CN';
   set defaultSourceLanguage(String v) => prefs.setString('source_lang', v);

@@ -31,19 +31,27 @@ void main() {
       expect(translator.modelId, 'qwen/qwen3.8-27b');
     });
 
-    test('uses the exact same unified system prompt as GeminiTranslator', () {
+    test('uses the exact same unified system prompt as GeminiTranslator without legacy Zhihu preset', () {
       final groqTranslator = GroqTranslator(apiKeys: const ['gsk-test-key']);
       final geminiTranslator = GeminiTranslator(apiKeys: const ['gem-test-key']);
 
-      for (final style in ['Zhihu', 'Cổ trang', 'Hài hước', 'custom']) {
-        final custom = style == 'custom'
-            ? 'Giữ nguyên tên môn phái, xưng hô huynh/muội.'
-            : '';
+      for (final custom in [
+        '',
+        'Giữ nguyên tên môn phái, xưng hô huynh/muội.',
+      ]) {
+        final style = custom.isEmpty ? 'Auto' : 'custom';
         final groqPrompt = groqTranslator.buildSystemPrompt(style, 'vi-VN', custom);
         final geminiPrompt =
             geminiTranslator.buildSystemPrompt(style, 'vi-VN', custom);
         expect(groqPrompt, equals(geminiPrompt));
         expect(groqPrompt, contains('BỐI CẢNH TÁC PHẨM'));
+        expect(groqPrompt, isNot(contains('Zhihu vả mặt kịch tính')));
+        if (custom.isEmpty) {
+          expect(groqPrompt, contains('YÊU CẦU PHONG CÁCH:'));
+        } else {
+          expect(groqPrompt, isNot(contains('YÊU CẦU PHONG CÁCH:')));
+          expect(groqPrompt, contains(custom));
+        }
       }
     });
   });

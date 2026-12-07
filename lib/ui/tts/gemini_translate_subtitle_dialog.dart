@@ -156,7 +156,7 @@ class _GeminiTranslateSubtitleDialogState
 
       final SubtitleDocument resultDoc = await smartTranslator.translateSubtitles(
         document: widget.subtitleDoc,
-        stylePreset: _settings?.selectedStyle ?? 'Zhihu',
+        stylePreset: _settings?.selectedStyle ?? 'Auto',
         customPrompt: promptToUse,
         targetLanguage: _selectedTargetLang,
         chunkSize: effectiveBatchSize,
