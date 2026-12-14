@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../data/model/voice_model.dart';
 import '../../data/repository/settings_repository.dart';
 import '../../domain/ai/ai_model_registry.dart';
+import '../../domain/ai/hongguo_prompt_presets.dart';
 import '../../domain/media/hongguo/hongguo_codec_capabilities.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
@@ -33,8 +34,10 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
 
   String _translationMode = 'api_online';
   String _onlineProvider = 'gemini';
-  String _selectedGeminiModel = 'gemini-3.1-flash-lite';
+  String _selectedGeminiModel = 'gemini-3.5-flash-lite';
   String _selectedGroqModel = 'openai/gpt-oss-120b';
+  bool _directAudioGemini = true;
+  String _genrePreset = HongguoPromptPresets.defaultId;
   String _videoResolverEngine = 'local';
   String _sttEngine = 'capcut';
   String _groqSttModel = AiModelRegistry.groqWhisperTurbo;
@@ -60,6 +63,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
       _onlineProvider = s.hongguoOnlineProvider;
       _selectedGeminiModel = s.selectedGeminiModel;
       _selectedGroqModel = s.selectedGroqModel;
+      _directAudioGemini = s.hongguoDirectAudioGemini;
+      _genrePreset = s.hongguoGenrePreset;
       _videoResolverEngine = s.hongguoVideoResolverEngine;
       _sttEngine = s.sttEngine;
       _groqSttModel = s.groqSttModel;
@@ -89,6 +94,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     s.hongguoOnlineProvider = _onlineProvider;
     s.selectedGeminiModel = _selectedGeminiModel;
     s.selectedGroqModel = _selectedGroqModel;
+    s.hongguoDirectAudioGemini = _directAudioGemini;
+    s.hongguoGenrePreset = _genrePreset;
     s.hongguoVideoResolverEngine = _videoResolverEngine;
     s.sttEngine = _sttEngine;
     s.groqSttModel = _groqSttModel;
@@ -426,6 +433,112 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                           setState(() => _selectedGroqModel = m);
                           _persistSettings();
                         },
+                      ),
+                      if (_onlineProvider == 'gemini' &&
+                          !AiModelRegistry.isGemmaModel(
+                            _selectedGeminiModel,
+                          )) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cardBg,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: _directAudioGemini
+                                  ? accent.withValues(alpha: 0.55)
+                                  : palette.border,
+                            ),
+                            boxShadow: cardShadows,
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Nghe & dịch thẳng bằng Gemini (Audio ➔ SRT)',
+                                      style: TextStyle(
+                                        color: palette.textPrimary,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Bỏ qua CapCut/Groq STT • Thinking High • Nhiệt độ 0.2 • Không tự fallback',
+                                      style: TextStyle(
+                                        color: palette.textSecondary,
+                                        fontSize: 11,
+                                        height: 1.3,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Switch(
+                                key: const Key('hongguo_direct_audio_switch'),
+                                value: _directAudioGemini,
+                                activeThumbColor: Colors.white,
+                                activeTrackColor: accent,
+                                onChanged: (val) {
+                                  HapticFeedback.selectionClick();
+                                  setState(() => _directAudioGemini = val);
+                                  _persistSettings();
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      Text(
+                        'THỂ LOẠI PHIM NGẮN (XƯNG HÔ NHANH):',
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: HongguoPromptPresets.all.map((preset) {
+                          final selected = _genrePreset == preset.id;
+                          return ChoiceChip(
+                            key: Key('hongguo_genre_chip_${preset.id}'),
+                            label: Text(
+                              '${preset.emoji} ${preset.shortLabel}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: selected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: selected
+                                    ? readableAccent
+                                    : palette.textPrimary,
+                              ),
+                            ),
+                            selected: selected,
+                            selectedColor: accent.withValues(alpha: 0.16),
+                            backgroundColor: cardBg,
+                            side: BorderSide(
+                              color: selected ? accent : palette.border,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              setState(() => _genrePreset = preset.id);
+                              _persistSettings();
+                            },
+                          );
+                        }).toList(growable: false),
                       ),
                       const SizedBox(height: 14),
                       Row(

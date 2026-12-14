@@ -312,6 +312,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     String customPrompt = _settings.geminiCustomPrompt;
     String stylePreset = _settings.selectedStyle;
 
+    bool useGeminiDirectAudio = false;
+    String hongguoGenrePreset = 'auto';
+
     if (isBilibili) {
       translationEngine = _settings.resolveBilibiliTranslationEngine();
     } else if (isHongguo) {
@@ -320,6 +323,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       );
       stylePreset = 'Auto';
       translationEngine = _settings.resolveHongguoTranslationEngine();
+      useGeminiDirectAudio = _settings.shouldUseHongguoGeminiDirectAudio(
+        translationEngine,
+      );
+      hongguoGenrePreset = _settings.hongguoGenrePreset;
     }
 
     try {
@@ -334,6 +341,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         geminiBatchSize: _settings.geminiBatchSize,
         groqThreadCount: _settings.groqThreadCount,
         groqBatchSize: _settings.groqBatchSize,
+        useGeminiDirectAudio: useGeminiDirectAudio,
+        hongguoGenrePreset: hongguoGenrePreset,
       );
 
       final sub = pipeline.progressStream.listen((prog) {

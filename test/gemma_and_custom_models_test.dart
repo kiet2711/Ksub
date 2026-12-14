@@ -110,7 +110,7 @@ void main() {
     settings.removeCustomGeminiModel('gemini-4.0-flash');
     settings.removeCustomGroqModel('llama-4-maverick');
     expect(settings.customGeminiModels, isNot(contains('gemini-4.0-flash')));
-    expect(settings.selectedGeminiModel, 'gemini-3.1-flash-lite');
+    expect(settings.selectedGeminiModel, 'gemini-3.5-flash-lite');
   });
 
   test('GeminiTranslator handles Gemma 4 REST format and filters thought parts', () async {
@@ -221,7 +221,7 @@ void main() {
       isTrue,
     );
     expect(
-      calls.any((c) => c.startsWith('KEY_1|') && c.contains('gemini-3.1-flash-lite')),
+      calls.any((c) => c.startsWith('KEY_1|') && c.contains('gemini-3.5-flash-lite')),
       isTrue,
     );
     expect(
@@ -251,7 +251,7 @@ void main() {
       AiProvider.gemini,
       'llama-3.3-70b-versatile',
     );
-    expect(geminiModelsFromGroq.first, 'gemini-3.1-flash-lite');
+    expect(geminiModelsFromGroq.first, 'gemini-3.5-flash-lite');
     expect(
       geminiModelsFromGroq.any((m) => m == 'llama-3.3-70b-versatile'),
       isFalse,

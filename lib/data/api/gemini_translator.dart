@@ -30,7 +30,7 @@ class GeminiTranslator {
            Dio(
              BaseOptions(
                connectTimeout: const Duration(seconds: 30),
-               receiveTimeout: const Duration(seconds: 90),
+               receiveTimeout: const Duration(seconds: 120),
              ),
            );
 
@@ -679,12 +679,19 @@ class GeminiTranslator {
     Map<String, dynamic> buildBody({
       required bool withSchema,
       required bool withMimeType,
+      required bool withThinking,
       required bool foldSystemInstruction,
     }) {
       final genConfig = <String, dynamic>{
         'temperature': 0.2,
-        'maxOutputTokens': 8192,
+        'maxOutputTokens': 32768,
       };
+      if (withThinking) {
+        genConfig['thinkingConfig'] = const {
+          'thinkingLevel': 'high',
+          'includeThoughts': false,
+        };
+      }
       if (withMimeType) {
         genConfig['responseMimeType'] = 'application/json';
       }
@@ -799,16 +806,30 @@ class GeminiTranslator {
     }
 
     try {
-      // Gemma 4 qua generateContent không dùng responseSchema/responseMimeType hay systemInstruction riêng.
+      // Gemma 4 qua generateContent không dùng responseSchema/responseMimeType, thinkingConfig hay systemInstruction riêng.
       return await send(
         buildBody(
           withSchema: requestJson && !isGemma,
           withMimeType: requestJson && !isGemma,
+          withThinking: !isGemma,
           foldSystemInstruction: isGemma,
         ),
       );
     } on DioException catch (error) {
       if (error.response?.statusCode == 400) {
+        if (!isGemma) {
+          // Thử bỏ thinkingConfig nếu model tùy chỉnh cũ chưa hỗ trợ thinkingLevel
+          try {
+            return await send(
+              buildBody(
+                withSchema: requestJson,
+                withMimeType: requestJson,
+                withThinking: false,
+                foldSystemInstruction: false,
+              ),
+            );
+          } catch (_) {}
+        }
         if (requestJson && !isGemma) {
           // Thử bỏ responseSchema nếu model mới chỉ hỗ trợ responseMimeType
           try {
@@ -816,6 +837,7 @@ class GeminiTranslator {
               buildBody(
                 withSchema: false,
                 withMimeType: true,
+                withThinking: false,
                 foldSystemInstruction: false,
               ),
             );
@@ -827,6 +849,7 @@ class GeminiTranslator {
             buildBody(
               withSchema: false,
               withMimeType: false,
+              withThinking: false,
               foldSystemInstruction: true,
             ),
           );

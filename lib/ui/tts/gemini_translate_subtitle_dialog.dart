@@ -59,7 +59,7 @@ class _GeminiTranslateSubtitleDialogState
   List<MapEntry<String, String>> _modelOptions = const [];
 
   String _selectedTargetLang = 'Tiếng Việt';
-  String _selectedModel = 'gemini-3.1-flash-lite';
+  String _selectedModel = 'gemini-3.5-flash-lite';
   final TextEditingController _contextPromptController = TextEditingController();
 
   bool _isTranslating = false;
@@ -85,7 +85,7 @@ class _GeminiTranslateSubtitleDialogState
       if (_modelOptions.any((e) => e.key == normalized)) {
         _selectedModel = normalized;
       } else {
-        _selectedModel = 'gemini-3.1-flash-lite';
+        _selectedModel = 'gemini-3.5-flash-lite';
       }
       if (_langOptions.any((e) => e.key == s.targetLanguage)) {
         _selectedTargetLang = s.targetLanguage;

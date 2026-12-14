@@ -80,7 +80,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? _douyinDownloadMessage;
 
   String _selectedSourceLang = 'zh-CN';
-  String _selectedEngine = 'gemini-3.1-flash-lite';
+  String _selectedEngine = 'gemini-3.5-flash-lite';
   String _selectedSttEngine = 'capcut';
   String _selectedGroqSttModel = AiModelRegistry.groqWhisperTurbo;
   String _selectedTargetLang = 'vi-VN';
@@ -2412,7 +2412,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onTap: () {
             final model = _settings?.selectedGeminiModel.isNotEmpty == true
                 ? _settings!.selectedGeminiModel
-                : 'gemini-3.1-flash-lite';
+                : 'gemini-3.5-flash-lite';
             setState(() => _selectedEngine = model);
             _settings?.selectedModel = model;
           },

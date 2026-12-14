@@ -662,8 +662,11 @@ class HongguoPrefetchManager {
       await _pipelineSubs[episodeIndex]?.cancel();
 
       final engine = settings.resolveHongguoTranslationEngine();
+      final useDirectAudio = settings.shouldUseHongguoGeminiDirectAudio(engine);
 
-      final modeText = engine == 'capcut' ? 'CapCut Free' : 'API Online';
+      final modeText = engine == 'capcut'
+          ? 'CapCut Free'
+          : (useDirectAudio ? 'Gemini Audio' : 'API Online');
       debugPrint('[Prefetch] Tập $episodeIndex dùng chế độ: $modeText ($engine)');
 
       final pipeline = SubtitlingPipeline(
@@ -677,6 +680,8 @@ class HongguoPrefetchManager {
         geminiBatchSize: settings.geminiBatchSize,
         groqThreadCount: settings.groqThreadCount,
         groqBatchSize: settings.groqBatchSize,
+        useGeminiDirectAudio: useDirectAudio,
+        hongguoGenrePreset: settings.hongguoGenrePreset,
       );
       _activePipelines[episodeIndex] = pipeline;
 

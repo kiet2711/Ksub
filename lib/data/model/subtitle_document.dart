@@ -172,7 +172,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if (srtContent.trim().isEmpty) return SubtitleDocument(list);
 
     final cleaned = srtContent
-        .replaceAll(RegExp(r'```srt', caseSensitive: false), '')
+        .replaceFirst('\uFEFF', '')
+        .replaceAll(RegExp(r'```[a-zA-Z0-9_-]*', caseSensitive: false), '')
         .replaceAll('```', '')
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n')
@@ -190,8 +191,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       final timecodeIndex = lines.indexWhere((l) => l.contains('-->'));
       if (timecodeIndex == -1) continue;
 
-      final timeParts = lines[timecodeIndex].split(RegExp(r'\s*-->\s*'));
-      if (timeParts.length != 2) continue;
+      final timeParts = lines[timecodeIndex].split(RegExp(r'\s*--+>\s*'));
+      if (timeParts.length < 2) continue;
 
       final startMs = parseSrtTimestamp(timeParts[0]);
       final endMs = parseSrtTimestamp(timeParts[1]);
@@ -216,9 +217,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       );
     }
 
-    final timecodeMatches = RegExp(
-      r'\d{1,2}:\d{1,2}:\d{1,2}(?:[,\.]\d{1,3})?\s*-->\s*\d{1,2}:\d{1,2}:\d{1,2}(?:[,\.]\d{1,3})?',
-    ).allMatches(cleaned).toList();
+    final timecodeRegex = RegExp(
+      r'(?:\d{1,2}:)?\d{1,3}:\d{1,2}(?:[,\.:]\d{1,3})?\s*--+>\s*(?:\d{1,2}:)?\d{1,3}:\d{1,2}(?:[,\.:]\d{1,3})?',
+    );
+    final timecodeMatches = timecodeRegex.allMatches(cleaned).toList();
     if (list.length < timecodeMatches.length && timecodeMatches.isNotEmpty) {
       list.clear();
       final lines = cleaned.split('\n');
@@ -228,8 +230,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
       void pushCurrent() {
         if (currentTimecode == null) return;
-        final parts = currentTimecode.split(RegExp(r'\s*-->\s*'));
-        if (parts.length == 2) {
+        final parts = currentTimecode.split(RegExp(r'\s*--+>\s*'));
+        if (parts.length >= 2) {
           final startMs = parseSrtTimestamp(parts[0]);
           final endMs = parseSrtTimestamp(parts[1]);
           final text = currentTextLines.join('\n').trim();
@@ -248,9 +250,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
       for (final line in lines) {
         final trimmed = line.trim();
-        if (trimmed.contains('-->') &&
-            RegExp(r'.*\d{1,2}:\d{1,2}:\d{1,2}.*-->.*\d{1,2}:\d{1,2}:\d{1,2}.*')
-                .hasMatch(trimmed)) {
+        if (timecodeRegex.hasMatch(trimmed)) {
           final possibleId = currentTextLines.isNotEmpty
               ? int.tryParse(
                   currentTextLines.last.replaceAll(RegExp(r'[^0-9]'), ''),
@@ -279,19 +279,48 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
   static int parseSrtTimestamp(String timestampStr) {
     try {
-      final cleaned = timestampStr.trim().replaceAll('.', ',');
-      final parts = cleaned.split(',');
-      final hms = parts[0];
-      final milli = parts.length > 1
-          ? (int.tryParse(parts[1].padRight(3, '0').substring(0, 3)) ?? 0)
+      final token = timestampStr.trim().split(RegExp(r'\s+')).first;
+      if (token.isEmpty) return 0;
+
+      final normalized = token.replaceAll('.', ',');
+      final parts = normalized.split(',');
+      var hms = parts[0];
+      var milli = parts.length > 1
+          ? (int.tryParse(
+                  parts[1].replaceAll(RegExp(r'[^0-9]'), '').padRight(3, '0').substring(0, 3),
+                ) ??
+                0)
           : 0;
 
       final hmsParts = hms.split(':');
-      final h = hmsParts.isNotEmpty ? (int.tryParse(hmsParts[0]) ?? 0) : 0;
-      final m = hmsParts.length > 1 ? (int.tryParse(hmsParts[1]) ?? 0) : 0;
-      final s = hmsParts.length > 2 ? (int.tryParse(hmsParts[2]) ?? 0) : 0;
-
-      return (h * 3600 + m * 60 + s) * 1000 + milli;
+      if (hmsParts.length == 4 && parts.length == 1) {
+        // Hỗ trợ trường hợp HH:MM:SS:mmm
+        final h = int.tryParse(hmsParts[0]) ?? 0;
+        final m = int.tryParse(hmsParts[1]) ?? 0;
+        final s = int.tryParse(hmsParts[2]) ?? 0;
+        milli = int.tryParse(
+              hmsParts[3].replaceAll(RegExp(r'[^0-9]'), '').padRight(3, '0').substring(0, 3),
+            ) ??
+            0;
+        return (h * 3600 + m * 60 + s) * 1000 + milli;
+      }
+      if (hmsParts.length == 3) {
+        final h = int.tryParse(hmsParts[0]) ?? 0;
+        final m = int.tryParse(hmsParts[1]) ?? 0;
+        final s = int.tryParse(hmsParts[2]) ?? 0;
+        return (h * 3600 + m * 60 + s) * 1000 + milli;
+      }
+      if (hmsParts.length == 2) {
+        // MM:SS,mmm (tránh hiểu nhầm thành giờ:phút)
+        final m = int.tryParse(hmsParts[0]) ?? 0;
+        final s = int.tryParse(hmsParts[1]) ?? 0;
+        return (m * 60 + s) * 1000 + milli;
+      }
+      if (hmsParts.length == 1) {
+        final s = int.tryParse(hmsParts[0]) ?? 0;
+        return s * 1000 + milli;
+      }
+      return 0;
     } catch (_) {
       return 0;
     }

@@ -18,6 +18,7 @@ import '../../../data/model/watch_later_item.dart';
 import '../../../data/repository/history_repository.dart';
 import '../../../data/repository/settings_repository.dart';
 import '../../../data/repository/watch_later_repository.dart';
+import '../../../domain/ai/hongguo_prompt_presets.dart';
 import '../../../domain/ai/live/live_pcm_stream_extractor.dart';
 import '../../../domain/ai/live/live_stream_translator.dart';
 import '../../../domain/ai/offline_mlkit_translator.dart';
@@ -4027,7 +4028,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     final activeEngineLabel = switch (selectedKey) {
       'capcut' => 'CapCut Free',
       'groq' => 'Groq • ${quickSettings.selectedGroqModel}',
-      _ => 'Gemini • ${quickSettings.selectedGeminiModel}',
+      _ => quickSettings.shouldUseHongguoGeminiDirectAudio(
+            quickSettings.selectedGeminiModel,
+          )
+          ? 'Gemini Audio • ${quickSettings.selectedGeminiModel}'
+          : 'Gemini STT • ${quickSettings.selectedGeminiModel}',
     };
     const options = <({String key, String label, Color color})>[
       (key: 'capcut', label: 'CapCut', color: Color(0xFFFF6A00)),
@@ -4135,6 +4140,87 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                 .toList(growable: false),
           ),
         ),
+        if (selectedKey == 'gemini') ...[
+          const SizedBox(height: 8),
+          GestureDetector(
+            key: const Key('feed_quick_direct_audio_btn'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              quickSettings.hongguoDirectAudioGemini =
+                  !quickSettings.hongguoDirectAudioGemini;
+              if (mounted) setState(() {});
+              onChanged();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFF15171E),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: quickSettings.hongguoDirectAudioGemini
+                      ? const Color(0xFF60A5FA).withValues(alpha: 0.55)
+                      : Colors.white12,
+                  width: 0.8,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    quickSettings.hongguoDirectAudioGemini
+                        ? Icons.graphic_eq_rounded
+                        : Icons.subtitles_outlined,
+                    color: quickSettings.hongguoDirectAudioGemini
+                        ? const Color(0xFF60A5FA)
+                        : Colors.white54,
+                    size: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      quickSettings.hongguoDirectAudioGemini
+                          ? 'Nghe thẳng Audio ➔ SRT (Thinking High)'
+                          : 'Dùng qua CapCut/Groq STT (luồng cũ)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: quickSettings.hongguoDirectAudioGemini
+                            ? Colors.white
+                            : Colors.white70,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (quickSettings.hongguoDirectAudioGemini
+                              ? const Color(0xFF60A5FA)
+                              : Colors.white24)
+                          .withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      quickSettings.hongguoDirectAudioGemini ? 'BẬT' : 'TẮT',
+                      style: TextStyle(
+                        color: quickSettings.hongguoDirectAudioGemini
+                            ? const Color(0xFF60A5FA)
+                            : Colors.white54,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -4159,140 +4245,198 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         ? 'Riêng phim này: $effectivePrompt'
         : 'Đang dùng prompt mặc định • Chạm để sửa cho phim này';
 
-    return GestureDetector(
-      key: const Key('feed_quick_prompt_btn'),
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        HapticFeedback.selectionClick();
-        CustomPromptEditorSheet.show(
-          sheetCtx,
-          title: seriesId.isNotEmpty
-              ? 'Prompt cho phim này'
-              : 'Prompt dịch phim Hồng Quả',
-          subtitle: seriesId.isNotEmpty
-              ? (dramaTitle.isNotEmpty
-                    ? '$dramaTitle • Chỉ áp dụng cho phim này, không ảnh hưởng prompt ngoài'
-                    : 'Chỉ áp dụng cho riêng phim này, không ảnh hưởng prompt ngoài')
-              : 'Áp dụng cho phim Hồng Quả',
-          initialPrompt: effectivePrompt,
-          defaultPromptValue: outerPrompt,
-          defaultButtonLabel: 'Reset mặc định',
-          accentColor: const Color(0xFFFF6A00),
-          onSave: (val) {
-            if (seriesId.isNotEmpty) {
-              quickSettings.setHongguoSeriesPrompt(seriesId, val);
-            } else {
-              quickSettings.hongguoCustomPrompt = val;
-            }
-            onChanged();
-            if (mounted) {
-              setState(() {});
-              final usingDefault =
-                  seriesId.isEmpty ||
-                  !quickSettings.hasHongguoSeriesPrompt(seriesId);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    seriesId.isNotEmpty
-                        ? (usingDefault
-                              ? '↩️ Phim này đã quay về dùng Prompt mặc định.'
-                              : '✅ Đã lưu Prompt riêng cho phim này (không ảnh hưởng phim khác).')
-                        : '✅ Đã lưu Prompt dịch phim Hồng Quả.',
+    final activeGenre = quickSettings.hongguoGenrePreset;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: HongguoPromptPresets.all.map((preset) {
+              final selected = activeGenre == preset.id;
+              return Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: GestureDetector(
+                  key: Key('feed_genre_chip_${preset.id}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    quickSettings.hongguoGenrePreset = preset.id;
+                    if (mounted) setState(() {});
+                    onChanged();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? const Color(0xFFFF6A00).withValues(alpha: 0.22)
+                          : const Color(0xFF15171E),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: selected
+                            ? const Color(0xFFFF6A00).withValues(alpha: 0.75)
+                            : Colors.white12,
+                        width: 0.8,
+                      ),
+                    ),
+                    child: Text(
+                      '${preset.emoji} ${preset.shortLabel}',
+                      style: TextStyle(
+                        color: selected
+                            ? const Color(0xFFFF8A33)
+                            : Colors.white70,
+                        fontSize: 11,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
                   ),
-                  duration: const Duration(seconds: 2),
                 ),
               );
-            }
-          },
-        );
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: const Color(0xFF15171E),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: (hasSeriesPrompt
-                    ? AppColors.primaryEmerald
-                    : const Color(0xFFFF6A00))
-                .withValues(alpha: 0.45),
-            width: 0.8,
+            }).toList(growable: false),
           ),
         ),
-        child: Row(
-          children: [
-            Icon(
-              Icons.edit_note_rounded,
-              color: hasSeriesPrompt
-                  ? AppColors.primaryEmerald
-                  : const Color(0xFFFF6A00),
-              size: 18,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          seriesId.isNotEmpty
-                              ? 'Prompt cho phim này'
-                              : 'Prompt dịch phim',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+        const SizedBox(height: 8),
+        GestureDetector(
+          key: const Key('feed_quick_prompt_btn'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            CustomPromptEditorSheet.show(
+              sheetCtx,
+              title: seriesId.isNotEmpty
+                  ? 'Prompt cho phim này'
+                  : 'Prompt dịch phim Hồng Quả',
+              subtitle: seriesId.isNotEmpty
+                  ? (dramaTitle.isNotEmpty
+                        ? '$dramaTitle • Chỉ áp dụng cho phim này, không ảnh hưởng prompt ngoài'
+                        : 'Chỉ áp dụng cho riêng phim này, không ảnh hưởng prompt ngoài')
+                  : 'Áp dụng cho phim Hồng Quả',
+              initialPrompt: effectivePrompt,
+              defaultPromptValue: outerPrompt,
+              defaultButtonLabel: 'Reset mặc định',
+              accentColor: const Color(0xFFFF6A00),
+              onSave: (val) {
+                if (seriesId.isNotEmpty) {
+                  quickSettings.setHongguoSeriesPrompt(seriesId, val);
+                } else {
+                  quickSettings.hongguoCustomPrompt = val;
+                }
+                onChanged();
+                if (mounted) {
+                  setState(() {});
+                  final usingDefault =
+                      seriesId.isEmpty ||
+                      !quickSettings.hasHongguoSeriesPrompt(seriesId);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        seriesId.isNotEmpty
+                            ? (usingDefault
+                                  ? '↩️ Phim này đã quay về dùng Prompt mặc định.'
+                                  : '✅ Đã lưu Prompt riêng cho phim này (không ảnh hưởng phim khác).')
+                            : '✅ Đã lưu Prompt dịch phim Hồng Quả.',
                       ),
-                      if (hasSeriesPrompt) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.primaryEmerald.withValues(
-                              alpha: 0.18,
-                            ),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: const Text(
-                            'Đã chỉnh riêng',
-                            style: TextStyle(
-                              color: AppColors.primaryEmerald,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    statusLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white54, fontSize: 11),
-                  ),
-                ],
+                      duration: const Duration(seconds: 2),
+                    ),
+                  );
+                }
+              },
+            );
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF15171E),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: (hasSeriesPrompt
+                        ? AppColors.primaryEmerald
+                        : const Color(0xFFFF6A00))
+                    .withValues(alpha: 0.45),
+                width: 0.8,
               ),
             ),
-            const SizedBox(width: 4),
-            const Icon(
-              Icons.chevron_right_rounded,
-              color: Colors.white54,
-              size: 18,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.edit_note_rounded,
+                  color: hasSeriesPrompt
+                      ? AppColors.primaryEmerald
+                      : const Color(0xFFFF6A00),
+                  size: 18,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              seriesId.isNotEmpty
+                                  ? 'Prompt cho phim này'
+                                  : 'Prompt dịch phim',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (hasSeriesPrompt) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryEmerald.withValues(
+                                  alpha: 0.18,
+                                ),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text(
+                                'Đã chỉnh riêng',
+                                style: TextStyle(
+                                  color: AppColors.primaryEmerald,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        statusLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white54, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: Colors.white54,
+                  size: 18,
+                ),
+              ],
             ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 
@@ -7297,6 +7441,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
       final settings = _settings ?? await SettingsRepository.getInstance();
       final engine = settings.resolveHongguoTranslationEngine();
+      final useDirectAudio = settings.shouldUseHongguoGeminiDirectAudio(engine);
 
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,
@@ -7311,6 +7456,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         geminiBatchSize: settings.geminiBatchSize,
         groqThreadCount: settings.groqThreadCount,
         groqBatchSize: settings.groqBatchSize,
+        useGeminiDirectAudio: useDirectAudio,
+        hongguoGenrePreset: settings.hongguoGenrePreset,
       );
 
       final doc = await pipeline.execute(
@@ -8066,17 +8213,19 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       }
 
       final settings = _settings ?? await SettingsRepository.getInstance();
+      final engine = settings.resolveHongguoTranslationEngine();
+      final useDirectAudio = settings.shouldUseHongguoGeminiDirectAudio(engine);
       if (!mounted) return;
       setState(() {
         _translationProgress = 0.32;
-        _translationStatus = settings.sttEngine == 'groq'
-            ? 'Groq Whisper đang nhận diện giọng nói...'
-            : 'CapCut đang nhận diện giọng nói...';
+        _translationStatus = useDirectAudio
+            ? 'Gemini đang nghe & dịch trực tiếp...'
+            : (settings.sttEngine == 'groq'
+                  ? 'Groq Whisper đang nhận diện giọng nói...'
+                  : 'CapCut đang nhận diện giọng nói...');
       });
 
       // Bước D: Chạy SubtitlingPipeline
-      final engine = settings.resolveHongguoTranslationEngine();
-
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,
         groqApiKeys: settings.groqApiKeys,
@@ -8088,6 +8237,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         geminiBatchSize: settings.geminiBatchSize,
         groqThreadCount: settings.groqThreadCount,
         groqBatchSize: settings.groqBatchSize,
+        useGeminiDirectAudio: useDirectAudio,
+        hongguoGenrePreset: settings.hongguoGenrePreset,
       );
 
       final sub = pipeline.progressStream.listen((prog) {

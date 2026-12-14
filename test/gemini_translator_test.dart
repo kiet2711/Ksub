@@ -80,9 +80,85 @@ Tạm biệt
     expect(document.items[1].translatedText, 'Tạm biệt');
     expect(
       capturedBody?['generationConfig'],
-      containsPair('maxOutputTokens', 8192),
+      containsPair('maxOutputTokens', 32768),
     );
     expect(capturedBody?['generationConfig'], containsPair('temperature', 0.2));
+    expect(
+      capturedBody?['generationConfig'],
+      containsPair('thinkingConfig', {
+        'thinkingLevel': 'high',
+        'includeThoughts': false,
+      }),
+    );
+  });
+
+  test('falls back cleanly when a custom Gemini model rejects thinkingConfig with 400', () async {
+    final bodies = <Map<String, dynamic>>[];
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final body = Map<String, dynamic>.from(options.data as Map);
+          bodies.add(body);
+          final genConfig = body['generationConfig'] as Map<String, dynamic>;
+          if (genConfig.containsKey('thinkingConfig')) {
+            return handler.reject(
+              DioException(
+                requestOptions: options,
+                response: Response(
+                  requestOptions: options,
+                  statusCode: 400,
+                  data: {'error': {'message': 'thinkingConfig unsupported'}},
+                ),
+              ),
+            );
+          }
+          handler.resolve(
+            Response<Map<String, dynamic>>(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {'text': '{"items":[{"id":1,"translation":"Xin chào"}]}'},
+                      ],
+                    },
+                  },
+                ],
+              },
+            ),
+          );
+        },
+      ),
+    );
+
+    final translator = GeminiTranslator(
+      apiKeys: const ['test-key'],
+      modelId: 'gemini-custom-legacy',
+      dio: dio,
+    );
+    final doc = SubtitleDocument([
+      SubtitleItem(id: 1, startMs: 0, endMs: 1000, originalText: '你好'),
+    ]);
+
+    await translator.translateSubtitles(document: doc, threadCount: 1);
+
+    expect(doc.items.first.translatedText, 'Xin chào');
+    expect(bodies, hasLength(2));
+    expect(
+      (bodies[0]['generationConfig'] as Map).containsKey('thinkingConfig'),
+      isTrue,
+    );
+    expect(
+      (bodies[1]['generationConfig'] as Map).containsKey('thinkingConfig'),
+      isFalse,
+    );
+    expect(
+      (bodies[1]['generationConfig'] as Map)['responseMimeType'],
+      'application/json',
+    );
   });
 
   test('retranslates an omitted subtitle as a single sentence', () async {

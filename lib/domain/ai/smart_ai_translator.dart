@@ -71,13 +71,13 @@ class SmartAiTranslator {
            .map((k) => k.trim())
            .where((k) => k.isNotEmpty)
            .toList(),
-       initialModelId = (initialModelId ?? 'gemini-3.1-flash-lite').trim(),
+       initialModelId = (initialModelId ?? 'gemini-3.5-flash-lite').trim(),
        _dio =
            dio ??
            Dio(
              BaseOptions(
                connectTimeout: const Duration(seconds: 20),
-               receiveTimeout: const Duration(seconds: 35),
+               receiveTimeout: const Duration(seconds: 120),
                sendTimeout: const Duration(seconds: 25),
              ),
            ) {
@@ -85,7 +85,7 @@ class SmartAiTranslator {
       apiKeys: this.geminiKeys.isNotEmpty ? this.geminiKeys : ['dummy'],
       modelId: AiModelRegistry.isGeminiFamily(this.initialModelId)
           ? AiModelRegistry.normalizeModelId(this.initialModelId)
-          : 'gemini-3.1-flash-lite',
+          : 'gemini-3.5-flash-lite',
       dio: _dio,
     );
     _groqTranslator = GroqTranslator(
@@ -110,14 +110,14 @@ class SmartAiTranslator {
 
     if (provider == AiProvider.gemini) {
       final defaultList = [
-        'gemini-3.1-flash-lite',
         'gemini-3.5-flash-lite',
+        'gemini-3.1-flash-lite',
         ...AiModelRegistry.allGeminiModels
             .map((m) => m.id)
             .where(
               (id) =>
-                  id != 'gemini-3.1-flash-lite' &&
-                  id != 'gemini-3.5-flash-lite',
+                  id != 'gemini-3.5-flash-lite' &&
+                  id != 'gemini-3.1-flash-lite',
             ),
       ];
       if (!belongsToProvider) {

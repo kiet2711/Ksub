@@ -1,0 +1,615 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:dio/dio.dart';
+
+import '../../domain/ai/ai_model_registry.dart';
+import '../../domain/ai/hongguo_prompt_presets.dart';
+import '../model/subtitle_document.dart';
+import '../model/subtitle_item.dart';
+
+class GeminiAudioSrtException implements Exception {
+  final String message;
+  final int? statusCode;
+  final String? modelId;
+
+  const GeminiAudioSrtException(
+    this.message, {
+    this.statusCode,
+    this.modelId,
+  });
+
+  @override
+  String toString() => message;
+}
+
+/// Client chuyên dụng cho luồng Hồng Quả: gửi trực tiếp âm thanh vào Gemini
+/// (`gemini-3.5-flash-lite`, `thinkingLevel: high`, `temperature: 0.2`) để nhận diện
+/// timestamp SRT và dịch thẳng sang tiếng Việt trong 1 request duy nhất.
+///
+/// Theo yêu cầu kiểm thử: KHÔNG tự động fallback sang model khác hay provider khác (Groq/CapCut)
+/// để lộ rõ toàn bộ lỗi nếu có.
+class GeminiAudioSrtClient {
+  static const String defaultModelId = 'gemini-3.5-flash-lite';
+  static const int inlineMaxBytes = 15 * 1024 * 1024;
+  static const int defaultMaxOutputTokens = 32768;
+
+  final List<String> apiKeys;
+  final String modelId;
+  final double temperature;
+  final String thinkingLevel;
+  final int maxOutputTokens;
+  final Dio dio;
+
+  GeminiAudioSrtClient({
+    required List<String> apiKeys,
+    String modelId = defaultModelId,
+    this.temperature = 0.2,
+    this.thinkingLevel = 'high',
+    this.maxOutputTokens = defaultMaxOutputTokens,
+    Dio? dio,
+  }) : apiKeys = apiKeys
+           .map((k) => k.trim())
+           .where((k) => k.isNotEmpty)
+           .toSet()
+           .toList(growable: false),
+       modelId = _resolveEffectiveModel(modelId),
+       dio =
+           dio ??
+           Dio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 30),
+               sendTimeout: const Duration(seconds: 60),
+               receiveTimeout: const Duration(seconds: 120),
+             ),
+           );
+
+  static String _resolveEffectiveModel(String raw) {
+    final clean = AiModelRegistry.normalizeModelId(raw);
+    if (clean.isEmpty ||
+        !AiModelRegistry.isGeminiFamily(clean) ||
+        AiModelRegistry.isGemmaModel(clean)) {
+      return defaultModelId;
+    }
+    return clean;
+  }
+
+  static String guessMimeType(String filePath) {
+    final lower = filePath.toLowerCase().split('?').first;
+    if (lower.endsWith('.m4a') || lower.endsWith('.mp4')) return 'audio/mp4';
+    if (lower.endsWith('.mp3')) return 'audio/mpeg';
+    if (lower.endsWith('.wav')) return 'audio/wav';
+    if (lower.endsWith('.aac')) return 'audio/aac';
+    if (lower.endsWith('.ogg')) return 'audio/ogg';
+    if (lower.endsWith('.flac')) return 'audio/flac';
+    if (lower.endsWith('.webm')) return 'audio/webm';
+    return 'audio/mp4';
+  }
+
+  /// Nghe trực tiếp [audioFile] và trả về [SubtitleDocument] gồm cả bản gốc + bản dịch + timestamp.
+  Future<SubtitleDocument> transcribeAndTranslate({
+    required File audioFile,
+    required int totalDurationMs,
+    String genrePresetId = HongguoPromptPresets.defaultId,
+    String customPrompt = '',
+    String targetLanguage = 'Tiếng Việt',
+    bool Function()? isCancelled,
+    void Function(String statusMessage)? onStatus,
+  }) async {
+    if (apiKeys.isEmpty) {
+      throw const GeminiAudioSrtException(
+        'Chưa cấu hình Gemini API Key để chạy Gemini nghe thẳng âm thanh.',
+      );
+    }
+    if (!await audioFile.exists()) {
+      throw GeminiAudioSrtException(
+        'Không tìm thấy tệp âm thanh để gửi Gemini: ${audioFile.path}',
+      );
+    }
+    if (isCancelled?.call() == true) {
+      throw StateError('Đã huỷ tác vụ');
+    }
+
+    final fileBytes = await audioFile.readAsBytes();
+    if (fileBytes.isEmpty) {
+      throw const GeminiAudioSrtException('Tệp âm thanh rỗng (0 byte).');
+    }
+
+    final mimeType = guessMimeType(audioFile.path);
+    final systemPrompt = HongguoPromptPresets.buildDirectAudioSystemPrompt(
+      genrePresetId: genrePresetId,
+      targetLanguage: targetLanguage,
+      customPrompt: customPrompt,
+      totalDurationMs: totalDurationMs,
+    );
+
+    final userText =
+        'Hãy nghe toàn bộ đoạn âm thanh phim ngắn này (thời lượng ${(totalDurationMs / 1000).toStringAsFixed(2)}s), '
+        'nhận diện chính xác lời thoại tiếng Trung kèm timestamp và dịch sang $targetLanguage theo đúng thể loại & quy tắc.';
+
+    Object? lastError;
+
+    // Chỉ xoay qua danh sách Gemini API Key với CÙNG 1 model đã chọn (không fallback sang model/provider khác).
+    for (var i = 0; i < apiKeys.length; i++) {
+      if (isCancelled?.call() == true) {
+        throw StateError('Đã huỷ tác vụ');
+      }
+      final key = apiKeys[i];
+      onStatus?.call(
+        apiKeys.length > 1
+            ? 'Gemini [$modelId | thinking:$thinkingLevel] (Key ${i + 1}/${apiKeys.length}) đang nghe & dịch trực tiếp...'
+            : 'Gemini [$modelId | thinking:$thinkingLevel] đang nghe & dịch trực tiếp...',
+      );
+
+      try {
+        Map<String, dynamic> mediaPart;
+        if (fileBytes.length <= inlineMaxBytes) {
+          mediaPart = {
+            'inlineData': {
+              'mimeType': mimeType,
+              'data': base64Encode(fileBytes),
+            },
+          };
+        } else {
+          onStatus?.call('File âm thanh > 15MB, đang upload lên Gemini Files API...');
+          final fileUri = await _uploadToFilesApi(
+            bytes: fileBytes,
+            mimeType: mimeType,
+            displayName: audioFile.uri.pathSegments.last,
+            apiKey: key,
+            isCancelled: isCancelled,
+          );
+          mediaPart = {
+            'fileData': {
+              'mimeType': mimeType,
+              'fileUri': fileUri,
+            },
+          };
+        }
+
+        final rawResponse = await _callGenerateContent(
+          apiKey: key,
+          mediaPart: mediaPart,
+          userText: userText,
+          systemPrompt: systemPrompt,
+          isCancelled: isCancelled,
+        );
+
+        final doc = parseModelResponse(
+          rawResponse,
+          totalDurationMs: totalDurationMs,
+        );
+        if (doc.isEmpty) {
+          throw GeminiAudioSrtException(
+            'Gemini ($modelId) trả về 0 dòng phụ đề hợp lệ.',
+            modelId: modelId,
+          );
+        }
+        return doc;
+      } on DioException catch (e) {
+        lastError = _toReadableException(e);
+        final status = e.response?.statusCode;
+        // Chỉ thử key tiếp theo khi lỗi liên quan tới key/quota/tạm nghẽn (401/403/429/5xx)
+        final canRotateKey =
+            status == 401 ||
+            status == 403 ||
+            status == 429 ||
+            (status != null && status >= 500);
+        if (!canRotateKey || i == apiKeys.length - 1) {
+          throw lastError;
+        }
+        onStatus?.call(
+          'Key ${i + 1} lỗi HTTP $status trên $modelId ➔ Thử Key ${i + 2}/${apiKeys.length}...',
+        );
+      } catch (e) {
+        if (e is StateError) rethrow;
+        lastError = e;
+        if (i == apiKeys.length - 1) rethrow;
+      }
+    }
+
+    throw lastError ??
+        GeminiAudioSrtException(
+          'Gemini ($modelId) không thể xử lý âm thanh.',
+          modelId: modelId,
+        );
+  }
+
+  Future<String> _callGenerateContent({
+    required String apiKey,
+    required Map<String, dynamic> mediaPart,
+    required String userText,
+    required String systemPrompt,
+    bool Function()? isCancelled,
+  }) async {
+    final url =
+        'https://generativelanguage.googleapis.com/v1beta/models/'
+        '$modelId:generateContent?key=$apiKey';
+
+    final body = <String, dynamic>{
+      'systemInstruction': {
+        'parts': [
+          {'text': systemPrompt},
+        ],
+      },
+      'contents': [
+        {
+          'role': 'user',
+          'parts': [
+            mediaPart,
+            {'text': userText},
+          ],
+        },
+      ],
+      'generationConfig': {
+        'temperature': temperature,
+        'maxOutputTokens': maxOutputTokens,
+        'thinkingConfig': {
+          'thinkingLevel': thinkingLevel,
+          'includeThoughts': false,
+        },
+        'responseMimeType': 'application/json',
+        'responseSchema': {
+          'type': 'OBJECT',
+          'properties': {
+            'genre': {'type': 'STRING'},
+            'speakersSummary': {'type': 'STRING'},
+            'segments': {
+              'type': 'ARRAY',
+              'items': {
+                'type': 'OBJECT',
+                'properties': {
+                  'index': {'type': 'INTEGER'},
+                  'startTime': {
+                    'type': 'STRING',
+                    'description': 'Định dạng HH:MM:SS,mmm',
+                  },
+                  'endTime': {
+                    'type': 'STRING',
+                    'description': 'Định dạng HH:MM:SS,mmm',
+                  },
+                  'speaker': {'type': 'STRING'},
+                  'originalText': {'type': 'STRING'},
+                  'translatedText': {'type': 'STRING'},
+                },
+                'required': [
+                  'index',
+                  'startTime',
+                  'endTime',
+                  'originalText',
+                  'translatedText',
+                ],
+              },
+            },
+          },
+          'required': ['segments'],
+        },
+      },
+      'safetySettings': const [
+        {'category': 'HARM_CATEGORY_HARASSMENT', 'threshold': 'BLOCK_NONE'},
+        {'category': 'HARM_CATEGORY_HATE_SPEECH', 'threshold': 'BLOCK_NONE'},
+        {
+          'category': 'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+          'threshold': 'BLOCK_NONE',
+        },
+        {
+          'category': 'HARM_CATEGORY_DANGEROUS_CONTENT',
+          'threshold': 'BLOCK_NONE',
+        },
+      ],
+    };
+
+    if (isCancelled?.call() == true) {
+      throw StateError('Đã huỷ tác vụ');
+    }
+
+    final response = await dio.post<Map<String, dynamic>>(
+      url,
+      data: body,
+      options: Options(headers: const {'Content-Type': 'application/json'}),
+    );
+
+    final data = response.data;
+    if (data == null) {
+      throw GeminiAudioSrtException(
+        'Gemini ($modelId) trả về phản hồi rỗng.',
+        modelId: modelId,
+      );
+    }
+
+    final candidates = data['candidates'];
+    if (candidates is! List || candidates.isEmpty) {
+      final blockReason = data['promptFeedback'] is Map
+          ? (data['promptFeedback'] as Map)['blockReason']
+          : null;
+      throw GeminiAudioSrtException(
+        blockReason == null
+            ? 'Gemini ($modelId) không trả về candidates.'
+            : 'Gemini ($modelId) đã chặn prompt: $blockReason.',
+        modelId: modelId,
+      );
+    }
+
+    final firstCandidate = candidates.first;
+    final finishReason = firstCandidate is Map
+        ? firstCandidate['finishReason']?.toString()
+        : null;
+    final content = firstCandidate is Map ? firstCandidate['content'] : null;
+    final parts = content is Map ? content['parts'] : null;
+
+    final answerText = parts is List
+        ? parts
+              .whereType<Map>()
+              .where((p) => p['thought'] != true)
+              .map((p) => p['text'])
+              .whereType<String>()
+              .join()
+              .trim()
+        : '';
+
+    if (answerText.isEmpty) {
+      throw GeminiAudioSrtException(
+        'Gemini ($modelId) không trả về text (finishReason: ${finishReason ?? 'UNKNOWN'}).',
+        modelId: modelId,
+      );
+    }
+
+    if (finishReason == 'MAX_TOKENS') {
+      // Vẫn cố parse nếu JSON đủ hợp lệ; nếu JSON gãy sẽ báo lỗi MAX_TOKENS rõ ràng ở bước parse.
+      try {
+        final decoded = _tryDecodeJsonObject(answerText);
+        if (decoded == null) {
+          throw GeminiAudioSrtException(
+            'Gemini ($modelId) bị cắt giữa chừng do MAX_TOKENS ($maxOutputTokens).',
+            modelId: modelId,
+          );
+        }
+      } catch (e) {
+        if (e is GeminiAudioSrtException) rethrow;
+      }
+    }
+
+    return answerText;
+  }
+
+  Future<String> _uploadToFilesApi({
+    required List<int> bytes,
+    required String mimeType,
+    required String displayName,
+    required String apiKey,
+    bool Function()? isCancelled,
+  }) async {
+    final startResp = await dio.post<dynamic>(
+      'https://generativelanguage.googleapis.com/upload/v1beta/files?key=$apiKey',
+      data: {
+        'file': {'display_name': displayName},
+      },
+      options: Options(
+        headers: {
+          'X-Goog-Upload-Protocol': 'resumable',
+          'X-Goog-Upload-Command': 'start',
+          'X-Goog-Upload-Header-Content-Length': '${bytes.length}',
+          'X-Goog-Upload-Header-Content-Type': mimeType,
+          'Content-Type': 'application/json',
+        },
+      ),
+    );
+
+    final uploadUrl = startResp.headers.value('x-goog-upload-url');
+    if (uploadUrl == null || uploadUrl.isEmpty) {
+      throw const GeminiAudioSrtException(
+        'Gemini Files API không trả về X-Goog-Upload-URL.',
+      );
+    }
+
+    final uploadResp = await dio.post<Map<String, dynamic>>(
+      uploadUrl,
+      data: Stream.fromIterable([bytes]),
+      options: Options(
+        headers: {
+          'X-Goog-Upload-Protocol': 'resumable',
+          'X-Goog-Upload-Command': 'upload, finalize',
+          'X-Goog-Upload-Offset': '0',
+          'Content-Length': '${bytes.length}',
+        },
+      ),
+    );
+
+    var fileMap = uploadResp.data?['file'] is Map
+        ? Map<String, dynamic>.from(uploadResp.data!['file'] as Map)
+        : (uploadResp.data ?? <String, dynamic>{});
+
+    var fileName = fileMap['name']?.toString() ?? '';
+    var state = fileMap['state']?.toString() ?? 'ACTIVE';
+    var fileUri = fileMap['uri']?.toString() ?? '';
+
+    while (state == 'PROCESSING' && fileName.isNotEmpty) {
+      if (isCancelled?.call() == true) {
+        throw StateError('Đã huỷ tác vụ');
+      }
+      await Future<void>.delayed(const Duration(seconds: 2));
+      final poll = await dio.get<Map<String, dynamic>>(
+        'https://generativelanguage.googleapis.com/v1beta/$fileName?key=$apiKey',
+      );
+      fileMap = poll.data ?? fileMap;
+      state = fileMap['state']?.toString() ?? 'FAILED';
+      fileUri = fileMap['uri']?.toString() ?? fileUri;
+    }
+
+    if (state == 'FAILED' || fileUri.isEmpty) {
+      throw GeminiAudioSrtException(
+        'Gemini Files API xử lý audio thất bại (state: $state).',
+        modelId: modelId,
+      );
+    }
+    return fileUri;
+  }
+
+  /// Parse JSON segments (ưu tiên) hoặc Raw SRT (dự phòng) thành [SubtitleDocument] chuẩn Ksub.
+  static SubtitleDocument parseModelResponse(
+    String rawText, {
+    int totalDurationMs = 0,
+  }) {
+    final cleaned = _stripCodeFences(rawText);
+    if (cleaned.isEmpty) return SubtitleDocument();
+
+    final decoded = _tryDecodeJsonObject(cleaned);
+    final rawItems = <SubtitleItem>[];
+
+    if (decoded != null && decoded['segments'] is List) {
+      final list = decoded['segments'] as List<dynamic>;
+      for (var i = 0; i < list.length; i++) {
+        final entry = list[i];
+        if (entry is! Map) continue;
+
+        final startMs = SubtitleDocument.parseSrtTimestamp(
+          entry['startTime']?.toString() ?? '',
+        );
+        final endMs = SubtitleDocument.parseSrtTimestamp(
+          entry['endTime']?.toString() ?? '',
+        );
+        final orig = (entry['originalText'] ?? entry['text'] ?? '')
+            .toString()
+            .trim();
+        final trans =
+            (entry['translatedText'] ?? entry['translation'] ?? orig)
+                .toString()
+                .trim();
+
+        if (orig.isEmpty && trans.isEmpty) continue;
+
+        final rawId = entry['index'];
+        final id = rawId is int
+            ? rawId
+            : (int.tryParse(rawId?.toString() ?? '') ?? (rawItems.length + 1));
+
+        rawItems.add(
+          SubtitleItem(
+            id: id,
+            startMs: startMs,
+            endMs: endMs,
+            originalText: orig.isNotEmpty ? orig : trans,
+            translatedText: trans.isNotEmpty ? trans : orig,
+          ),
+        );
+      }
+    } else {
+      // Fallback: nếu model trả về Raw SRT (hoặc SRT song ngữ)
+      final srtDoc = SubtitleDocument.parseSrt(cleaned);
+      srtDoc.recoverLegacyBilingualText('zh');
+      rawItems.addAll(srtDoc.items);
+    }
+
+    return sanitizeTimeline(rawItems, totalDurationMs: totalDurationMs);
+  }
+
+  /// Chuẩn hóa timeline: kẹp trong `[0, totalDurationMs]`, chống `endMs <= startMs`,
+  /// sắp xếp tăng dần, tránh chồng lấn nhẹ và đánh số lại `1..N`.
+  static SubtitleDocument sanitizeTimeline(
+    List<SubtitleItem> items, {
+    int totalDurationMs = 0,
+  }) {
+    if (items.isEmpty) return SubtitleDocument();
+
+    final hasMax = totalDurationMs > 0;
+    final sanitized = <SubtitleItem>[];
+
+    final sorted = List<SubtitleItem>.from(items)
+      ..sort((a, b) => a.startMs.compareTo(b.startMs));
+
+    for (final item in sorted) {
+      final orig = item.originalText.trim();
+      final trans = item.translatedText.trim();
+      if (orig.isEmpty && trans.isEmpty) continue;
+
+      var start = math.max(0, item.startMs);
+      var end = math.max(start, item.endMs);
+
+      if (hasMax) {
+        if (start >= totalDurationMs) {
+          // Bỏ qua cue bịa vượt hẳn ra ngoài thời lượng tập phim
+          continue;
+        }
+        if (end > totalDurationMs) {
+          end = totalDurationMs;
+        }
+      }
+
+      if (end <= start) {
+        final minDur = hasMax ? math.min(500, totalDurationMs - start) : 500;
+        end = start + math.max(100, minDur);
+      }
+
+      sanitized.add(
+        SubtitleItem(
+          id: sanitized.length + 1,
+          startMs: start,
+          endMs: end,
+          originalText: orig.isNotEmpty ? orig : trans,
+          translatedText: trans.isNotEmpty ? trans : orig,
+        )..normalizeTranslation(),
+      );
+    }
+
+    // Xử lý chồng lấn nhẹ giữa 2 cue liên tiếp để cả sub lẫn TTS scheduler chạy mượt
+    for (var i = 0; i < sanitized.length - 1; i++) {
+      final curr = sanitized[i];
+      final next = sanitized[i + 1];
+      if (curr.endMs > next.startMs && next.startMs > curr.startMs + 250) {
+        sanitized[i] = SubtitleItem(
+          id: curr.id,
+          startMs: curr.startMs,
+          endMs: next.startMs,
+          originalText: curr.originalText,
+          translatedText: curr.translatedText,
+        );
+      }
+    }
+
+    final doc = SubtitleDocument(sanitized);
+    doc.reindex();
+    return doc;
+  }
+
+  static String _stripCodeFences(String text) {
+    final trimmed = text.replaceFirst('\uFEFF', '').trim();
+    final match = RegExp(
+      r'^```(?:[a-zA-Z0-9_-]+)?\s*\r?\n([\s\S]*?)\r?\n```$',
+    ).firstMatch(trimmed);
+    return match != null ? (match.group(1) ?? '').trim() : trimmed;
+  }
+
+  static Map<String, dynamic>? _tryDecodeJsonObject(String text) {
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+
+    final firstBrace = text.indexOf('{');
+    final lastBrace = text.lastIndexOf('}');
+    if (firstBrace != -1 && lastBrace > firstBrace) {
+      try {
+        final decoded = jsonDecode(text.substring(firstBrace, lastBrace + 1));
+        if (decoded is Map<String, dynamic>) return decoded;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  GeminiAudioSrtException _toReadableException(DioException e) {
+    final status = e.response?.statusCode;
+    final data = e.response?.data;
+    String detail = e.message ?? 'Lỗi kết nối Gemini API';
+    if (data is Map && data['error'] is Map) {
+      detail = (data['error'] as Map)['message']?.toString() ?? detail;
+    } else if (data != null) {
+      detail = data.toString();
+    }
+    return GeminiAudioSrtException(
+      'Gemini Audio lỗi${status != null ? ' HTTP $status' : ''}: $detail',
+      statusCode: status,
+      modelId: modelId,
+    );
+  }
+}

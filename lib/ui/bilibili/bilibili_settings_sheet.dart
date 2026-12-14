@@ -38,7 +38,7 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
 
   String _translationMode = 'api_online';
   String _onlineProvider = 'gemini';
-  String _selectedGeminiModel = 'gemini-3.1-flash-lite';
+  String _selectedGeminiModel = 'gemini-3.5-flash-lite';
   String _selectedGroqModel = 'openai/gpt-oss-120b';
   String _subtitleSource = 'bilibili_first';
   String _sttEngine = 'capcut';

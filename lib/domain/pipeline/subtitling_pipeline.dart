@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../data/api/gemini_audio_srt_client.dart';
 import '../../data/api/groq_stt_client.dart';
 import '../../data/model/process_progress.dart';
 import '../../data/model/subtitle_document.dart';
@@ -39,6 +40,9 @@ class SubtitlingPipeline {
   final bool? enableGroqSttModelFallback;
   final bool? enableGroqSttDualModelBalancing;
   final bool? enableGroqSttCapcutFallback;
+  final bool useGeminiDirectAudio;
+  final String hongguoGenrePreset;
+  final GeminiAudioSrtClient? geminiAudioClient;
   final GroqSttClient? groqSttClient;
   final GroqSttRotationPool? groqSttPool;
 
@@ -67,6 +71,9 @@ class SubtitlingPipeline {
     this.enableGroqSttModelFallback,
     this.enableGroqSttDualModelBalancing,
     this.enableGroqSttCapcutFallback,
+    this.useGeminiDirectAudio = false,
+    this.hongguoGenrePreset = 'auto',
+    this.geminiAudioClient,
     this.groqSttClient,
     this.groqSttPool,
   });
@@ -106,6 +113,14 @@ class SubtitlingPipeline {
         'totalDurationMs',
         'Thời lượng media phải lớn hơn 0',
       );
+    }
+    if (useGeminiDirectAudio && apiKeys.isEmpty) {
+      final settingsCheck = await SettingsRepository.getInstance();
+      if (settingsCheck.geminiApiKeys.isEmpty) {
+        throw StateError(
+          'Chưa cấu hình Gemini API Key để chạy Gemini nghe thẳng âm thanh.',
+        );
+      }
     }
     if (AiModelRegistry.isGeminiFamily(translationEngine) &&
         apiKeys.isEmpty &&
@@ -469,9 +484,11 @@ class SubtitlingPipeline {
           ProcessProgress(
             stage: ProcessStage.extractingAudio,
             progress: 0.16,
-            message: effectiveSttEngine == 'groq'
-                ? 'Đang trích xuất âm thanh cho Groq Whisper nhận diện...'
-                : 'Đang trích xuất luồng âm thanh để CapCut nhận diện...',
+            message: useGeminiDirectAudio
+                ? 'Đang trích xuất âm thanh để gửi thẳng vào Gemini...'
+                : (effectiveSttEngine == 'groq'
+                      ? 'Đang trích xuất âm thanh cho Groq Whisper nhận diện...'
+                      : 'Đang trích xuất luồng âm thanh để CapCut nhận diện...'),
           ),
         );
 
@@ -569,6 +586,7 @@ class SubtitlingPipeline {
       }
 
       final allItems = <SubtitleItem>[];
+      var completedByDirectGeminiAudio = false;
       if (sourceDocument != null) {
         allItems.addAll(sourceDocument.items);
         _emit(
@@ -578,6 +596,79 @@ class SubtitlingPipeline {
             message: 'Đã nạp ${sourceDocument.size} câu phụ đề có sẵn! Chuẩn bị dịch...',
           ),
         );
+      } else if (useGeminiDirectAudio) {
+        if (_isCancelled) throw Exception('Đã huỷ tác vụ');
+        final effectiveGeminiKeys = apiKeys.isNotEmpty
+            ? apiKeys
+            : settings.geminiApiKeys;
+        if (effectiveGeminiKeys.isEmpty) {
+          throw StateError(
+            'Chưa cấu hình Gemini API Key để chạy Gemini nghe thẳng âm thanh.',
+          );
+        }
+
+        File directAudioFile;
+        if (AudioChunker.isAudioFile(extractionPath)) {
+          directAudioFile = File(extractionPath);
+        } else {
+          _emit(
+            const ProcessProgress(
+              stage: ProcessStage.extractingAudio,
+              progress: 0.12,
+              message: 'Đang tách âm thanh để gửi thẳng cho Gemini...',
+            ),
+          );
+          final outAudio = File(
+            '${sessionDir.path}${Platform.pathSeparator}gemini_direct_audio.m4a',
+          );
+          await AudioExtractor.extractAudio(
+            videoPath: extractionPath,
+            outputPath: outAudio.path,
+          );
+          directAudioFile = outAudio;
+        }
+
+        final directClient =
+            geminiAudioClient ??
+            GeminiAudioSrtClient(
+              apiKeys: effectiveGeminiKeys,
+              modelId: AiModelRegistry.normalizeModelId(translationEngine),
+            );
+
+        _emit(
+          ProcessProgress(
+            stage: ProcessStage.sttTranscribing,
+            progress: 0.35,
+            message:
+                'Gemini [${directClient.modelId} | thinking:${directClient.thinkingLevel}] đang nghe & tạo phụ đề...',
+          ),
+        );
+
+        final resolvedTargetLang =
+            targetLanguage.toLowerCase().startsWith('vi')
+            ? 'Tiếng Việt'
+            : targetLanguage;
+
+        final directDoc = await directClient.transcribeAndTranslate(
+          audioFile: directAudioFile,
+          totalDurationMs: totalDurationMs,
+          genrePresetId: hongguoGenrePreset,
+          customPrompt: customPrompt,
+          targetLanguage: resolvedTargetLang,
+          isCancelled: () => _isCancelled,
+          onStatus: (msg) {
+            _emit(
+              ProcessProgress(
+                stage: ProcessStage.aiTranslating,
+                progress: 0.65,
+                message: msg,
+              ),
+            );
+          },
+        );
+
+        allItems.addAll(directDoc.items);
+        completedByDirectGeminiAudio = true;
       } else {
         // Nếu là URL video online thông thường (không phải Bilibili), tải trước qua MultiThreadDownloader
         if (NetworkHeaderHelper.isRemoteUrl(extractionPath)) {
@@ -733,7 +824,7 @@ class SubtitlingPipeline {
       );
 
       // Chỉ lưu bản nháp Checkpoint nếu sử dụng mô hình dịch AI (phòng trường hợp rớt mạng/hết quota)
-      if (isAi && fullDoc.isNotEmpty) {
+      if (!completedByDirectGeminiAudio && isAi && fullDoc.isNotEmpty) {
         final existingDraftCheck = await TranslationCheckpointManager.loadDraft(sessionKey);
         if (existingDraftCheck == null) {
           String displayTitle;
@@ -755,7 +846,7 @@ class SubtitlingPipeline {
           );
         }
       }
-      if (isAi && fullDoc.isNotEmpty) {
+      if (!completedByDirectGeminiAudio && isAi && fullDoc.isNotEmpty) {
         if (_isCancelled) throw Exception('Đã huỷ tác vụ');
         _emit(
           const ProcessProgress(

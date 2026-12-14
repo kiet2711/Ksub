@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../domain/ai/ai_model_registry.dart';
+import '../../domain/ai/hongguo_prompt_presets.dart';
 
 class SettingsRepository {
   static SettingsRepository? _instance;
@@ -103,7 +104,7 @@ class SettingsRepository {
   }
 
   String get selectedModel =>
-      prefs.getString('selected_model') ?? 'gemini-3.1-flash-lite';
+      prefs.getString('selected_model') ?? 'gemini-3.5-flash-lite';
   set selectedModel(String v) => prefs.setString('selected_model', v);
 
   String get selectedGroqModel =>
@@ -112,7 +113,7 @@ class SettingsRepository {
       prefs.setString('selected_groq_model', v.trim());
 
   String get selectedGeminiModel =>
-      prefs.getString('selected_gemini_model') ?? 'gemini-3.1-flash-lite';
+      prefs.getString('selected_gemini_model') ?? 'gemini-3.5-flash-lite';
   set selectedGeminiModel(String v) => prefs.setString(
     'selected_gemini_model',
     AiModelRegistry.normalizeModelId(v),
@@ -165,10 +166,10 @@ class SettingsRepository {
     final list = customGeminiModels.where((id) => id != clean).toList();
     customGeminiModels = list;
     if (selectedGeminiModel == clean) {
-      selectedGeminiModel = 'gemini-3.1-flash-lite';
+      selectedGeminiModel = 'gemini-3.5-flash-lite';
     }
     if (selectedModel == clean) {
-      selectedModel = 'gemini-3.1-flash-lite';
+      selectedModel = 'gemini-3.5-flash-lite';
     }
   }
 
@@ -443,7 +444,7 @@ class SettingsRepository {
   }) {
     final gemModel = selectedGeminiModel.isNotEmpty
         ? selectedGeminiModel
-        : 'gemini-3.1-flash-lite';
+        : 'gemini-3.5-flash-lite';
     final groqModel = selectedGroqModel.isNotEmpty
         ? selectedGroqModel
         : 'openai/gpt-oss-120b';
@@ -598,6 +599,30 @@ class SettingsRepository {
       prefs.getString('hongguo_translation_mode') ?? 'api_online';
   set hongguoTranslationMode(String v) =>
       prefs.setString('hongguo_translation_mode', v);
+
+  /// Bật luồng đẩy thẳng âm thanh vào Gemini (bỏ qua CapCut/Groq STT) riêng cho phim ngắn Hồng Quả.
+  bool get hongguoDirectAudioGemini =>
+      prefs.getBool('hongguo_direct_audio_gemini') ?? true;
+  set hongguoDirectAudioGemini(bool v) =>
+      prefs.setBool('hongguo_direct_audio_gemini', v);
+
+  /// Thể loại phim ngắn Hồng Quả ưu tiên cho prompt ('auto', 'romance_daily', 'school', 'ceo_urban', 'xianxia', 'historical').
+  String get hongguoGenrePreset =>
+      HongguoPromptPresets.normalizeId(prefs.getString('hongguo_genre_preset'));
+  set hongguoGenrePreset(String v) => prefs.setString(
+    'hongguo_genre_preset',
+    HongguoPromptPresets.normalizeId(v),
+  );
+
+  /// Kiểm tra xem phiên Hồng Quả hiện tại có dùng luồng Gemini nghe thẳng âm thanh không.
+  bool shouldUseHongguoGeminiDirectAudio(String engine) {
+    if (hongguoTranslationMode.trim().toLowerCase() != 'api_online') {
+      return false;
+    }
+    if (!hongguoDirectAudioGemini) return false;
+    return AiModelRegistry.isGeminiFamily(engine) &&
+        !AiModelRegistry.isGemmaModel(engine);
+  }
 
   static const List<String> validHongguoResolverEngines = <String>[
     'local',

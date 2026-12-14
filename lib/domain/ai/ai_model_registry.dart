@@ -133,15 +133,15 @@ class AiModelRegistry {
     AiModelInfo(
       id: 'gemini-3.5-flash-lite',
       displayName: 'Gemini 3.5 Flash-Lite',
-      shortDescription: 'RPD cao, ổn định đa luồng',
+      shortDescription: 'Mặc định khuyên dùng, RPD cao & ổn định đa luồng',
       provider: AiProvider.gemini,
+      isRecommended: true,
     ),
     AiModelInfo(
       id: 'gemini-3.1-flash-lite',
       displayName: 'Gemini 3.1 Flash-Lite',
-      shortDescription: 'Khuyên dùng cho Gemini',
+      shortDescription: 'Nhanh nhẹ, dùng dự phòng hoặc chạy song song',
       provider: AiProvider.gemini,
-      isRecommended: true,
     ),
     AiModelInfo(
       id: 'gemma-4-26b-a4b-it',
