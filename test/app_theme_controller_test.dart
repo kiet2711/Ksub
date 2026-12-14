@@ -268,5 +268,80 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'DarkCinemaScope switches status bar to light icons and disables overlay when applySystemOverlay is false',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.viewPadding = const FakeViewPadding(top: 44);
+        tester.view.padding = const FakeViewPadding(top: 44);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          tester.view.resetViewPadding();
+          tester.view.resetPadding();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: const AppTabBackdrop(
+              tab: AppTabId.hongguo,
+              child: SizedBox.expand(),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.light);
+        expect(
+          SystemChrome.latestStyle?.statusBarIconBrightness,
+          Brightness.dark,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: const AppTabBackdrop(
+              tab: AppTabId.hongguo,
+              child: DarkCinemaScope(
+                child: Scaffold(
+                  backgroundColor: Colors.black,
+                  body: SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.dark);
+        expect(
+          SystemChrome.latestStyle?.statusBarIconBrightness,
+          Brightness.light,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: const AppTabBackdrop(
+              tab: AppTabId.hongguo,
+              child: DarkCinemaScope(
+                applySystemOverlay: false,
+                child: Scaffold(
+                  backgroundColor: Colors.black,
+                  body: SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.light);
+        expect(
+          SystemChrome.latestStyle?.statusBarIconBrightness,
+          Brightness.dark,
+        );
+      },
+    );
   });
 }

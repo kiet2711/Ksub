@@ -7,6 +7,7 @@ import 'package:ksub/data/repository/settings_repository.dart';
 import 'package:ksub/domain/media/hongguo/hongguo_cloud_account_service.dart';
 import 'package:ksub/domain/media/hongguo_resolver.dart';
 import 'package:ksub/ui/hongguo/feed/hongguo_feed_screen.dart';
+import 'package:ksub/ui/theme/app_theme.dart';
 
 HongguoDramaItem _sampleDrama() {
   return const HongguoDramaItem(
@@ -311,6 +312,84 @@ void main() {
       expect(
         settings.resolveHongguoPromptForSeries('drama-1'),
         SettingsRepository.defaultHongguoPrompt,
+      );
+    },
+  );
+
+  testWidgets(
+    'HongguoFeedScreen enforces light status bar icons over black background and restores theme style on pop',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewPadding = const FakeViewPadding(top: 44);
+      tester.view.padding = const FakeViewPadding(top: 44);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewPadding();
+        tester.view.resetPadding();
+      });
+
+      AppThemeController.instance.resetForTesting();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: AppTabBackdrop(
+            tab: AppTabId.hongguo,
+            child: Builder(
+              builder: (context) => Scaffold(
+                backgroundColor: Colors.transparent,
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => HongguoFeedScreen(
+                            discoverDramas: <HongguoDramaItem>[_sampleDrama()],
+                            enablePlayer: false,
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Open Feed'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.light);
+      expect(
+        SystemChrome.latestStyle?.statusBarIconBrightness,
+        Brightness.dark,
+      );
+
+      await tester.tap(find.text('Open Feed'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is AnnotatedRegion<SystemUiOverlayStyle> &&
+              w.value == darkCinemaOverlayStyle,
+        ),
+        findsOneWidget,
+      );
+      expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.dark);
+      expect(
+        SystemChrome.latestStyle?.statusBarIconBrightness,
+        Brightness.light,
+      );
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.light);
+      expect(
+        SystemChrome.latestStyle?.statusBarIconBrightness,
+        Brightness.dark,
       );
     },
   );

@@ -49,8 +49,8 @@ class GlobalPlayerOverlay extends StatelessWidget {
                 manager.minimize();
               }
             },
-            child: Theme(
-              data: buildDarkCinemaTheme(),
+            child: DarkCinemaScope(
+              applySystemOverlay: !isMini && !isPip,
               child: Material(
                 color: Colors.transparent,
                 child: VideoPlayerScreen(

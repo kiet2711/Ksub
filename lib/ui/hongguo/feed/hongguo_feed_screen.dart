@@ -4847,8 +4847,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   @override
   Widget build(BuildContext context) {
-    return Theme(
-      data: buildDarkCinemaTheme(),
+    return DarkCinemaScope(
       child: PopScope(
         canPop: !_isDramaEpisodeMode && !_isLandscapeFullscreen && !_isCleanMode,
         onPopInvokedWithResult: (didPop, _) {

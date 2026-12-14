@@ -731,6 +731,13 @@ ThemeData buildAppTheme([AppThemePalette? palette]) {
   );
 }
 
+/// Kiểu thanh trạng thái (chữ & icon sáng) cho các màn hình phát video nền tối.
+const SystemUiOverlayStyle darkCinemaOverlayStyle = SystemUiOverlayStyle(
+  statusBarColor: Colors.transparent,
+  statusBarIconBrightness: Brightness.light,
+  statusBarBrightness: Brightness.dark,
+);
+
 /// Theme tối điện ảnh riêng cho VideoPlayerScreen & HongguoFeedScreen
 /// giúp xem video luôn rõ nét, không bị đổi sang nền sáng.
 ThemeData buildDarkCinemaTheme() {
@@ -746,6 +753,11 @@ ThemeData buildDarkCinemaTheme() {
     brightness: Brightness.dark,
     scaffoldBackgroundColor: Colors.black,
     primaryColor: AppColors.primaryEmerald,
+    appBarTheme: const AppBarTheme(
+      backgroundColor: Colors.black,
+      foregroundColor: Colors.white,
+      systemOverlayStyle: darkCinemaOverlayStyle,
+    ),
     colorScheme: const ColorScheme.dark(
       primary: AppColors.primaryEmerald,
       secondary: AppColors.primaryEmeraldDark,
@@ -770,6 +782,32 @@ ThemeData buildDarkCinemaTheme() {
     useMaterial3: true,
     extensions: <ThemeExtension<dynamic>>[midnight],
   );
+}
+
+/// Áp dụng [buildDarkCinemaTheme] và tùy chọn ép thanh trạng thái dùng chữ/icon sáng
+/// để đồng hồ, cột sóng và pin luôn hiển thị rõ trên nền đen khi app đang bật theme sáng.
+class DarkCinemaScope extends StatelessWidget {
+  final Widget child;
+  final bool applySystemOverlay;
+
+  const DarkCinemaScope({
+    super.key,
+    required this.child,
+    this.applySystemOverlay = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final themed = Theme(
+      data: buildDarkCinemaTheme(),
+      child: child,
+    );
+    if (!applySystemOverlay) return themed;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: darkCinemaOverlayStyle,
+      child: themed,
+    );
+  }
 }
 
 class AppTabBackdrop extends StatelessWidget {
