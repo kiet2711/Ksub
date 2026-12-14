@@ -3,13 +3,11 @@ import 'package:flutter/services.dart';
 
 import '../../data/model/voice_model.dart';
 import '../../data/repository/settings_repository.dart';
-import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/media/bilibili_resolver.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
 import '../widgets/custom_prompt_editor_sheet.dart';
 import '../widgets/online_ai_provider_selector.dart';
-import '../widgets/stt_engine_selector.dart';
 
 class BilibiliSettingsSheet extends StatefulWidget {
   final VoidCallback? onRecreateSubtitles;
@@ -37,12 +35,8 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
   SettingsRepository? _settings;
 
   String _translationMode = 'api_online';
-  String _onlineProvider = 'gemini';
   String _selectedGeminiModel = 'gemini-3.5-flash-lite';
-  String _selectedGroqModel = 'openai/gpt-oss-120b';
   String _subtitleSource = 'bilibili_first';
-  String _sttEngine = 'capcut';
-  String _groqSttModel = AiModelRegistry.groqWhisperTurbo;
   String _cdnService = 'auto';
   bool _hardwareDecode = true;
   String _qualityKey = '80';
@@ -62,12 +56,8 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
     setState(() {
       _settings = settings;
       _translationMode = settings.bilibiliTranslationMode;
-      _onlineProvider = settings.bilibiliOnlineProvider;
       _selectedGeminiModel = settings.selectedGeminiModel;
-      _selectedGroqModel = settings.selectedGroqModel;
       _subtitleSource = settings.bilibiliSubtitleSource;
-      _sttEngine = settings.sttEngine;
-      _groqSttModel = settings.groqSttModel;
       _cdnService = BilibiliCdnService.fromCode(settings.bilibiliCdnService).code;
       _hardwareDecode = settings.bilibiliHardwareDecode;
       _qualityKey = BilibiliResolver.normalizeQualityCode(
@@ -108,12 +98,8 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
     final settings = _settings;
     if (settings == null) return;
     settings.bilibiliTranslationMode = _translationMode;
-    settings.bilibiliOnlineProvider = _onlineProvider;
     settings.selectedGeminiModel = _selectedGeminiModel;
-    settings.selectedGroqModel = _selectedGroqModel;
     settings.bilibiliSubtitleSource = _subtitleSource;
-    settings.sttEngine = _sttEngine;
-    settings.groqSttModel = _groqSttModel;
     settings.bilibiliStreamMode = 'dash';
     settings.bilibiliCdnService = _cdnService;
     settings.bilibiliHardwareDecode = _hardwareDecode;
@@ -270,7 +256,7 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                               activeColor: secondary,
                               mode: 'api_online',
                               title: 'AI Online',
-                              badge: 'GEMINI/GROQ',
+                              badge: 'GEMINI',
                               badgeColor: secondary,
                               icon: Icons.auto_awesome_rounded,
                               iconColor: secondary,
@@ -290,22 +276,11 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                     if (_translationMode == 'api_online') ...[
                       const SizedBox(height: 12),
                       OnlineAiProviderSelectorCard(
-                        provider: _onlineProvider,
                         selectedGeminiModel: _selectedGeminiModel,
-                        selectedGroqModel: _selectedGroqModel,
                         geminiKeyCount: _settings?.geminiApiKeys.length ?? 0,
-                        groqKeyCount: _settings?.groqApiKeys.length ?? 0,
                         accentColor: secondary,
-                        onProviderChanged: (p) {
-                          setState(() => _onlineProvider = p);
-                          _persistSettings();
-                        },
                         onGeminiModelChanged: (m) {
                           setState(() => _selectedGeminiModel = m);
-                          _persistSettings();
-                        },
-                        onGroqModelChanged: (m) {
-                          setState(() => _selectedGroqModel = m);
                           _persistSettings();
                         },
                       ),
@@ -322,7 +297,7 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                                 context,
                                 title: 'Prompt dịch Bilibili (AI)',
                                 subtitle:
-                                    'Hướng dẫn văn phong, xưng hô khi dịch bằng Gemini / Groq',
+                                    'Hướng dẫn văn phong, xưng hô khi dịch bằng Gemini',
                                 initialPrompt: currentPrompt,
                                 defaultPromptValue: '',
                                 defaultButtonLabel: 'Reset mặc định',
@@ -517,57 +492,6 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                         ),
                       ),
                     ],
-
-                    const SizedBox(height: 18),
-
-                    Text(
-                      'NGUỒN NHẬN DIỆN GIỌNG NÓI (TẠO SRT):',
-                      style: TextStyle(
-                        color: palette.textPrimary,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.4,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Áp dụng khi Bilibili chưa có CC hoặc chọn nhận diện âm thanh trực tiếp.',
-                      style: TextStyle(
-                        color: palette.textSecondary,
-                        fontSize: 12,
-                        height: 1.35,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    SttEngineSelectorCard(
-                      compact: true,
-                      sttEngine: _sttEngine,
-                      groqSttModel: _groqSttModel,
-                      groqKeyCount: _settings?.groqApiKeys.length ?? 0,
-                      enableModelFallback:
-                          _settings?.enableGroqSttModelFallback ?? true,
-                      enableDualModelBalancing:
-                          _settings?.enableGroqSttDualModelBalancing ?? true,
-                      accentColor: secondary,
-                      onSttEngineChanged: (next) {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          _sttEngine = next;
-                          if (next == 'groq' &&
-                              _translationMode == 'capcut' &&
-                              ((_settings?.geminiApiKeys.isNotEmpty ?? false) ||
-                                  (_settings?.groqApiKeys.isNotEmpty ??
-                                      false))) {
-                            _translationMode = 'api_online';
-                          }
-                        });
-                        _persistSettings();
-                      },
-                      onGroqSttModelChanged: (model) {
-                        setState(() => _groqSttModel = model);
-                        _persistSettings();
-                      },
-                    ),
 
                     const SizedBox(height: 18),
 

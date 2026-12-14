@@ -25,7 +25,6 @@ import '../../domain/media/video_cache_manager.dart';
 import '../../domain/pipeline/subtitling_pipeline.dart';
 import '../../domain/service/foreground_service_manager.dart';
 import '../theme/app_theme.dart';
-import '../widgets/stt_engine_selector.dart';
 import 'progress_bottom_sheet.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -81,8 +80,6 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   String _selectedSourceLang = 'zh-CN';
   String _selectedEngine = 'gemini-3.5-flash-lite';
-  String _selectedSttEngine = 'capcut';
-  String _selectedGroqSttModel = AiModelRegistry.groqWhisperTurbo;
   String _selectedTargetLang = 'vi-VN';
   final _customPromptController = TextEditingController();
 
@@ -134,8 +131,6 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _settings = s;
       _selectedSourceLang = s.defaultSourceLanguage;
       _selectedEngine = s.selectedModel;
-      _selectedSttEngine = s.sttEngine;
-      _selectedGroqSttModel = s.groqSttModel;
       _selectedTargetLang = s.targetLanguage;
       _customPromptController.text = s.geminiCustomPrompt;
       _downloadBilibiliVideo = s.downloadBilibiliVideo;
@@ -679,35 +674,12 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
-    if ((provider == AiProvider.groq || _selectedSttEngine == 'groq') &&
-        _settings!.groqApiKeys.isEmpty &&
-        (_selectedSttEngine != 'groq' || !_settings!.enableGroqSttCapcutFallback)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _selectedSttEngine == 'groq' && provider != AiProvider.groq
-                ? 'Vui lòng nhập Groq API Key trong Cài đặt trước khi dùng Groq Whisper STT!'
-                : 'Vui lòng nhập Groq API Key trong Cài đặt trước khi dùng Groq AI!',
-          ),
-          duration: const Duration(seconds: 3),
-        ),
-      );
-      if (widget.onNavigateToSettings != null) {
-        widget.onNavigateToSettings!();
-      } else {
-        Navigator.pushNamed(context, '/settings').then((_) => _loadSettings());
-      }
-      return;
-    }
-
     final customPrompt = _customPromptController.text.trim();
     final effectiveStyle = customPrompt.isNotEmpty ? 'custom' : 'Auto';
 
     _settings!
       ..defaultSourceLanguage = _selectedSourceLang
       ..selectedModel = _selectedEngine
-      ..sttEngine = _selectedSttEngine
-      ..groqSttModel = _selectedGroqSttModel
       ..targetLanguage = _selectedTargetLang
       ..selectedStyle = effectiveStyle
       ..geminiCustomPrompt = customPrompt;
@@ -727,17 +699,12 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final pipeline = SubtitlingPipeline(
       apiKeys: _settings!.geminiApiKeys,
-      groqApiKeys: _settings!.groqApiKeys,
       translationEngine: _selectedEngine,
-      sttEngine: _selectedSttEngine,
-      groqSttModel: _selectedGroqSttModel,
       stylePreset: effectiveStyle,
       customPrompt: customPrompt,
       targetLanguage: _selectedTargetLang,
       geminiThreadCount: _settings!.geminiThreadCount,
       geminiBatchSize: _settings!.geminiBatchSize,
-      groqThreadCount: _settings!.groqThreadCount,
-      groqBatchSize: _settings!.groqBatchSize,
     );
     _activePipeline = pipeline;
 
@@ -2020,61 +1987,6 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _buildLanguagePairRow(palette, accent),
                   const SizedBox(height: 14),
 
-                  // Bộ máy Nhận diện giọng nói tạo SRT gốc (CapCut hoặc Groq Whisper)
-                  Text(
-                    '🎙️ Nguồn nhận diện giọng nói (Tạo SRT):',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: palette.textSecondary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SttEngineSelectorCard(
-                    sttEngine: _selectedSttEngine,
-                    groqSttModel: _selectedGroqSttModel,
-                    groqKeyCount: _settings?.groqApiKeys.length ?? 0,
-                    enableModelFallback:
-                        _settings?.enableGroqSttModelFallback ?? true,
-                    enableDualModelBalancing:
-                        _settings?.enableGroqSttDualModelBalancing ?? true,
-                    accentColor: accent,
-                    onSttEngineChanged: (next) {
-                      setState(() {
-                        _selectedSttEngine = next;
-                        _settings?.sttEngine = next;
-                        if (next == 'groq' && _selectedEngine == 'capcut') {
-                          final fallbackOnline =
-                              _settings?.resolvePreferredOnlineTranslationModel(
-                                preferGroqFirst: true,
-                              ) ??
-                              'capcut';
-                          if (fallbackOnline != 'capcut') {
-                            _selectedEngine = fallbackOnline;
-                            _settings?.selectedModel = fallbackOnline;
-                          }
-                        }
-                      });
-                    },
-                    onGroqSttModelChanged: (model) {
-                      setState(() {
-                        _selectedGroqSttModel = model;
-                        _settings?.groqSttModel = model;
-                      });
-                    },
-                    onConfigureGroqKey: () {
-                      if (widget.onNavigateToSettings != null) {
-                        widget.onNavigateToSettings!();
-                      } else {
-                        Navigator.pushNamed(
-                          context,
-                          '/settings',
-                        ).then((_) => _loadSettings());
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 14),
-
                   // Bộ máy Dịch thuật phụ đề
                   Text(
                     '🤖 Bộ máy Dịch thuật phụ đề:',
@@ -2419,20 +2331,6 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
         const SizedBox(width: 6),
         _buildProviderChip(
-          label: 'Groq AI',
-          icon: Icons.electric_bolt_rounded,
-          color: const Color(0xFFD97706),
-          isSelected: currentProvider == AiProvider.groq,
-          onTap: () {
-            final model = _settings?.selectedGroqModel.isNotEmpty == true
-                ? _settings!.selectedGroqModel
-                : 'openai/gpt-oss-120b';
-            setState(() => _selectedEngine = model);
-            _settings?.selectedModel = model;
-          },
-        ),
-        const SizedBox(width: 6),
-        _buildProviderChip(
           label: 'Không dịch',
           icon: Icons.block_rounded,
           color: palette.textMuted,
@@ -2586,88 +2484,6 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 _buildMissingKeyAlert(
                   title: 'Chưa có Gemini API Key',
                   providerName: 'Gemini',
-                ),
-              ],
-            ],
-          );
-        },
-      );
-    }
-
-    if (currentProvider == AiProvider.groq) {
-      final hasKey = _settings?.groqApiKeys.isNotEmpty == true;
-      return ValueListenableBuilder<int>(
-        valueListenable: AiModelRegistry.customModelsRevision,
-        builder: (context, _, _) {
-          final groqModels = AiModelRegistry.allGroqModels;
-          final normalizedSelected =
-              AiModelRegistry.normalizeModelId(_selectedEngine);
-          final safeValue = groqModels.any((m) => m.id == normalizedSelected)
-              ? normalizedSelected
-              : groqModels.first.id;
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 2,
-                ),
-                decoration: BoxDecoration(
-                  color: palette.surfaceAlt,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: const Color(0xFFD97706).withValues(alpha: 0.45),
-                  ),
-                ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: safeValue,
-                    isExpanded: true,
-                    dropdownColor: palette.surface,
-                    icon: const Icon(
-                      Icons.arrow_drop_down,
-                      color: Color(0xFFD97706),
-                    ),
-                    style: TextStyle(
-                      color: palette.textPrimary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    items: groqModels.map((model) {
-                      final icon = model.id.contains('qwen')
-                          ? '🇨🇳'
-                          : (model.isCustom ? '✨' : '⚡');
-                      return DropdownMenuItem<String>(
-                        value: model.id,
-                        child: Text(
-                          '$icon ${model.displayName}',
-                          style: TextStyle(
-                            color: palette.textPrimary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      );
-                    }).toList(),
-                    onChanged: (code) {
-                      if (code != null) {
-                        setState(() => _selectedEngine = code);
-                        _settings?.selectedModel = code;
-                        _settings?.selectedGroqModel = code;
-                      }
-                    },
-                  ),
-                ),
-              ),
-              if (!hasKey) ...[
-                const SizedBox(height: 6),
-                _buildMissingKeyAlert(
-                  title: 'Chưa có Groq API Key',
-                  providerName: 'Groq',
                 ),
               ],
             ],

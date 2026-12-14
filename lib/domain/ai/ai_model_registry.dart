@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 enum AiProvider {
   capcut,
   gemini,
-  groq,
   none,
 }
 
@@ -28,7 +27,6 @@ class AiModelInfo {
 class AiModelRegistry {
   static final ValueNotifier<int> customModelsRevision = ValueNotifier<int>(0);
   static List<String> _customGeminiModelIds = const [];
-  static List<String> _customGroqModelIds = const [];
 
   static String normalizeModelId(String raw) {
     var clean = raw.trim();
@@ -40,94 +38,20 @@ class AiModelRegistry {
 
   static void updateCustomModels({
     List<String>? geminiModels,
-    List<String>? groqModels,
   }) {
-    var changed = false;
-    if (geminiModels != null) {
-      final normalized = geminiModels
-          .map(normalizeModelId)
-          .where((id) => id.isNotEmpty)
-          .toSet()
-          .toList(growable: false);
-      if (!listEquals(_customGeminiModelIds, normalized)) {
-        _customGeminiModelIds = normalized;
-        changed = true;
-      }
-    }
-    if (groqModels != null) {
-      final normalized = groqModels
-          .map(normalizeModelId)
-          .where((id) => id.isNotEmpty)
-          .toSet()
-          .toList(growable: false);
-      if (!listEquals(_customGroqModelIds, normalized)) {
-        _customGroqModelIds = normalized;
-        changed = true;
-      }
-    }
-    if (changed) {
+    if (geminiModels == null) return;
+    final normalized = geminiModels
+        .map(normalizeModelId)
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (!listEquals(_customGeminiModelIds, normalized)) {
+      _customGeminiModelIds = normalized;
       customModelsRevision.value++;
     }
   }
 
   static List<String> get customGeminiModelIds => _customGeminiModelIds;
-  static List<String> get customGroqModelIds => _customGroqModelIds;
-
-  static const List<AiModelInfo> groqModels = [
-    AiModelInfo(
-      id: 'openai/gpt-oss-120b',
-      displayName: 'GPT-OSS 120B (OpenAI)',
-      shortDescription: 'Chất lượng cao, giữ chuẩn SRT, lập luận sâu',
-      provider: AiProvider.groq,
-      isRecommended: true,
-    ),
-    AiModelInfo(
-      id: 'openai/gpt-oss-20b',
-      displayName: 'GPT-OSS 20B (OpenAI)',
-      shortDescription: 'Siêu tốc độ, nhẹ tài nguyên, tiết kiệm token',
-      provider: AiProvider.groq,
-    ),
-    AiModelInfo(
-      id: 'qwen/qwen3.8-27b',
-      displayName: 'Qwen 3.8 27B (Alibaba)',
-      shortDescription: 'Đặc trị Trung ➔ Việt, Hán Việt tự nhiên',
-      provider: AiProvider.groq,
-      isRecommended: true,
-    ),
-  ];
-
-  static const String groqWhisperTurbo = 'whisper-large-v3-turbo';
-  static const String groqWhisperV3 = 'whisper-large-v3';
-
-  /// 2 model Groq Whisper STT hỗ trợ xuất phụ đề có timestamp (SRT).
-  static const List<AiModelInfo> groqSttModels = [
-    AiModelInfo(
-      id: groqWhisperTurbo,
-      displayName: 'Whisper Large V3 Turbo',
-      shortDescription: '20 RPM | 2K RPD — Nhanh, đa ngôn ngữ',
-      provider: AiProvider.groq,
-      isRecommended: true,
-    ),
-    AiModelInfo(
-      id: groqWhisperV3,
-      displayName: 'Whisper Large V3',
-      shortDescription: '20 RPM | 2K RPD — Chính xác nhất, hỗ trợ translations',
-      provider: AiProvider.groq,
-    ),
-  ];
-
-  static String normalizeGroqSttModelId(String? raw) {
-    final clean = normalizeModelId(raw ?? '').toLowerCase();
-    for (final m in groqSttModels) {
-      if (m.id == clean) return m.id;
-    }
-    return groqWhisperTurbo;
-  }
-
-  static bool isGroqSttModel(String modelId) {
-    final clean = normalizeModelId(modelId).toLowerCase();
-    return clean.startsWith('whisper-') || clean == 'whisper';
-  }
 
   static const List<AiModelInfo> geminiModels = [
     AiModelInfo(
@@ -171,23 +95,6 @@ class AiModelRegistry {
                 ? 'Gemma tùy chỉnh (REST generateContent)'
                 : 'Model Gemini tùy chỉnh',
             provider: AiProvider.gemini,
-            isCustom: true,
-          ),
-    ];
-  }
-
-  /// Danh sách model Groq mặc định + model do người dùng tự thêm.
-  static List<AiModelInfo> get allGroqModels {
-    final builtInIds = groqModels.map((m) => m.id).toSet();
-    return [
-      ...groqModels,
-      for (final customId in _customGroqModelIds)
-        if (!builtInIds.contains(customId))
-          AiModelInfo(
-            id: customId,
-            displayName: customId,
-            shortDescription: 'Model Groq tùy chỉnh',
-            provider: AiProvider.groq,
             isCustom: true,
           ),
     ];
@@ -262,28 +169,10 @@ class AiModelRegistry {
     final clean = normalized.toLowerCase();
     if (clean == 'capcut') return AiProvider.capcut;
     if (clean == 'none' || clean.isEmpty) return AiProvider.none;
-    if (_customGeminiModelIds.contains(normalized) ||
-        clean.startsWith('gemini') ||
-        clean.startsWith('gemma')) {
-      return AiProvider.gemini;
-    }
-    if (_customGroqModelIds.contains(normalized) ||
-        clean.startsWith('openai/') ||
-        clean.startsWith('qwen/') ||
-        clean.startsWith('groq') ||
-        clean.startsWith('llama') ||
-        clean.startsWith('meta-llama') ||
-        clean.startsWith('mixtral') ||
-        clean.startsWith('deepseek') ||
-        clean.startsWith('whisper')) {
-      return AiProvider.groq;
-    }
     return AiProvider.gemini;
   }
 
   static bool isAiTranslationModel(String modelId) {
-    if (isGroqSttModel(modelId)) return false;
-    final p = detectProvider(modelId);
-    return p == AiProvider.gemini || p == AiProvider.groq;
+    return detectProvider(modelId) == AiProvider.gemini;
   }
 }

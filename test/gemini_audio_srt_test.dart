@@ -502,7 +502,7 @@ void main() {
         isTrue,
       );
       expect(
-        calledModels.any((p) => p.contains('3.1-flash-lite') || p.contains('groq')),
+        calledModels.any((p) => p.contains('3.1-flash-lite')),
         isFalse,
       );
     });
@@ -527,7 +527,7 @@ void main() {
       } catch (_) {}
     });
 
-    test('runs GeminiAudioSrtClient directly and skips CapCut/Groq without fallback', () async {
+    test('runs GeminiAudioSrtClient directly and skips CapCut without fallback', () async {
       final audioFile = File('${tempDir.path}/ep1.m4a');
       await audioFile.writeAsBytes(List<int>.filled(48, 3));
 
@@ -574,7 +574,6 @@ void main() {
 
       final pipeline = SubtitlingPipeline(
         apiKeys: ['GEM_KEY'],
-        groqApiKeys: ['GROQ_KEY'],
         translationEngine: 'gemini-3.5-flash-lite',
         useGeminiDirectAudio: true,
         hongguoGenrePreset: 'xianxia',
@@ -593,7 +592,6 @@ void main() {
       expect(doc.items.first.translatedText, 'Sư tôn, đồ nhi đã về.');
       expect(requestedUrls, hasLength(1));
       expect(requestedUrls.first, contains('gemini-3.5-flash-lite'));
-      expect(requestedUrls.any((u) => u.contains('groq')), isFalse);
       expect(requestedUrls.any((u) => u.contains('capcut')), isFalse);
     });
   });
@@ -613,19 +611,24 @@ void main() {
       }
     });
 
-    test('SettingsRepository defaults to gemini-3.5-flash-lite and direct Hongguo audio', () async {
+    test('SettingsRepository defaults to gemini-3.5-flash-lite and Hongguo OCR', () async {
       final s = await SettingsRepository.getInstance();
       await s.prefs.clear();
 
       expect(s.selectedModel, 'gemini-3.5-flash-lite');
       expect(s.selectedGeminiModel, 'gemini-3.5-flash-lite');
-      expect(s.hongguoDirectAudioGemini, isTrue);
+      expect(s.hongguoSubtitleSourceMode, 'ocr');
+      expect(s.shouldUseHongguoOcr('gemini-3.5-flash-lite'), isTrue);
+      expect(s.hongguoDirectAudioGemini, isFalse);
       expect(s.hongguoGenrePreset, 'auto');
+
+      s.hongguoSubtitleSourceMode = 'gemini_audio';
+      expect(s.hongguoDirectAudioGemini, isTrue);
       expect(s.shouldUseHongguoGeminiDirectAudio('gemini-3.5-flash-lite'), isTrue);
       expect(s.shouldUseHongguoGeminiDirectAudio('gemma-4-26b-a4b-it'), isFalse);
     });
 
-    testWidgets('HongguoSettingsSheet exposes direct audio switch and genre chips', (tester) async {
+    testWidgets('HongguoSettingsSheet exposes source mode selector and genre chips', (tester) async {
       tester.view.physicalSize = const Size(760, 1280);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -635,8 +638,7 @@ void main() {
 
       final s = await SettingsRepository.getInstance();
       s.hongguoTranslationMode = 'api_online';
-      s.hongguoOnlineProvider = 'gemini';
-      s.hongguoDirectAudioGemini = true;
+      s.hongguoSubtitleSourceMode = 'ocr';
       s.hongguoGenrePreset = 'auto';
 
       await tester.pumpWidget(
@@ -647,12 +649,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final switchFinder = find.byKey(const Key('hongguo_direct_audio_switch'));
-      expect(switchFinder, findsOneWidget);
-      await tester.ensureVisible(switchFinder);
-      await tester.tap(switchFinder);
+      final audioModeFinder = find.byKey(const Key('hongguo_source_mode_gemini_audio'));
+      expect(audioModeFinder, findsOneWidget);
+      await tester.ensureVisible(audioModeFinder);
+      await tester.tap(audioModeFinder);
       await tester.pumpAndSettle();
-      expect(s.hongguoDirectAudioGemini, isFalse);
+      expect(s.hongguoSubtitleSourceMode, 'gemini_audio');
+      expect(s.hongguoDirectAudioGemini, isTrue);
 
       final schoolChip = find.byKey(const Key('hongguo_genre_chip_school'));
       expect(schoolChip, findsOneWidget);

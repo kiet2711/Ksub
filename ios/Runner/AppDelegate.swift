@@ -10,6 +10,7 @@ import VideoToolbox
   private var pcmSessions: [String: IosPcmStreamSession] = [:]
   private var livePcmPlayer: IosLivePcmPlayer?
   private var iosTtsPool: IosTtsAudioPool?
+  private var ocrChannelHandler: KsubOcrChannelHandler?
 
   override func application(
     _ application: UIApplication,
@@ -226,6 +227,8 @@ import VideoToolbox
       }
       ttsPool.handleMethodCall(call, result: result)
     }
+
+    self.ocrChannelHandler = KsubOcrChannelHandler(messenger: registrar.messenger())
   }
 
   private func showOrUpdateNotification(title: String, body: String) {

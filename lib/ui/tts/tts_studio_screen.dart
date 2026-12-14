@@ -14,7 +14,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/ai/smart_ai_translator.dart';
 import '../../data/model/subtitle_document.dart';
 import '../../data/model/voice_model.dart';
@@ -792,10 +791,8 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
     final settings = _settings!;
     return SmartAiTranslator(
       geminiKeys: settings.geminiApiKeys,
-      groqKeys: settings.groqApiKeys,
       initialModelId: settings.selectedModel,
       enableSmartModelFallback: settings.enableSmartModelFallback,
-      enableCrossProviderFallback: settings.enableCrossProviderFallback,
       enableDualModelBalancing: settings.enableDualModelBalancing,
     );
   }
@@ -812,12 +809,8 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
     }
     _errorDialogOpen = true;
 
-    final hasAiKeys =
-        settings.geminiApiKeys.isNotEmpty || settings.groqApiKeys.isNotEmpty;
-    final effectiveAiThreads =
-        AiModelRegistry.isGeminiFamily(settings.selectedModel)
-        ? settings.geminiThreadCount
-        : settings.groqThreadCount;
+    final hasAiKeys = settings.geminiApiKeys.isNotEmpty;
+    final effectiveAiThreads = settings.geminiThreadCount;
 
     final displayFailedItems = state.failedItems.map((failure) {
       final text = failure.text.trim();

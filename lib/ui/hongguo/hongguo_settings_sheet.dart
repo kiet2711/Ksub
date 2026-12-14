@@ -6,21 +6,40 @@ import '../../data/repository/settings_repository.dart';
 import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/ai/hongguo_prompt_presets.dart';
 import '../../domain/media/hongguo/hongguo_codec_capabilities.dart';
+import '../../domain/ocr/hongguo_ocr_service.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
+import '../widgets/interactive_ocr_roi_editor.dart';
 import '../widgets/online_ai_provider_selector.dart';
-import '../widgets/stt_engine_selector.dart';
 import 'hongguo_resolver_mode_selector.dart';
 
 class HongguoSettingsSheet extends StatefulWidget {
-  const HongguoSettingsSheet({super.key});
+  final VoidCallback? onOpenLiveRoiEditor;
+  final String? currentSampleVideoPath;
+  final int currentSampleTimeMs;
 
-  static Future<void> show(BuildContext context) {
+  const HongguoSettingsSheet({
+    super.key,
+    this.onOpenLiveRoiEditor,
+    this.currentSampleVideoPath,
+    this.currentSampleTimeMs = 3000,
+  });
+
+  static Future<void> show(
+    BuildContext context, {
+    VoidCallback? onOpenLiveRoiEditor,
+    String? currentSampleVideoPath,
+    int currentSampleTimeMs = 3000,
+  }) {
     return showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (ctx) => const HongguoSettingsSheet(),
+      builder: (ctx) => HongguoSettingsSheet(
+        onOpenLiveRoiEditor: onOpenLiveRoiEditor,
+        currentSampleVideoPath: currentSampleVideoPath,
+        currentSampleTimeMs: currentSampleTimeMs,
+      ),
     );
   }
 
@@ -33,14 +52,16 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
   late TextEditingController _promptController;
 
   String _translationMode = 'api_online';
-  String _onlineProvider = 'gemini';
   String _selectedGeminiModel = 'gemini-3.5-flash-lite';
-  String _selectedGroqModel = 'openai/gpt-oss-120b';
-  bool _directAudioGemini = true;
+  String _subtitleSourceMode = 'ocr';
+  String _ocrModel = 'paddle_v6_tiny';
+  String _ocrOnnxEp = 'xnnpack';
+  int _ocrFps = 3;
+  String _ocrLanguage = 'zh-Hans';
+  bool _ocrFrameDiff = true;
+  OcrRoiRect _ocrRoi = OcrRoiRect.shortDramaBottom;
   String _genrePreset = HongguoPromptPresets.defaultId;
   String _videoResolverEngine = 'local';
-  String _sttEngine = 'capcut';
-  String _groqSttModel = AiModelRegistry.groqWhisperTurbo;
   VoiceItem _selectedVoice = VoicePresets.defaultVoice;
   bool _autoPlay = true;
   int _prefetchCount = 2;
@@ -60,14 +81,16 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     setState(() {
       _settings = s;
       _translationMode = s.hongguoTranslationMode;
-      _onlineProvider = s.hongguoOnlineProvider;
       _selectedGeminiModel = s.selectedGeminiModel;
-      _selectedGroqModel = s.selectedGroqModel;
-      _directAudioGemini = s.hongguoDirectAudioGemini;
+      _subtitleSourceMode = s.hongguoSubtitleSourceMode;
+      _ocrModel = s.hongguoOcrModel;
+      _ocrOnnxEp = s.hongguoOcrOnnxEp;
+      _ocrFps = s.hongguoOcrFps;
+      _ocrLanguage = s.hongguoOcrLanguage;
+      _ocrFrameDiff = s.hongguoOcrEnableFrameDiff;
+      _ocrRoi = s.hongguoOcrRoi;
       _genrePreset = s.hongguoGenrePreset;
       _videoResolverEngine = s.hongguoVideoResolverEngine;
-      _sttEngine = s.sttEngine;
-      _groqSttModel = s.groqSttModel;
       _selectedVoice = VoicePresets.vietnameseVoices.firstWhere(
         (v) => v.voiceType == s.hongguoSelectedTtsVoice,
         orElse: () => VoicePresets.defaultVoice,
@@ -91,14 +114,16 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     final s = _settings;
     if (s == null) return;
     s.hongguoTranslationMode = _translationMode;
-    s.hongguoOnlineProvider = _onlineProvider;
     s.selectedGeminiModel = _selectedGeminiModel;
-    s.selectedGroqModel = _selectedGroqModel;
-    s.hongguoDirectAudioGemini = _directAudioGemini;
+    s.hongguoSubtitleSourceMode = _subtitleSourceMode;
+    s.hongguoOcrModel = _ocrModel;
+    s.hongguoOcrOnnxEp = _ocrOnnxEp;
+    s.hongguoOcrFps = _ocrFps;
+    s.hongguoOcrLanguage = _ocrLanguage;
+    s.hongguoOcrEnableFrameDiff = _ocrFrameDiff;
+    s.hongguoOcrRoi = _ocrRoi;
     s.hongguoGenrePreset = _genrePreset;
     s.hongguoVideoResolverEngine = _videoResolverEngine;
-    s.sttEngine = _sttEngine;
-    s.groqSttModel = _groqSttModel;
     s.hongguoSelectedTtsVoice = _selectedVoice.voiceType;
     s.autoPlayNextEpisode = _autoPlay;
     s.prefetchEpisodeCount = _prefetchCount;
@@ -287,58 +312,7 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                     ),
                     const SizedBox(height: 16),
 
-                    // ===== 1. NGUỒN NHẬN DIỆN GIỌNG NÓI (STT -> SRT) =====
-                    Text(
-                      'NGUỒN NHẬN DIỆN GIỌNG NÓI (TẠO SRT):',
-                      style: TextStyle(
-                        color: palette.textPrimary,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.4,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Chọn CapCut hoặc Groq Whisper (xuất SRT & tự xoay API Key + Model Turbo/V3).',
-                      style: TextStyle(
-                        color: palette.textSecondary,
-                        fontSize: 12,
-                        height: 1.35,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    SttEngineSelectorCard(
-                      compact: true,
-                      sttEngine: _sttEngine,
-                      groqSttModel: _groqSttModel,
-                      groqKeyCount: _settings?.groqApiKeys.length ?? 0,
-                      enableModelFallback:
-                          _settings?.enableGroqSttModelFallback ?? true,
-                      enableDualModelBalancing:
-                          _settings?.enableGroqSttDualModelBalancing ?? true,
-                      accentColor: accent,
-                      onSttEngineChanged: (next) {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          _sttEngine = next;
-                          if (next == 'groq' &&
-                              _translationMode == 'capcut' &&
-                              ((_settings?.geminiApiKeys.isNotEmpty ?? false) ||
-                                  (_settings?.groqApiKeys.isNotEmpty ??
-                                      false))) {
-                            _translationMode = 'api_online';
-                          }
-                        });
-                        _persistSettings();
-                      },
-                      onGroqSttModelChanged: (model) {
-                        setState(() => _groqSttModel = model);
-                        _persistSettings();
-                      },
-                    ),
-                    const SizedBox(height: 16),
-
-                    // ===== 2. CHỌN CHẾ ĐỘ DỊCH =====
+                    // ===== 1. CHỌN CHẾ ĐỘ DỊCH =====
                     Text(
                       'CHẾ ĐỘ DỊCH PHIM (HỒNG QUẢ):',
                       style: TextStyle(
@@ -415,84 +389,30 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
 
                     if (_translationMode == 'api_online') ...[
                       OnlineAiProviderSelectorCard(
-                        provider: _onlineProvider,
                         selectedGeminiModel: _selectedGeminiModel,
-                        selectedGroqModel: _selectedGroqModel,
                         geminiKeyCount: _settings?.geminiApiKeys.length ?? 0,
-                        groqKeyCount: _settings?.groqApiKeys.length ?? 0,
                         accentColor: accent,
-                        onProviderChanged: (p) {
-                          setState(() => _onlineProvider = p);
-                          _persistSettings();
-                        },
                         onGeminiModelChanged: (m) {
                           setState(() => _selectedGeminiModel = m);
                           _persistSettings();
                         },
-                        onGroqModelChanged: (m) {
-                          setState(() => _selectedGroqModel = m);
-                          _persistSettings();
-                        },
                       ),
-                      if (_onlineProvider == 'gemini' &&
-                          !AiModelRegistry.isGemmaModel(
-                            _selectedGeminiModel,
-                          )) ...[
+                      const SizedBox(height: 12),
+                      _buildHongguoSubtitleSourceCard(
+                        palette: palette,
+                        cardBg: cardBg,
+                        cardShadows: cardShadows,
+                        accent: accent,
+                        readableAccent: readableAccent,
+                      ),
+                      if (_subtitleSourceMode == 'ocr') ...[
                         const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cardBg,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: _directAudioGemini
-                                  ? accent.withValues(alpha: 0.55)
-                                  : palette.border,
-                            ),
-                            boxShadow: cardShadows,
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Nghe & dịch thẳng bằng Gemini (Audio ➔ SRT)',
-                                      style: TextStyle(
-                                        color: palette.textPrimary,
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'Bỏ qua CapCut/Groq STT • Thinking High • Nhiệt độ 0.2 • Không tự fallback',
-                                      style: TextStyle(
-                                        color: palette.textSecondary,
-                                        fontSize: 11,
-                                        height: 1.3,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Switch(
-                                key: const Key('hongguo_direct_audio_switch'),
-                                value: _directAudioGemini,
-                                activeThumbColor: Colors.white,
-                                activeTrackColor: accent,
-                                onChanged: (val) {
-                                  HapticFeedback.selectionClick();
-                                  setState(() => _directAudioGemini = val);
-                                  _persistSettings();
-                                },
-                              ),
-                            ],
-                          ),
+                        _buildHongguoOcrQuickCard(
+                          palette: palette,
+                          cardBg: cardBg,
+                          cardShadows: cardShadows,
+                          accent: accent,
+                          readableAccent: readableAccent,
                         ),
                       ],
                       const SizedBox(height: 14),
@@ -1115,6 +1035,401 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHongguoSubtitleSourceCard({
+    required AppThemePalette palette,
+    required Color cardBg,
+    required List<BoxShadow> cardShadows,
+    required Color accent,
+    required Color readableAccent,
+  }) {
+    final isGemma = AiModelRegistry.isGemmaModel(_selectedGeminiModel);
+    final modes = <({String key, String label, String sub, String? badge})>[
+      (
+        key: 'ocr',
+        label: 'OCR Phụ đề cứng',
+        sub: 'Quét chữ trên video',
+        badge: 'MẶC ĐỊNH',
+      ),
+      (
+        key: 'gemini_audio',
+        label: 'Gemini Audio',
+        sub: isGemma ? 'Cần Gemini Flash' : 'Nghe thẳng Audio',
+        badge: null,
+      ),
+      (
+        key: 'capcut_stt',
+        label: 'CapCut STT',
+        sub: 'Bóc tách âm thanh',
+        badge: null,
+      ),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'NGUỒN TẠO PHỤ ĐỀ GỐC (HỒNG QUẢ):',
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.4,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: modes.map((m) {
+            final selected = _subtitleSourceMode == m.key;
+            final disabled = m.key == 'gemini_audio' && isGemma;
+            return Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  right: m.key == 'capcut_stt' ? 0 : 6,
+                ),
+                child: GestureDetector(
+                  key: Key('hongguo_source_mode_${m.key}'),
+                  onTap: disabled
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _subtitleSourceMode = m.key);
+                          _persistSettings();
+                        },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? accent.withValues(alpha: 0.14)
+                          : cardBg,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: selected ? accent : palette.border,
+                        width: selected ? 1.5 : 1.0,
+                      ),
+                      boxShadow: cardShadows,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (m.badge != null) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              m.badge!,
+                              style: TextStyle(
+                                color: readableAccent,
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                        ],
+                        Text(
+                          m.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: disabled
+                                ? palette.textMuted
+                                : (selected
+                                      ? readableAccent
+                                      : palette.textPrimary),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          m.sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.textSecondary,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(growable: false),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHongguoOcrQuickCard({
+    required AppThemePalette palette,
+    required Color cardBg,
+    required List<BoxShadow> cardShadows,
+    required Color accent,
+    required Color readableAccent,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+        boxShadow: cardShadows,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.document_scanner_rounded, color: accent, size: 17),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Cấu hình nhanh OCR Hồng Quả (iOS)',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _buildMiniChoicePill(
+                palette: palette,
+                accent: accent,
+                label: 'PP-OCRv6 Tiny ★',
+                selected: _ocrModel == 'paddle_v6_tiny',
+                onTap: () {
+                  setState(() => _ocrModel = 'paddle_v6_tiny');
+                  _persistSettings();
+                },
+              ),
+              const SizedBox(width: 6),
+              _buildMiniChoicePill(
+                palette: palette,
+                accent: accent,
+                label: 'PP-OCRv4 Mobile',
+                selected: _ocrModel == 'paddle_v4_mobile',
+                onTap: () {
+                  setState(() => _ocrModel = 'paddle_v4_mobile');
+                  _persistSettings();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _buildMiniChoicePill(
+                palette: palette,
+                accent: accent,
+                label: 'XNNPACK ★',
+                selected: _ocrOnnxEp == 'xnnpack',
+                onTap: () {
+                  setState(() => _ocrOnnxEp = 'xnnpack');
+                  _persistSettings();
+                },
+              ),
+              const SizedBox(width: 5),
+              _buildMiniChoicePill(
+                palette: palette,
+                accent: accent,
+                label: 'CoreML+Fallback',
+                selected: _ocrOnnxEp == 'coreml',
+                onTap: () {
+                  setState(() => _ocrOnnxEp = 'coreml');
+                  _persistSettings();
+                },
+              ),
+              const SizedBox(width: 5),
+              _buildMiniChoicePill(
+                palette: palette,
+                accent: accent,
+                label: 'CPU',
+                selected: _ocrOnnxEp == 'cpu',
+                onTap: () {
+                  setState(() => _ocrOnnxEp = 'cpu');
+                  _persistSettings();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Tốc độ quét:',
+                style: TextStyle(
+                  color: palette.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Text(
+                '$_ocrFps FPS',
+                style: TextStyle(
+                  color: readableAccent,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          Slider(
+            value: _ocrFps.toDouble(),
+            min: 1,
+            max: 6,
+            divisions: 5,
+            activeColor: accent,
+            onChanged: (v) {
+              setState(() => _ocrFps = v.round());
+              _persistSettings();
+            },
+          ),
+          Row(
+            children: [
+              _buildMiniChoicePill(
+                palette: palette,
+                accent: accent,
+                label: 'Tiếng Trung ★',
+                selected: _ocrLanguage == 'zh-Hans',
+                onTap: () {
+                  setState(() => _ocrLanguage = 'zh-Hans');
+                  _persistSettings();
+                },
+              ),
+              const SizedBox(width: 5),
+              _buildMiniChoicePill(
+                palette: palette,
+                accent: accent,
+                label: 'Phồn thể',
+                selected: _ocrLanguage == 'zh-Hant',
+                onTap: () {
+                  setState(() => _ocrLanguage = 'zh-Hant');
+                  _persistSettings();
+                },
+              ),
+              const SizedBox(width: 5),
+              _buildMiniChoicePill(
+                palette: palette,
+                accent: accent,
+                label: 'Trung+Anh',
+                selected: _ocrLanguage == 'auto',
+                onTap: () {
+                  setState(() => _ocrLanguage = 'auto');
+                  _persistSettings();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: const Key('hongguo_open_roi_editor_btn'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: readableAccent,
+                side: BorderSide(color: accent.withValues(alpha: 0.65)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onPressed: () async {
+                if (widget.onOpenLiveRoiEditor != null) {
+                  _persistSettings();
+                  Navigator.of(context).pop();
+                  widget.onOpenLiveRoiEditor!();
+                  return;
+                }
+                final updated = await InteractiveOcrRoiCard.showSheet(
+                  context,
+                  initialRoi: _ocrRoi,
+                  sampleVideoPath: widget.currentSampleVideoPath,
+                  sampleTimeMs: widget.currentSampleTimeMs,
+                  accentColor: accent,
+                );
+                if (updated != null && mounted) {
+                  setState(() => _ocrRoi = updated);
+                  _persistSettings();
+                }
+              },
+              icon: const Icon(Icons.crop_free_rounded, size: 17),
+              label: Text(
+                'Chỉnh vùng OCR bằng tay (${_ocrRoi.describePercent()})',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMiniChoicePill({
+    required AppThemePalette palette,
+    required Color accent,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected
+                ? accent.withValues(alpha: 0.16)
+                : palette.surfaceAlt,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: selected ? accent : palette.border,
+              width: selected ? 1.3 : 1.0,
+            ),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: selected
+                  ? palette.readableAccent(accent)
+                  : palette.textSecondary,
+              fontSize: 11,
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+            ),
+          ),
         ),
       ),
     );

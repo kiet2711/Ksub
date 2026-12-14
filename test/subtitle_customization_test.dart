@@ -109,7 +109,7 @@ void main() {
       expect(settings.audioChunkDurationSec, equals(60));
     });
 
-    test('CapCut STT, Gemini, and Groq concurrency getters/setters clamp up to 20 threads', () {
+    test('CapCut STT and Gemini concurrency getters/setters clamp up to 20 threads', () {
       // CapCut STT
       expect(settings.capcutSttConcurrency, equals(10));
       settings.capcutSttConcurrency = 20;
@@ -126,14 +126,6 @@ void main() {
       expect(settings.geminiThreadCount, equals(20));
       settings.geminiThreadCount = 0;
       expect(settings.geminiThreadCount, equals(1));
-
-      // Groq thread count
-      settings.groqThreadCount = 20;
-      expect(settings.groqThreadCount, equals(20));
-      settings.groqThreadCount = 35;
-      expect(settings.groqThreadCount, equals(20));
-      settings.groqThreadCount = 0;
-      expect(settings.groqThreadCount, equals(1));
     });
 
     test(
@@ -159,7 +151,6 @@ void main() {
     test('Fresh install defaults match configured profile with no API keys', () async {
       await settings.prefs.clear();
       expect(settings.geminiApiKeys, isEmpty);
-      expect(settings.groqApiKeys, isEmpty);
       expect(settings.bilibiliSessData, isEmpty);
       expect(settings.selectedModel, equals('gemini-3.5-flash-lite'));
       expect(settings.selectedTtsVoice, equals('BV074_streaming_dsp'));

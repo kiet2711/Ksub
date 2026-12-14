@@ -313,7 +313,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     String stylePreset = _settings.selectedStyle;
 
     bool useGeminiDirectAudio = false;
+    bool useHongguoOcr = false;
     String hongguoGenrePreset = 'auto';
+    var effectiveSourceLang = _settings.defaultSourceLanguage;
 
     if (isBilibili) {
       translationEngine = _settings.resolveBilibiliTranslationEngine();
@@ -323,25 +325,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       );
       stylePreset = 'Auto';
       translationEngine = _settings.resolveHongguoTranslationEngine();
-      useGeminiDirectAudio = _settings.shouldUseHongguoGeminiDirectAudio(
-        translationEngine,
-      );
+      useHongguoOcr = Platform.isIOS && _settings.shouldUseHongguoOcr(translationEngine);
+      useGeminiDirectAudio =
+          !useHongguoOcr &&
+          _settings.shouldUseHongguoGeminiDirectAudio(translationEngine);
       hongguoGenrePreset = _settings.hongguoGenrePreset;
+      if (useHongguoOcr) {
+        effectiveSourceLang = _settings.hongguoOcrSourceLanguageCode;
+      }
     }
 
     try {
       final pipeline = SubtitlingPipeline(
         apiKeys: _settings.geminiApiKeys,
-        groqApiKeys: _settings.groqApiKeys,
         translationEngine: translationEngine,
         stylePreset: stylePreset,
         customPrompt: customPrompt,
         targetLanguage: _settings.targetLanguage,
         geminiThreadCount: _settings.geminiThreadCount,
         geminiBatchSize: _settings.geminiBatchSize,
-        groqThreadCount: _settings.groqThreadCount,
-        groqBatchSize: _settings.groqBatchSize,
         useGeminiDirectAudio: useGeminiDirectAudio,
+        useHongguoOcr: useHongguoOcr,
         hongguoGenrePreset: hongguoGenrePreset,
       );
 
@@ -358,7 +362,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final doc = await pipeline.execute(
         videoPath: _sourceVideoUrl,
         totalDurationMs: durationMs,
-        sourceLanguage: _settings.defaultSourceLanguage,
+        sourceLanguage: effectiveSourceLang,
       );
       await sub.cancel();
 
@@ -3010,7 +3014,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 child: Text(
                   next == 'local'
                       ? '📱 Đã chuyển sang Dịch Local (Google ML Kit - Miễn phí, 0 token API)'
-                      : '🤖 Đã chuyển sang Dịch AI (Gemini/Groq - Bắt trend, chuẩn văn phong)',
+                      : '🤖 Đã chuyển sang Dịch AI (Gemini - Bắt trend, chuẩn văn phong)',
                   style: const TextStyle(fontSize: 12.5),
                 ),
               ),

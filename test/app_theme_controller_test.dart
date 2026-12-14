@@ -136,11 +136,11 @@ void main() {
         // Expand AI Translation Kiểu A Accordion
         final verticalScrollable = find.byType(Scrollable).first;
         await tester.scrollUntilVisible(
-          find.text('AI Dịch thuật (Gemini & Groq)'),
+          find.text('AI Dịch thuật (Gemini)'),
           200,
           scrollable: verticalScrollable,
         );
-        await tester.tap(find.text('AI Dịch thuật (Gemini & Groq)'));
+        await tester.tap(find.text('AI Dịch thuật (Gemini)'));
         await tester.pumpAndSettle();
         expect(find.text('Kiểm tra Key Gemini (Sống / Chết)'), findsOneWidget);
 

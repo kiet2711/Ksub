@@ -5,12 +5,12 @@ import '../../data/api/gemini_key_checker.dart';
 import '../../data/repository/settings_repository.dart';
 import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/font/custom_font_manager.dart';
+import '../../domain/ocr/hongguo_ocr_service.dart';
 import '../storage/storage_cleaner_screen.dart';
 import '../theme/app_theme.dart';
+import '../widgets/interactive_ocr_roi_editor.dart';
 import '../widgets/ksub_logo.dart';
-import '../widgets/stt_engine_selector.dart';
 import 'gemini_key_test_dialog.dart';
-import 'groq_key_test_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -22,9 +22,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   SettingsRepository? _settings;
   final _apiKeysController = TextEditingController();
-  final _groqApiKeysController = TextEditingController();
   final _customModelInputController = TextEditingController();
-  int _selectedAiProviderTab = 0; // 0: Gemini, 1: Groq
   bool _isAutoResilientExpanded = false;
   bool _isScanningGeminiModels = false;
   List<String> _scannedGeminiModels = const [];
@@ -32,7 +30,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Kiểu A Accordion expansion states (all collapsed by default)
   bool _expandAppearance = false;
   bool _expandAi = false;
-  bool _expandStt = false;
+  bool _expandOcr = false;
   bool _expandCapcut = false;
   bool _expandFont = false;
   bool _expandCdn = false;
@@ -49,7 +47,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _settings = s;
       _apiKeysController.text = s.geminiApiKeys.join('\n');
-      _groqApiKeysController.text = s.groqApiKeys.join('\n');
     });
   }
 
@@ -102,53 +99,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  void _openGroqKeyTestDialog([String? overrideModel]) {
-    final keys = _parseKeys(_groqApiKeysController.text);
-
-    if (_settings != null && keys.isNotEmpty) {
-      _settings!.groqApiKeys = keys;
-    }
-
-    if (keys.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Vui lòng nhập ít nhất 1 Groq API Key để kiểm tra!'),
-        ),
-      );
-      return;
-    }
-
-    final currentModel = (overrideModel != null && overrideModel.trim().isNotEmpty)
-        ? overrideModel.trim()
-        : ((_settings?.selectedGroqModel.isNotEmpty == true)
-              ? _settings!.selectedGroqModel
-              : 'openai/gpt-oss-120b');
-
-    showDialog(
-      context: context,
-      builder: (_) => GroqKeyTestDialog(
-        apiKeys: keys,
-        initialModelId: currentModel,
-        onRemoveDeadKeys: (aliveKeys) {
-          setState(() {
-            _groqApiKeysController.text = aliveKeys.join('\n');
-            if (_settings != null) {
-              _settings!.groqApiKeys = aliveKeys;
-            }
-          });
-        },
-      ),
-    );
-  }
-
   @override
   void dispose() {
     if (_settings != null) {
       _settings!.geminiApiKeys = _parseKeys(_apiKeysController.text);
-      _settings!.groqApiKeys = _parseKeys(_groqApiKeysController.text);
     }
     _apiKeysController.dispose();
-    _groqApiKeysController.dispose();
     _customModelInputController.dispose();
     super.dispose();
   }
@@ -172,12 +128,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
 
         final gemKeyCount = _parseKeys(_apiKeysController.text).length;
-        final groqKeyCount = _parseKeys(_groqApiKeysController.text).length;
         final aiSummary =
-            'Gemini $gemKeyCount key (${_settings!.geminiThreadCount}L) • Groq $groqKeyCount key (${_settings!.groqThreadCount}L)';
-        final sttSummary = _settings!.sttEngine == 'groq'
-            ? 'Groq Whisper (${_settings!.groqSttModel == AiModelRegistry.groqWhisperV3 ? 'V3' : 'Turbo'}) • $groqKeyCount key • ${_settings!.groqSttConcurrency}L'
-            : 'CapCut Cloud • ${_settings!.capcutSttConcurrency} luồng';
+            'Gemini $gemKeyCount key (${_settings!.geminiThreadCount}L)';
+        final ocrModelLabel = _settings!.hongguoOcrModel == 'paddle_v4_mobile'
+            ? 'v4 Mobile'
+            : 'v6 Tiny';
+        final ocrEpLabel = switch (_settings!.hongguoOcrOnnxEp) {
+          'coreml' => 'CoreML+Fallback',
+          'cpu' => 'CPU',
+          _ => 'XNNPACK',
+        };
+        final ocrLangLabel = switch (_settings!.hongguoOcrLanguage) {
+          'zh-Hant' => 'Trung Phồn',
+          'auto' => 'Trung+Anh',
+          _ => 'Tiếng Trung',
+        };
+        final ocrSummary =
+            '$ocrModelLabel • $ocrEpLabel • ${_settings!.hongguoOcrFps} FPS • $ocrLangLabel';
         final capcutSummary =
             'STT ${_settings!.capcutSttConcurrency}x • Cắt ${_settings!.audioSliceConcurrency}x • ${_settings!.audioChunkDurationMin}p';
         final fontSummary = _settings!.selectedFontFamily.isEmpty
@@ -241,13 +208,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Card 2 (Accordion): AI Dịch thuật (Gemini & Groq)
+                // Card 2 (Accordion): AI Dịch thuật (Gemini)
                 _buildAccordionCard(
                   palette: palette,
                   accent: accent,
                   icon: Icons.auto_awesome_rounded,
                   iconBgColor: accent,
-                  title: 'AI Dịch thuật (Gemini & Groq)',
+                  title: 'AI Dịch thuật (Gemini)',
                   summary: aiSummary,
                   isExpanded: _expandAi,
                   onToggle: () => setState(() => _expandAi = !_expandAi),
@@ -255,21 +222,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Card 2b (Accordion): Nhận diện giọng nói & Xuất SRT (CapCut / Groq Whisper)
+                // Card 2b (Accordion): OCR Phụ đề cứng (Hồng Quả)
                 _buildAccordionCard(
                   palette: palette,
                   accent: accent,
-                  icon: Icons.graphic_eq_rounded,
-                  iconBgColor: const Color(0xFFD97706),
-                  title: 'Nhận diện giọng nói & Xuất SRT (STT)',
-                  summary: sttSummary,
-                  isExpanded: _expandStt,
-                  onToggle: () => setState(() => _expandStt = !_expandStt),
-                  child: _buildSttEngineSectionBody(
-                    palette,
-                    accent,
-                    groqKeyCount,
-                  ),
+                  icon: Icons.document_scanner_rounded,
+                  iconBgColor: const Color(0xFFFF6A00),
+                  title: 'OCR Phụ đề cứng (Hồng Quả)',
+                  summary: ocrSummary,
+                  isExpanded: _expandOcr,
+                  onToggle: () => setState(() => _expandOcr = !_expandOcr),
+                  child: _buildOcrSectionBody(palette, accent),
                 ),
                 const SizedBox(height: 12),
 
@@ -789,186 +752,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildAiSectionBody(AppThemePalette palette, Color accent) {
-    final groqAmber = palette.isDark ? Colors.amber : const Color(0xFFD97706);
-
     int resilientActiveCount = 0;
     if (_settings!.enableSmartModelFallback) resilientActiveCount++;
-    if (_settings!.enableCrossProviderFallback) resilientActiveCount++;
     if (_settings!.enableDualModelBalancing) resilientActiveCount++;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Tab Pill Selector giữa Gemini và Groq
-        Container(
-          margin: const EdgeInsets.only(bottom: 16),
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: palette.surfaceAlt,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: palette.border),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: GestureDetector(
-                  onTap: () => setState(() => _selectedAiProviderTab = 0),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    decoration: BoxDecoration(
-                      color: _selectedAiProviderTab == 0
-                          ? accent.withValues(
-                              alpha: palette.isDark ? 0.2 : 0.12,
-                            )
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: _selectedAiProviderTab == 0
-                            ? accent
-                            : Colors.transparent,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.auto_awesome,
-                          size: 15,
-                          color: _selectedAiProviderTab == 0
-                              ? accent
-                              : palette.textMuted,
-                        ),
-                        const SizedBox(width: 6),
-                        ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _apiKeysController,
-                          builder: (context, val, _) {
-                            final count = _parseKeys(val.text).length;
-                            return Text(
-                              'Gemini ($count)',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: _selectedAiProviderTab == 0
-                                    ? accent
-                                    : palette.textSecondary,
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: GestureDetector(
-                  onTap: () => setState(() => _selectedAiProviderTab = 1),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    decoration: BoxDecoration(
-                      color: _selectedAiProviderTab == 1
-                          ? groqAmber.withValues(
-                              alpha: palette.isDark ? 0.2 : 0.12,
-                            )
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: _selectedAiProviderTab == 1
-                            ? groqAmber
-                            : Colors.transparent,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.electric_bolt_rounded,
-                          size: 15,
-                          color: _selectedAiProviderTab == 1
-                              ? groqAmber
-                              : palette.textMuted,
-                        ),
-                        const SizedBox(width: 6),
-                        ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _groqApiKeysController,
-                          builder: (context, val, _) {
-                            final count = _parseKeys(val.text).length;
-                            return Text(
-                              'Groq AI ($count)',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: _selectedAiProviderTab == 1
-                                    ? groqAmber
-                                    : palette.textSecondary,
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+        _buildProviderConfigPanel(
+          palette: palette,
+          tabColor: accent,
+          keyListLabel:
+              'Danh sách Gemini API Key (mỗi dòng 1 key để xoay vòng):',
+          controller: _apiKeysController,
+          hintText: 'Dán các Gemini API Key tại đây...',
+          testButtonLabel: 'Kiểm tra Key Gemini (Sống / Chết)',
+          testButtonIcon: Icons.bolt_rounded,
+          onTestPressed: _openKeyTestDialog,
+          onKeysChanged: (val) {
+            if (_settings != null) {
+              _settings!.geminiApiKeys = _parseKeys(val);
+            }
+          },
+          threadTitle: 'SỐ LUỒNG DỊCH SONG SONG (GEMINI):',
+          threadCount: _settings!.geminiThreadCount,
+          onThreadChanged: (v) =>
+              setState(() => _settings!.geminiThreadCount = v),
+          batchHint:
+              'Số câu phụ đề gửi lên Gemini trong mỗi lượt dịch (Khuyên dùng: 45 câu).',
+          batchValue: _settings!.geminiBatchSize,
+          onBatchChanged: (v) =>
+              setState(() => _settings!.geminiBatchSize = v),
+          batch100Label: '100 câu / request (Cực nhanh, ít gọi API)',
         ),
-
-        if (_selectedAiProviderTab == 0)
-          _buildProviderConfigPanel(
-            palette: palette,
-            tabColor: accent,
-            keyListLabel:
-                'Danh sách Gemini API Key (mỗi dòng 1 key để xoay vòng):',
-            controller: _apiKeysController,
-            hintText: 'Dán các API Key tại đây...',
-            testButtonLabel: 'Kiểm tra Key Gemini (Sống / Chết)',
-            testButtonIcon: Icons.bolt_rounded,
-            onTestPressed: _openKeyTestDialog,
-            onKeysChanged: (val) {
-              if (_settings != null) {
-                _settings!.geminiApiKeys = _parseKeys(val);
-              }
-            },
-            threadTitle: 'SỐ LUỒNG DỊCH SONG SONG (GEMINI):',
-            threadCount: _settings!.geminiThreadCount,
-            onThreadChanged: (v) =>
-                setState(() => _settings!.geminiThreadCount = v),
-            batchHint: 'Số câu phụ đề gửi lên Gemini trong mỗi lượt dịch (Khuyên dùng: 45 câu).',
-            batchValue: _settings!.geminiBatchSize,
-            onBatchChanged: (v) =>
-                setState(() => _settings!.geminiBatchSize = v),
-            batch100Label: '100 câu / request (Cực nhanh, ít gọi API)',
-            provider: AiProvider.gemini,
-          )
-        else
-          _buildProviderConfigPanel(
-            palette: palette,
-            tabColor: groqAmber,
-            keyListLabel: 'Danh sách Groq API Key (bắt đầu bằng "gsk_...", mỗi dòng 1 key):',
-            controller: _groqApiKeysController,
-            hintText: 'Dán các Groq API Key (gsk_...) tại đây...',
-            testButtonLabel: 'Kiểm tra Key Groq (Sống / Chết)',
-            testButtonIcon: Icons.electric_bolt_rounded,
-            onTestPressed: _openGroqKeyTestDialog,
-            onKeysChanged: (val) {
-              if (_settings != null) {
-                _settings!.groqApiKeys = _parseKeys(val);
-              }
-            },
-            threadTitle: 'SỐ LUỒNG DỊCH SONG SONG (GROQ):',
-            threadCount: _settings!.groqThreadCount,
-            onThreadChanged: (v) =>
-                setState(() => _settings!.groqThreadCount = v),
-            batchHint: 'Số câu phụ đề gửi lên Groq trong mỗi lượt dịch (Groq xử lý siêu nhanh trên LPU).',
-            batchValue: _settings!.groqBatchSize,
-            onBatchChanged: (v) => setState(() => _settings!.groqBatchSize = v),
-            batch100Label: '100 câu / request (Cực nhanh trên LPU Groq)',
-            provider: AiProvider.groq,
-          ),
 
         const SizedBox(height: 14),
         // Auto Resilient nested card
@@ -1062,7 +878,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             Expanded(
                               child: Text(
                                 resilientActiveCount > 0
-                                    ? '$resilientActiveCount/3 cơ chế bảo vệ đang bật • Chạm để mở'
+                                    ? '$resilientActiveCount/2 cơ chế bảo vệ đang bật • Chạm để mở'
                                     : 'Đang tắt • Chạm để mở',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -1123,33 +939,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               dense: true,
                               activeThumbColor: accent,
                               title: Text(
-                                'Chuyển sang Groq AI khi toàn bộ Key Gemini cạn',
-                                style: TextStyle(
-                                  color: palette.textPrimary,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              subtitle: Text(
-                                'Tự động nhảy sang Groq Cloud (hoặc ngược lại) để đảm bảo không đứt gánh giữa chừng.',
-                                style: TextStyle(
-                                  color: palette.textSecondary,
-                                  fontSize: 11,
-                                ),
-                              ),
-                              value: _settings!.enableCrossProviderFallback,
-                              onChanged: (val) {
-                                setState(() {
-                                  _settings!.enableCrossProviderFallback = val;
-                                });
-                              },
-                            ),
-                            Divider(color: palette.border),
-                            SwitchListTile(
-                              contentPadding: EdgeInsets.zero,
-                              dense: true,
-                              activeThumbColor: accent,
-                              title: Text(
                                 'Cân bằng tải song song đa Model (Dual-Model)',
                                 style: TextStyle(
                                   color: palette.textPrimary,
@@ -1200,7 +989,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required int batchValue,
     required ValueChanged<int> onBatchChanged,
     required String batch100Label,
-    required AiProvider provider,
   }) {
     final safeBatch = [30, 45, 60, 80, 100].contains(batchValue)
         ? batchValue
@@ -1402,13 +1190,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _buildCustomModelUpdaterCard(
           palette: palette,
           tabColor: tabColor,
-          provider: provider,
         ),
       ],
     );
   }
 
-  void _addCustomModelFromInput(AiProvider provider, [String? explicitId]) {
+  void _addCustomModelFromInput([String? explicitId]) {
     final s = _settings;
     if (s == null) return;
     final rawText = explicitId ?? _customModelInputController.text;
@@ -1426,25 +1213,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     setState(() {
       for (final id in ids) {
-        if (provider == AiProvider.gemini) {
-          s.addCustomGeminiModel(id);
-        } else {
-          s.addCustomGroqModel(id);
-        }
+        s.addCustomGeminiModel(id);
       }
       final latestId = ids.last;
-      if (provider == AiProvider.gemini) {
-        s.selectedGeminiModel = latestId;
-        if (AiModelRegistry.detectProvider(s.selectedModel) ==
-            AiProvider.gemini) {
-          s.selectedModel = latestId;
-        }
-      } else {
-        s.selectedGroqModel = latestId;
-        if (AiModelRegistry.detectProvider(s.selectedModel) ==
-            AiProvider.groq) {
-          s.selectedModel = latestId;
-        }
+      s.selectedGeminiModel = latestId;
+      if (AiModelRegistry.detectProvider(s.selectedModel) == AiProvider.gemini) {
+        s.selectedModel = latestId;
       }
       if (explicitId == null) {
         _customModelInputController.clear();
@@ -1507,20 +1281,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildCustomModelUpdaterCard({
     required AppThemePalette palette,
     required Color tabColor,
-    required AiProvider provider,
   }) {
     final s = _settings!;
-    final isGemini = provider == AiProvider.gemini;
 
     return ValueListenableBuilder<int>(
       valueListenable: AiModelRegistry.customModelsRevision,
       builder: (context, _, _) {
-        final models = isGemini
-            ? AiModelRegistry.allGeminiModels
-            : AiModelRegistry.allGroqModels;
-        final customIds = isGemini ? s.customGeminiModels : s.customGroqModels;
+        final models = AiModelRegistry.allGeminiModels;
+        final customIds = s.customGeminiModels;
         final currentSelected = AiModelRegistry.normalizeModelId(
-          isGemini ? s.selectedGeminiModel : s.selectedGroqModel,
+          s.selectedGeminiModel,
         );
         final safeValue = models.any((m) => m.id == currentSelected)
             ? currentSelected
@@ -1542,9 +1312,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      isGemini
-                          ? 'MODEL GEMINI / GEMMA & CẬP NHẬT NÓNG'
-                          : 'MODEL GROQ & CẬP NHẬT NÓNG',
+                      'MODEL GEMINI / GEMMA & CẬP NHẬT NÓNG',
                       style: TextStyle(
                         color: palette.textPrimary,
                         fontWeight: FontWeight.bold,
@@ -1579,7 +1347,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     items: models.map((m) {
                       final icon = AiModelRegistry.isGemmaModel(m.id)
                           ? '💎'
-                          : (m.isCustom ? '✨' : (isGemini ? '🤖' : '⚡'));
+                          : (m.isCustom ? '✨' : '🤖');
                       return DropdownMenuItem<String>(
                         value: m.id,
                         child: Text(
@@ -1591,18 +1359,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onChanged: (val) {
                       if (val == null) return;
                       setState(() {
-                        if (isGemini) {
-                          s.selectedGeminiModel = val;
-                          if (AiModelRegistry.detectProvider(s.selectedModel) ==
-                              AiProvider.gemini) {
-                            s.selectedModel = val;
-                          }
-                        } else {
-                          s.selectedGroqModel = val;
-                          if (AiModelRegistry.detectProvider(s.selectedModel) ==
-                              AiProvider.groq) {
-                            s.selectedModel = val;
-                          }
+                        s.selectedGeminiModel = val;
+                        if (AiModelRegistry.detectProvider(s.selectedModel) ==
+                            AiProvider.gemini) {
+                          s.selectedModel = val;
                         }
                       });
                     },
@@ -1624,14 +1384,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         color: palette.textPrimary,
                         fontSize: 12.5,
                       ),
-                      onSubmitted: (_) => _addCustomModelFromInput(provider),
+                      onSubmitted: (_) => _addCustomModelFromInput(),
                       decoration: InputDecoration(
                         isDense: true,
                         filled: true,
                         fillColor: palette.surface,
-                        hintText: isGemini
-                            ? 'vd: gemma-4-12b-it, gemini-4-flash...'
-                            : 'vd: llama-4-maverick-17b-128e...',
+                        hintText: 'vd: gemma-4-12b-it, gemini-4-flash...',
                         hintStyle: TextStyle(
                           color: palette.textMuted,
                           fontSize: 12,
@@ -1668,7 +1426,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    onPressed: () => _addCustomModelFromInput(provider),
+                    onPressed: () => _addCustomModelFromInput(),
                     icon: const Icon(Icons.add_rounded, size: 17),
                     label: const Text(
                       'Thêm',
@@ -1680,53 +1438,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
               ),
-              if (isGemini) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Tích hợp sẵn: Gemini 3.1/3.5 Flash-Lite, Gemma 4 (26B A4B & 31B).',
-                        style: TextStyle(
-                          color: palette.textMuted,
-                          fontSize: 11,
-                        ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Tích hợp sẵn: Gemini 3.1/3.5 Flash-Lite, Gemma 4 (26B A4B & 31B).',
+                      style: TextStyle(
+                        color: palette.textMuted,
+                        fontSize: 11,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        foregroundColor: tabColor,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        visualDensity: VisualDensity.compact,
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: tabColor,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
                       ),
-                      onPressed: _isScanningGeminiModels
-                          ? null
-                          : _scanGeminiModelsFromKey,
-                      icon: _isScanningGeminiModels
-                          ? SizedBox(
-                              width: 13,
-                              height: 13,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: tabColor,
-                              ),
-                            )
-                          : const Icon(Icons.radar_rounded, size: 15),
-                      label: Text(
-                        _isScanningGeminiModels ? 'Đang quét...' : 'Quét Key',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.bold,
-                        ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: _isScanningGeminiModels
+                        ? null
+                        : _scanGeminiModelsFromKey,
+                    icon: _isScanningGeminiModels
+                        ? SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: tabColor,
+                            ),
+                          )
+                        : const Icon(Icons.radar_rounded, size: 15),
+                    label: Text(
+                      _isScanningGeminiModels ? 'Đang quét...' : 'Quét Key',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
               if (customIds.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -1760,31 +1516,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       onDeleted: () {
                         setState(() {
-                          if (isGemini) {
-                            s.removeCustomGeminiModel(id);
-                          } else {
-                            s.removeCustomGroqModel(id);
-                          }
+                          s.removeCustomGeminiModel(id);
                         });
                       },
                       onPressed: () {
                         setState(() {
-                          if (isGemini) {
-                            s.selectedGeminiModel = id;
-                            if (AiModelRegistry.detectProvider(
-                                  s.selectedModel,
-                                ) ==
-                                AiProvider.gemini) {
-                              s.selectedModel = id;
-                            }
-                          } else {
-                            s.selectedGroqModel = id;
-                            if (AiModelRegistry.detectProvider(
-                                  s.selectedModel,
-                                ) ==
-                                AiProvider.groq) {
-                              s.selectedModel = id;
-                            }
+                          s.selectedGeminiModel = id;
+                          if (AiModelRegistry.detectProvider(
+                                s.selectedModel,
+                              ) ==
+                              AiProvider.gemini) {
+                            s.selectedModel = id;
                           }
                         });
                       },
@@ -1792,7 +1534,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   }).toList(),
                 ),
               ],
-              if (isGemini && _scannedGeminiModels.isNotEmpty) ...[
+              if (_scannedGeminiModels.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text(
                   'Model quét được từ API Key (chạm để thêm):',
@@ -1829,7 +1571,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       side: BorderSide(color: palette.border),
                       onPressed: alreadyExists
                           ? null
-                          : () => _addCustomModelFromInput(provider, id),
+                          : () => _addCustomModelFromInput(id),
                     );
                   }).toList(),
                 ),
@@ -1841,192 +1583,314 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildSttEngineSectionBody(
-    AppThemePalette palette,
-    Color accent,
-    int groqKeyCount,
-  ) {
+  Widget _buildOcrSectionBody(AppThemePalette palette, Color accent) {
     final s = _settings!;
-    final groqAmber = palette.isDark ? Colors.amber : const Color(0xFFD97706);
+    const ocrOrange = Color(0xFFFF6A00);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Chọn bộ máy chuyển âm thanh video sang phụ đề SRT (dùng chung cho Studio, Hồng Quả & Bilibili khi không có CC):',
+          'Quét phụ đề cứng trực tiếp từ khung hình trên iPhone (chỉ áp dụng cho Hồng Quả, chưa áp dụng cho Bilibili):',
           style: TextStyle(color: palette.textSecondary, fontSize: 12, height: 1.35),
         ),
-        const SizedBox(height: 10),
-        SttEngineSelectorCard(
-          sttEngine: s.sttEngine,
-          groqSttModel: s.groqSttModel,
-          groqKeyCount: groqKeyCount,
-          enableModelFallback: s.enableGroqSttModelFallback,
-          enableDualModelBalancing: s.enableGroqSttDualModelBalancing,
-          accentColor: accent,
-          onSttEngineChanged: (next) {
-            setState(() => s.sttEngine = next);
-          },
-          onGroqSttModelChanged: (model) {
-            setState(() => s.groqSttModel = model);
-          },
-          onConfigureGroqKey: () {
-            if (groqKeyCount > 0) {
-              _openGroqKeyTestDialog(s.groqSttModel);
-            } else {
-              setState(() {
-                _expandAi = true;
-                _selectedAiProviderTab = 1;
-              });
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Đã mở mục Groq AI bên trên — hãy dán Groq API Key (gsk_...) vào ô danh sách Key!',
-                  ),
-                ),
-              );
-            }
-          },
-        ),
         const SizedBox(height: 12),
-        Material(
-          color: palette.surfaceAlt,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: groqAmber.withValues(alpha: 0.28)),
+
+        // 1. Model OCR
+        Text(
+          'MODEL OCR PADDLE (ONNX):',
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.3,
           ),
-          clipBehavior: Clip.antiAlias,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.swap_horiz_rounded, color: groqAmber, size: 17),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'CƠ CHẾ ĐẢO API KEY & MODEL GROQ WHISPER',
-                        style: TextStyle(
-                          color: palette.textPrimary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  activeThumbColor: groqAmber,
-                  title: Text(
-                    'Đảo Model phụ (Turbo ⇄ V3) khi 429/lỗi',
-                    style: TextStyle(
-                      color: palette.textPrimary,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  subtitle: Text(
-                    'Tự động nhảy giữa whisper-large-v3-turbo và whisper-large-v3 trên cùng API Key trước khi đổi sang Key tiếp theo.',
-                    style: TextStyle(
-                      color: palette.textSecondary,
-                      fontSize: 11,
-                    ),
-                  ),
-                  value: s.enableGroqSttModelFallback,
-                  onChanged: (val) =>
-                      setState(() => s.enableGroqSttModelFallback = val),
-                ),
-                Divider(color: palette.border, height: 1),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  activeThumbColor: groqAmber,
-                  title: Text(
-                    'Cân bằng tải song song 2 Model (40 RPM | 4K RPD/key)',
-                    style: TextStyle(
-                      color: palette.textPrimary,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  subtitle: Text(
-                    'Mỗi model Whisper có hạn mức riêng 20 RPM / 2K RPD — bật để chia đều các đoạn/tập qua cả 2 model.',
-                    style: TextStyle(
-                      color: palette.textSecondary,
-                      fontSize: 11,
-                    ),
-                  ),
-                  value: s.enableGroqSttDualModelBalancing,
-                  onChanged: (val) =>
-                      setState(() => s.enableGroqSttDualModelBalancing = val),
-                ),
-                Divider(color: palette.border, height: 1),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  activeThumbColor: accent,
-                  title: Text(
-                    'Dự phòng CapCut STT nếu hết toàn bộ Key Groq',
-                    style: TextStyle(
-                      color: palette.textPrimary,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  subtitle: Text(
-                    'Chỉ tự động nhảy sang CapCut nếu mọi Key & Model Groq đều lỗi hoặc cạn hạn mức.',
-                    style: TextStyle(
-                      color: palette.textSecondary,
-                      fontSize: 11,
-                    ),
-                  ),
-                  value: s.enableGroqSttCapcutFallback,
-                  onChanged: (val) =>
-                      setState(() => s.enableGroqSttCapcutFallback = val),
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'SỐ LUỒNG GROQ WHISPER SONG SONG:',
-                        style: TextStyle(
-                          color: palette.textPrimary,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '${s.groqSttConcurrency} LUỒNG',
-                      style: TextStyle(
-                        color: groqAmber,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                      ),
-                    ),
-                  ],
-                ),
-                Slider(
-                  value: s.groqSttConcurrency.toDouble(),
-                  min: 1,
-                  max: 10,
-                  divisions: 9,
-                  activeColor: groqAmber,
-                  onChanged: (val) =>
-                      setState(() => s.groqSttConcurrency = val.toInt()),
-                ),
-              ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: ocrOrange,
+              title: 'PP-OCRv6 Tiny',
+              subtitle: '6.3 MB • Nhanh nhất (Mặc định)',
+              selected: s.hongguoOcrModel == 'paddle_v6_tiny',
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.hongguoOcrModel = 'paddle_v6_tiny');
+              },
             ),
+            const SizedBox(width: 8),
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: ocrOrange,
+              title: 'PP-OCRv4 Mobile',
+              subtitle: '15.6 MB • Độ nét chữ cao',
+              selected: s.hongguoOcrModel == 'paddle_v4_mobile',
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.hongguoOcrModel = 'paddle_v4_mobile');
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        // 2. ONNX Execution Provider
+        Text(
+          'BỘ TĂNG TỐC PHẦN CỨNG (ONNX RUNTIME):',
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.3,
           ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: ocrOrange,
+              title: 'XNNPACK',
+              subtitle: 'Khuyên dùng',
+              selected: s.hongguoOcrOnnxEp == 'xnnpack',
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.hongguoOcrOnnxEp = 'xnnpack');
+              },
+            ),
+            const SizedBox(width: 6),
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: ocrOrange,
+              title: 'CoreML + Fallback',
+              subtitle: 'Neural Engine',
+              selected: s.hongguoOcrOnnxEp == 'coreml',
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.hongguoOcrOnnxEp = 'coreml');
+              },
+            ),
+            const SizedBox(width: 6),
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: ocrOrange,
+              title: 'CPU',
+              subtitle: 'Chuẩn gốc',
+              selected: s.hongguoOcrOnnxEp == 'cpu',
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.hongguoOcrOnnxEp = 'cpu');
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        // 3. Tốc độ quét FPS
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                'TỐC ĐỘ LẤY MẪU KHUNG HÌNH (FPS):',
+                style: TextStyle(
+                  color: palette.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '${s.hongguoOcrFps} FPS${s.hongguoOcrFps == 3 ? ' (Mặc định)' : ''}',
+              style: const TextStyle(
+                color: ocrOrange,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+        Text(
+          'Khuyên dùng 3 FPS: cân bằng mượt thời gian đổi câu thoại và tốc độ quét.',
+          style: TextStyle(color: palette.textSecondary, fontSize: 11.5),
+        ),
+        Slider(
+          value: s.hongguoOcrFps.toDouble(),
+          min: 1,
+          max: 6,
+          divisions: 5,
+          activeColor: ocrOrange,
+          onChanged: (val) => setState(() => s.hongguoOcrFps = val.round()),
+        ),
+        const SizedBox(height: 6),
+
+        // 4. Ngôn ngữ OCR
+        Text(
+          'NGÔN NGỮ NHẬN DIỆN OCR:',
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            ChoiceChip(
+              label: const Text('Tiếng Trung (Mặc định)'),
+              selected: s.hongguoOcrLanguage == 'zh-Hans',
+              selectedColor: ocrOrange.withValues(alpha: 0.16),
+              backgroundColor: palette.surfaceAlt,
+              side: BorderSide(
+                color: s.hongguoOcrLanguage == 'zh-Hans'
+                    ? ocrOrange
+                    : palette.border,
+              ),
+              onSelected: (_) {
+                HapticFeedback.selectionClick();
+                setState(() => s.hongguoOcrLanguage = 'zh-Hans');
+              },
+            ),
+            ChoiceChip(
+              label: const Text('Trung Phồn thể'),
+              selected: s.hongguoOcrLanguage == 'zh-Hant',
+              selectedColor: ocrOrange.withValues(alpha: 0.16),
+              backgroundColor: palette.surfaceAlt,
+              side: BorderSide(
+                color: s.hongguoOcrLanguage == 'zh-Hant'
+                    ? ocrOrange
+                    : palette.border,
+              ),
+              onSelected: (_) {
+                HapticFeedback.selectionClick();
+                setState(() => s.hongguoOcrLanguage = 'zh-Hant');
+              },
+            ),
+            ChoiceChip(
+              label: const Text('Trung + Anh (Tự động)'),
+              selected: s.hongguoOcrLanguage == 'auto',
+              selectedColor: ocrOrange.withValues(alpha: 0.16),
+              backgroundColor: palette.surfaceAlt,
+              side: BorderSide(
+                color: s.hongguoOcrLanguage == 'auto'
+                    ? ocrOrange
+                    : palette.border,
+              ),
+              onSelected: (_) {
+                HapticFeedback.selectionClick();
+                setState(() => s.hongguoOcrLanguage = 'auto');
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        Material(
+          type: MaterialType.transparency,
+          child: SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            activeThumbColor: ocrOrange,
+            title: Text(
+              'Tối ưu bỏ qua khung hình giống nhau (Frame-Diff)',
+              style: TextStyle(
+                color: palette.textPrimary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: Text(
+              'Chỉ chạy OCR khi dòng phụ đề thực sự thay đổi, giúp nhanh hơn 2–3 lần.',
+              style: TextStyle(color: palette.textSecondary, fontSize: 11),
+            ),
+            value: s.hongguoOcrEnableFrameDiff,
+            onChanged: (val) =>
+                setState(() => s.hongguoOcrEnableFrameDiff = val),
+          ),
+        ),
+        const SizedBox(height: 8),
+
+        // 5. Vùng quét phụ đề (chỉnh bằng tay kéo/co giãn)
+        Text(
+          'VÙNG QUÉT PHỤ ĐỀ CỨNG (CHỈNH BẰNG TAY):',
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 8),
+        InteractiveOcrRoiCard(
+          roi: s.hongguoOcrRoi,
+          accentColor: ocrOrange,
+          onChanged: (OcrRoiRect next) {
+            setState(() {
+              s.hongguoOcrRoi = next;
+            });
+          },
         ),
       ],
+    );
+  }
+
+  Widget _buildOcrChoiceTile({
+    required AppThemePalette palette,
+    required Color accent,
+    required String title,
+    required String subtitle,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            color: selected
+                ? accent.withValues(alpha: 0.14)
+                : palette.surfaceAlt,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: selected ? accent : palette.border,
+              width: selected ? 1.5 : 1.0,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected
+                      ? palette.readableAccent(accent)
+                      : palette.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: palette.textSecondary,
+                  fontSize: 10.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

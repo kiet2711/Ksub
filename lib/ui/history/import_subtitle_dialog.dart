@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import '../../data/model/subtitle_document.dart';
 import '../../data/repository/history_repository.dart';
 import '../../data/repository/settings_repository.dart';
-import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/ai/smart_ai_translator.dart';
 import '../../domain/media/media_storage.dart';
 import '../theme/app_theme.dart';
@@ -101,14 +100,12 @@ class _ImportSubtitleDialogState extends State<ImportSubtitleDialog> {
     if (sPath == null) return;
 
     final settings = await SettingsRepository.getInstance();
-    final hasGemini = settings.geminiApiKeys.isNotEmpty;
-    final hasGroq = settings.groqApiKeys.isNotEmpty;
-    if (!hasGemini && !hasGroq) {
+    if (settings.geminiApiKeys.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Vui lòng cấu hình Gemini hoặc Groq API Key trong Cài đặt trước!',
+              'Vui lòng cấu hình Gemini API Key trong Cài đặt trước!',
             ),
           ),
         );
@@ -137,26 +134,20 @@ class _ImportSubtitleDialogState extends State<ImportSubtitleDialog> {
       }
 
       final model = settings.selectedModel;
-      if (settings.geminiApiKeys.isEmpty && settings.groqApiKeys.isEmpty) {
+      if (settings.geminiApiKeys.isEmpty) {
         throw StateError(
-          'Chưa có API Key nào được cấu hình! Vui lòng vào Cài đặt để thêm Gemini hoặc Groq Key.',
+          'Chưa có Gemini API Key nào được cấu hình! Vui lòng vào Cài đặt để thêm Gemini Key.',
         );
       }
 
       final smartTranslator = SmartAiTranslator(
         geminiKeys: settings.geminiApiKeys,
-        groqKeys: settings.groqApiKeys,
         initialModelId: model,
         enableSmartModelFallback: settings.enableSmartModelFallback,
-        enableCrossProviderFallback: settings.enableCrossProviderFallback,
         enableDualModelBalancing: settings.enableDualModelBalancing,
       );
-      final effectiveThreadCount = AiModelRegistry.isGeminiFamily(model)
-          ? settings.geminiThreadCount
-          : settings.groqThreadCount;
-      final effectiveBatchSize = AiModelRegistry.isGeminiFamily(model)
-          ? settings.geminiBatchSize
-          : settings.groqBatchSize;
+      final effectiveThreadCount = settings.geminiThreadCount;
+      final effectiveBatchSize = settings.geminiBatchSize;
 
       final SubtitleDocument translatedDoc = await smartTranslator.translateSubtitles(
         document: doc,

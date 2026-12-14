@@ -39,6 +39,7 @@ import '../../../domain/media/hongguo_resolver.dart';
 import '../../../domain/media/multi_thread_downloader.dart';
 import '../../../domain/media/network_header_helper.dart';
 import '../../../domain/media/video_cache_manager.dart';
+import '../../../domain/ocr/hongguo_ocr_service.dart';
 import '../../../domain/pipeline/subtitling_pipeline.dart';
 import '../../../domain/tts/audio_file_validator.dart';
 import '../../../domain/tts/tts_cache_helper.dart';
@@ -52,6 +53,7 @@ import '../../player/subtitle_overlay.dart';
 import '../../settings/settings_screen.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/custom_prompt_editor_sheet.dart';
+import '../../widgets/interactive_ocr_roi_editor.dart';
 
 export '../../../domain/media/hongguo/hongguo_feed_warmup_service.dart'
     show FeedDramaPageItem;
@@ -256,6 +258,16 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   // Cấu hình ứng dụng và phụ đề
   SettingsRepository? _settings;
   String _resolverEngine = 'local';
+  bool _isEditingOcrRoi = false;
+  OcrRoiRect _draftOcrRoi = OcrRoiRect.shortDramaBottom;
+
+  void _startLiveOcrRoiEditor() {
+    setState(() {
+      _draftOcrRoi =
+          _settings?.hongguoOcrRoi ?? OcrRoiRect.shortDramaBottom;
+      _isEditingOcrRoi = true;
+    });
+  }
 
   // Quản lý Phụ đề & Lồng tiếng trực tiếp trên Feed (Key là duy nhất: {seriesId}_ep{episodeIndex})
   final Map<String, SubtitleDocument> _episodeDocuments = {};
@@ -3802,8 +3814,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                               child: Divider(height: 1, color: Colors.white10),
                             ),
 
-                            // 2c. Nguồn dịch AI ưu tiên (CapCut | Gemini | Groq AI)
+                            // 2c. Nguồn dịch AI & Tạo phụ đề gốc (CapCut | Gemini + OCR / Audio / STT)
                             _buildFeedQuickAiEngineSelector(
+                              sheetCtx: sheetCtx,
                               quickSettings: quickSettings,
                               onChanged: () {
                                 if (sheetCtx.mounted) {
@@ -4019,27 +4032,27 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   }
 
   Widget _buildFeedQuickAiEngineSelector({
+    required BuildContext sheetCtx,
     required SettingsRepository quickSettings,
     required VoidCallback onChanged,
   }) {
     final activeMode = quickSettings.hongguoTranslationMode;
-    final activeProvider = quickSettings.hongguoOnlineProvider;
-    final selectedKey = activeMode == 'capcut'
-        ? 'capcut'
-        : (activeProvider == 'groq' ? 'groq' : 'gemini');
+    final selectedKey = activeMode == 'capcut' ? 'capcut' : 'gemini';
+    final sourceMode = quickSettings.hongguoSubtitleSourceMode;
+    final ocrShort = quickSettings.hongguoOcrModel == 'paddle_v4_mobile'
+        ? 'v4 Mobile'
+        : 'v6 Tiny';
     final activeEngineLabel = switch (selectedKey) {
       'capcut' => 'CapCut Free',
-      'groq' => 'Groq • ${quickSettings.selectedGroqModel}',
-      _ => quickSettings.shouldUseHongguoGeminiDirectAudio(
-            quickSettings.selectedGeminiModel,
-          )
-          ? 'Gemini Audio • ${quickSettings.selectedGeminiModel}'
-          : 'Gemini STT • ${quickSettings.selectedGeminiModel}',
+      _ => switch (sourceMode) {
+        'ocr' => 'Gemini + OCR ($ocrShort)',
+        'gemini_audio' => 'Gemini Audio • ${quickSettings.selectedGeminiModel}',
+        _ => 'Gemini + CapCut STT',
+      },
     };
     const options = <({String key, String label, Color color})>[
       (key: 'capcut', label: 'CapCut', color: Color(0xFFFF6A00)),
       (key: 'gemini', label: 'Gemini', color: Color(0xFF60A5FA)),
-      (key: 'groq', label: 'Groq AI', color: Colors.amber),
     ];
 
     return Column(
@@ -4069,11 +4082,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: selectedKey == 'groq'
-                      ? Colors.amber
-                      : (selectedKey == 'gemini'
-                            ? const Color(0xFF60A5FA)
-                            : const Color(0xFFFF6A00)),
+                  color: selectedKey == 'gemini'
+                      ? const Color(0xFF60A5FA)
+                      : const Color(0xFFFF6A00),
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
                 ),
@@ -4097,12 +4108,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                       behavior: HitTestBehavior.opaque,
                       onTap: () {
                         HapticFeedback.selectionClick();
-                        if (opt.key == 'capcut') {
-                          quickSettings.hongguoTranslationMode = 'capcut';
-                        } else {
-                          quickSettings.hongguoTranslationMode = 'api_online';
-                          quickSettings.hongguoOnlineProvider = opt.key;
-                        }
+                        quickSettings.hongguoTranslationMode =
+                            opt.key == 'capcut' ? 'capcut' : 'api_online';
                         if (mounted) setState(() {});
                         onChanged();
                       },
@@ -4144,84 +4151,113 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         ),
         if (selectedKey == 'gemini') ...[
           const SizedBox(height: 8),
-          GestureDetector(
-            key: const Key('feed_quick_direct_audio_btn'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              HapticFeedback.selectionClick();
-              quickSettings.hongguoDirectAudioGemini =
-                  !quickSettings.hongguoDirectAudioGemini;
-              if (mounted) setState(() {});
-              onChanged();
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: const Color(0xFF15171E),
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(
-                  color: quickSettings.hongguoDirectAudioGemini
-                      ? const Color(0xFF60A5FA).withValues(alpha: 0.55)
-                      : Colors.white12,
-                  width: 0.8,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    quickSettings.hongguoDirectAudioGemini
-                        ? Icons.graphic_eq_rounded
-                        : Icons.subtitles_outlined,
-                    color: quickSettings.hongguoDirectAudioGemini
-                        ? const Color(0xFF60A5FA)
-                        : Colors.white54,
-                    size: 16,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      quickSettings.hongguoDirectAudioGemini
-                          ? 'Nghe thẳng Audio ➔ SRT (Thinking High)'
-                          : 'Dùng qua CapCut/Groq STT (luồng cũ)',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: quickSettings.hongguoDirectAudioGemini
-                            ? Colors.white
-                            : Colors.white70,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: const Color(0xFF15171E),
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(
+              children: const [
+                (key: 'ocr', label: 'OCR Sub cứng', color: Color(0xFFFF6A00)),
+                (key: 'gemini_audio', label: 'Gemini Audio', color: Color(0xFF60A5FA)),
+                (key: 'capcut_stt', label: 'CapCut STT', color: Color(0xFF34D399)),
+              ].map((src) {
+                final selected = sourceMode == src.key;
+                return Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      quickSettings.hongguoSubtitleSourceMode = src.key;
+                      if (mounted) setState(() {});
+                      onChanged();
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? src.color.withValues(alpha: 0.20)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(7),
+                        border: selected
+                            ? Border.all(
+                                color: src.color.withValues(alpha: 0.65),
+                                width: 0.8,
+                              )
+                            : null,
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          src.label,
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: selected ? src.color : Colors.white70,
+                            fontSize: 11,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: (quickSettings.hongguoDirectAudioGemini
-                              ? const Color(0xFF60A5FA)
-                              : Colors.white24)
-                          .withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      quickSettings.hongguoDirectAudioGemini ? 'BẬT' : 'TẮT',
-                      style: TextStyle(
-                        color: quickSettings.hongguoDirectAudioGemini
-                            ? const Color(0xFF60A5FA)
-                            : Colors.white54,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+                );
+              }).toList(growable: false),
             ),
           ),
+          if (sourceMode == 'ocr') ...[
+            const SizedBox(height: 8),
+            GestureDetector(
+              key: const Key('feed_quick_edit_ocr_roi_btn'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                Navigator.of(sheetCtx).pop();
+                _startLiveOcrRoiEditor();
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF15171E),
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: const Color(0xFFFF6A00).withValues(alpha: 0.55),
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.crop_free_rounded,
+                      color: Color(0xFFFF6A00),
+                      size: 16,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Chỉnh vùng OCR trên video (${quickSettings.hongguoOcrRoi.describePercent()})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const Icon(
+                      Icons.touch_app_rounded,
+                      color: Color(0xFFFF6A00),
+                      size: 15,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ],
     );
@@ -5031,7 +5067,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
             // 7. Cử chỉ vuốt mép trái sang phải để Back (khi xem trọn bộ hoặc clean mode)
             if ((_isDramaEpisodeMode || _isCleanMode) &&
-                !_isLandscapeFullscreen)
+                !_isLandscapeFullscreen &&
+                !_isEditingOcrRoi)
               Positioned(
                 left: 0,
                 top: 0,
@@ -5054,10 +5091,223 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                   },
                 ),
               ),
+
+            // 8. Chỉnh vùng OCR trực tiếp bằng tay trên video đang phát
+            if (_isEditingOcrRoi)
+              Positioned.fill(
+                child: _buildLiveOcrRoiEditorOverlay(),
+              ),
           ],
         ),
         ),
       ),
+    );
+  }
+
+  Widget _buildLiveOcrRoiEditorOverlay() {
+    final activeCtrl = _activeController;
+    final topPad = MediaQuery.of(context).padding.top;
+    final bottomPad = MediaQuery.of(context).padding.bottom;
+    const accent = Color(0xFFFF6A00);
+
+    final presets = <({String label, OcrRoiRect rect})>[
+      (label: 'Short Drama dưới', rect: OcrRoiRect.shortDramaBottom),
+      (label: 'Sát đáy', rect: OcrRoiRect.nearBottom),
+      (label: 'Giữa', rect: OcrRoiRect.middle),
+      (label: 'Toàn hình', rect: OcrRoiRect.fullFrame),
+    ];
+
+    Widget buildInteractiveFrame(double videoAspect) {
+      return Center(
+        child: AspectRatio(
+          aspectRatio: videoAspect,
+          child: InteractiveOcrRoiOverlay(
+            roi: _draftOcrRoi,
+            accentColor: accent,
+            onChanged: (next) => setState(() => _draftOcrRoi = next),
+          ),
+        ),
+      );
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (activeCtrl != null)
+          ValueListenableBuilder<double?>(
+            valueListenable: activeCtrl.videoAspectNotifier,
+            builder: (_, ratio, _) =>
+                buildInteractiveFrame((ratio != null && ratio > 0) ? ratio : (9 / 16)),
+          )
+        else
+          buildInteractiveFrame(9 / 16),
+
+        Positioned(
+          left: 12,
+          right: 12,
+          top: topPad + 10,
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.78),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white24),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.touch_app_rounded, color: accent, size: 17),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'Kéo khung hoặc kéo 4 góc/cạnh để đặt đúng dòng chữ Trung',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${(_draftOcrRoi.y * 100).round()}%–${(_draftOcrRoi.bottom * 100).round()}%',
+                      style: const TextStyle(
+                        color: accent,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: presets.map((p) {
+                      final selected = _draftOcrRoi == p.rect;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: GestureDetector(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _draftOcrRoi = p.rect);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? accent.withValues(alpha: 0.25)
+                                  : Colors.white10,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: selected ? accent : Colors.white24,
+                              ),
+                            ),
+                            child: Text(
+                              p.label,
+                              style: TextStyle(
+                                color: selected ? accent : Colors.white,
+                                fontSize: 11,
+                                fontWeight: selected
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(growable: false),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        Positioned(
+          left: 12,
+          right: 12,
+          bottom: bottomPad + 16,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.84),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white24),
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Phát / Tạm dừng để canh chữ',
+                  onPressed: _togglePlayPause,
+                  icon: Icon(
+                    (_activeController?.value.isPlaying ?? false)
+                        ? Icons.pause_circle_filled_rounded
+                        : Icons.play_circle_filled_rounded,
+                    color: Colors.white,
+                    size: 28,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _draftOcrRoi = OcrRoiRect.shortDramaBottom);
+                  },
+                  child: const Text(
+                    'Mặc định',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () => setState(() => _isEditingOcrRoi = false),
+                  child: const Text(
+                    'Huỷ',
+                    style: TextStyle(color: Colors.white60, fontSize: 12.5),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: () async {
+                    final s = _settings ?? await SettingsRepository.getInstance();
+                    s.hongguoOcrRoi = _draftOcrRoi;
+                    if (!mounted) return;
+                    setState(() => _isEditingOcrRoi = false);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Đã lưu vùng quét OCR: ${_draftOcrRoi.describePercent()}',
+                        ),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.check_rounded, size: 17),
+                  label: const Text(
+                    'Lưu vùng OCR',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -7368,6 +7618,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
       if (!shouldContinue() || itemToProcess.vid.isEmpty) return;
 
+      final settings = _settings ?? await SettingsRepository.getInstance();
+      final engine = settings.resolveHongguoTranslationEngine();
+      final useOcr = Platform.isIOS && settings.shouldUseHongguoOcr(engine);
+      final useDirectAudio =
+          !useOcr && settings.shouldUseHongguoGeminiDirectAudio(engine);
+
       final tempDir = await getTemporaryDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
       tempAudio = File(
@@ -7376,100 +7632,192 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
       HongguoVideoInfo? videoInfo;
       int preRealDurationMs;
-      if (_resolverEngine == 'hf') {
+      String? preLocalOcrMp4;
+
+      if (useOcr) {
         final mediaKey = _mediaKey(itemToProcess);
         final cachedSrc = _preloadedSources[mediaKey];
-        String hfUrl =
-            (cachedSrc != null &&
-                cachedSrc.isFresh &&
-                !cachedSrc.isLocalFile &&
-                cachedSrc.decryptionKey == null &&
-                cachedSrc.url.startsWith('http'))
-            ? cachedSrc.url
-            : '';
-        var hfDurMs = cachedSrc?.videoInfo?.durationMs ?? 0;
-        if (hfUrl.isEmpty) {
-          final stream = await _resolver.resolveDecryptedStreamUrlFromHfApi(
-            itemToProcess.vid,
+        if (cachedSrc != null &&
+            cachedSrc.isLocalFile &&
+            File(cachedSrc.url).existsSync()) {
+          preLocalOcrMp4 = cachedSrc.url;
+          videoInfo = cachedSrc.videoInfo;
+          preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
+            localFilePath: preLocalOcrMp4,
+            vid: itemToProcess.vid,
+            videoInfo: videoInfo,
           );
-          hfUrl = stream.url;
-          hfDurMs = stream.durationMs;
-        }
-        if (!shouldContinue()) return;
-        tempMp4 = File(
-          '${tempDir.path}/pre_hf_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
-        );
-        await _extractAudioFromCleanHfUrl(
-          hfUrl,
-          outputAudioPath: tempAudio.path,
-          fallbackTempMp4: tempMp4,
-        );
-        if (!shouldContinue()) return;
-        preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
-          localFilePath: tempAudio.path,
-          vid: itemToProcess.vid,
-          apiDurationRaw: hfDurMs > 0 ? hfDurMs : null,
-        );
-      } else {
-        videoInfo = await _resolveVideoInfoByEngine(
-          itemToProcess.vid,
-          preferLowest: true,
-        );
-        if (!shouldContinue()) return;
-        final streamUrl = videoInfo.realMainUrl;
-        if (streamUrl.isEmpty) return;
-
-        tempMp4 = File(
-          '${tempDir.path}/pre_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
-        );
-
-        if (videoInfo.isDrmProtected) {
-          final keyBytes = Uint8List.fromList(
-            hex.decode(videoInfo.contentKeyHex),
-          );
-          final remote = HongguoRemoteVideo(url: streamUrl, contentKey: keyBytes);
-          try {
-            await remote.streamDecryptedToFile(tempMp4);
-          } finally {
-            remote.close();
+        } else if (_resolverEngine == 'hf') {
+          String hfUrl =
+              (cachedSrc != null &&
+                  cachedSrc.isFresh &&
+                  !cachedSrc.isLocalFile &&
+                  cachedSrc.decryptionKey == null &&
+                  cachedSrc.url.startsWith('http'))
+              ? cachedSrc.url
+              : '';
+          var hfDurMs = cachedSrc?.videoInfo?.durationMs ?? 0;
+          if (hfUrl.isEmpty) {
+            final stream = await _resolver.resolveDecryptedStreamUrlFromHfApi(
+              itemToProcess.vid,
+            );
+            hfUrl = stream.url;
+            hfDurMs = stream.durationMs;
           }
-        } else {
-          final headers = NetworkHeaderHelper.getHeadersForUrl(streamUrl);
+          if (!shouldContinue() || hfUrl.isEmpty) return;
+          tempMp4 = File(
+            '${tempDir.path}/pre_ocr_hf_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
+          );
           await MultiThreadDownloader.downloadFile(
-            url: streamUrl,
+            url: hfUrl,
             outputFile: tempMp4,
-            headers: headers,
+            headers: NetworkHeaderHelper.getHeadersForUrl(hfUrl),
             concurrency: 4,
           );
+          if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) return;
+          preLocalOcrMp4 = tempMp4.path;
+          preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
+            localFilePath: preLocalOcrMp4,
+            vid: itemToProcess.vid,
+            apiDurationRaw: hfDurMs > 0 ? hfDurMs : null,
+          );
+        } else {
+          videoInfo = await _resolveVideoInfoByEngine(
+            itemToProcess.vid,
+            preferLowest: false,
+          );
+          if (!shouldContinue()) return;
+          final streamUrl = videoInfo.realMainUrl;
+          if (streamUrl.isEmpty) return;
+
+          tempMp4 = File(
+            '${tempDir.path}/pre_ocr_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
+          );
+
+          if (videoInfo.isDrmProtected) {
+            final keyBytes = Uint8List.fromList(
+              hex.decode(videoInfo.contentKeyHex),
+            );
+            final remote = HongguoRemoteVideo(url: streamUrl, contentKey: keyBytes);
+            try {
+              await remote.streamDecryptedToFile(tempMp4);
+            } finally {
+              remote.close();
+            }
+          } else {
+            final headers = NetworkHeaderHelper.getHeadersForUrl(streamUrl);
+            await MultiThreadDownloader.downloadFile(
+              url: streamUrl,
+              outputFile: tempMp4,
+              headers: headers,
+              concurrency: 4,
+            );
+          }
+
+          if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) return;
+          preLocalOcrMp4 = tempMp4.path;
+          preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
+            localFilePath: preLocalOcrMp4,
+            vid: itemToProcess.vid,
+            videoInfo: videoInfo,
+          );
+        }
+      } else {
+        if (_resolverEngine == 'hf') {
+          final mediaKey = _mediaKey(itemToProcess);
+          final cachedSrc = _preloadedSources[mediaKey];
+          String hfUrl =
+              (cachedSrc != null &&
+                  cachedSrc.isFresh &&
+                  !cachedSrc.isLocalFile &&
+                  cachedSrc.decryptionKey == null &&
+                  cachedSrc.url.startsWith('http'))
+              ? cachedSrc.url
+              : '';
+          var hfDurMs = cachedSrc?.videoInfo?.durationMs ?? 0;
+          if (hfUrl.isEmpty) {
+            final stream = await _resolver.resolveDecryptedStreamUrlFromHfApi(
+              itemToProcess.vid,
+            );
+            hfUrl = stream.url;
+            hfDurMs = stream.durationMs;
+          }
+          if (!shouldContinue()) return;
+          tempMp4 = File(
+            '${tempDir.path}/pre_hf_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
+          );
+          await _extractAudioFromCleanHfUrl(
+            hfUrl,
+            outputAudioPath: tempAudio.path,
+            fallbackTempMp4: tempMp4,
+          );
+          if (!shouldContinue()) return;
+          preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
+            localFilePath: tempAudio.path,
+            vid: itemToProcess.vid,
+            apiDurationRaw: hfDurMs > 0 ? hfDurMs : null,
+          );
+        } else {
+          videoInfo = await _resolveVideoInfoByEngine(
+            itemToProcess.vid,
+            preferLowest: true,
+          );
+          if (!shouldContinue()) return;
+          final streamUrl = videoInfo.realMainUrl;
+          if (streamUrl.isEmpty) return;
+
+          tempMp4 = File(
+            '${tempDir.path}/pre_${itemToProcess.detail.seriesId}_${itemToProcess.episodeIndex}_$timestamp.mp4',
+          );
+
+          if (videoInfo.isDrmProtected) {
+            final keyBytes = Uint8List.fromList(
+              hex.decode(videoInfo.contentKeyHex),
+            );
+            final remote = HongguoRemoteVideo(url: streamUrl, contentKey: keyBytes);
+            try {
+              await remote.streamDecryptedToFile(tempMp4);
+            } finally {
+              remote.close();
+            }
+          } else {
+            final headers = NetworkHeaderHelper.getHeadersForUrl(streamUrl);
+            await MultiThreadDownloader.downloadFile(
+              url: streamUrl,
+              outputFile: tempMp4,
+              headers: headers,
+              concurrency: 4,
+            );
+          }
+
+          if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) return;
+
+          await AudioExtractor.extractAudio(
+            videoPath: tempMp4.path,
+            outputPath: tempAudio.path,
+          );
+
+          preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
+            localFilePath: tempAudio.path,
+            vid: itemToProcess.vid,
+            videoInfo: videoInfo,
+          );
+
+          try {
+            if (tempMp4.existsSync()) await tempMp4.delete();
+          } catch (_) {}
         }
 
-        if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) return;
-
-        await AudioExtractor.extractAudio(
-          videoPath: tempMp4.path,
-          outputPath: tempAudio.path,
-        );
-
-        preRealDurationMs = await HongguoLocalEngine.resolveEffectiveDurationMs(
-          localFilePath: tempAudio.path,
-          vid: itemToProcess.vid,
-          videoInfo: videoInfo,
-        );
-
-        try {
-          if (tempMp4.existsSync()) await tempMp4.delete();
-        } catch (_) {}
+        if (!tempAudio.existsSync() || tempAudio.lengthSync() < 1024) return;
       }
 
-      if (!tempAudio.existsSync() || tempAudio.lengthSync() < 1024) return;
+      if (!shouldContinue()) return;
 
-      final settings = _settings ?? await SettingsRepository.getInstance();
-      final engine = settings.resolveHongguoTranslationEngine();
-      final useDirectAudio = settings.shouldUseHongguoGeminiDirectAudio(engine);
+      final pipelineInputPath = useOcr ? (preLocalOcrMp4 ?? '') : tempAudio.path;
+      if (pipelineInputPath.isEmpty) return;
 
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,
-        groqApiKeys: settings.groqApiKeys,
         translationEngine: engine,
         stylePreset: 'Auto',
         customPrompt: settings.resolveHongguoPromptForSeries(
@@ -7478,22 +7826,22 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         targetLanguage: 'vi-VN',
         geminiThreadCount: settings.geminiThreadCount,
         geminiBatchSize: settings.geminiBatchSize,
-        groqThreadCount: settings.groqThreadCount,
-        groqBatchSize: settings.groqBatchSize,
         useGeminiDirectAudio: useDirectAudio,
+        useHongguoOcr: useOcr,
         hongguoGenrePreset: settings.hongguoGenrePreset,
       );
 
       final doc = await pipeline.execute(
-        videoPath: tempAudio.path,
+        videoPath: pipelineInputPath,
         totalDurationMs: preRealDurationMs,
-        sourceLanguage: 'zh-CN',
+        sourceLanguage: useOcr ? settings.hongguoOcrSourceLanguageCode : 'zh-CN',
         seriesId: itemToProcess.detail.seriesId,
         episodeIndex: itemToProcess.episodeIndex,
       );
 
       try {
         if (tempAudio.existsSync()) await tempAudio.delete();
+        if (tempMp4 != null && tempMp4.existsSync()) await tempMp4.delete();
       } catch (_) {}
 
       if (doc.isEmpty || !shouldContinue()) return;
@@ -7999,10 +8347,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
   }
 
-  /// Thực thi toàn bộ quy trình Vietsub / Lồng tiếng siêu tốc cho tập hiện tại:
-  /// - Sử dụng luồng 360p siêu nhẹ (1.28MB) tải trong 0.09s
-  /// - Bóc tách audio 300KB và xóa ngay lập tức file video MP4 (tồn tại < 0.1s)
-  /// - Chạy CapCut STT -> Gemini/Groq/CapCut dịch song ngữ
+  /// Thực thi toàn bộ quy trình Vietsub / Lồng tiếng cho tập hiện tại:
+  /// - OCR Hồng Quả (PP-OCRv6 Tiny / PP-OCRv4 Mobile) -> Gemini dịch song ngữ
+  /// - Hoặc Gemini Nghe thẳng âm thanh / CapCut STT -> Gemini/CapCut dịch song ngữ
   /// - Tạo TTS nếu người dùng chọn Lồng tiếng
   /// - Lưu vào Lịch sử với tag `isOnlineStream: true` (chỉ lưu khi người dùng bấm dịch)
   Future<void> _translateCurrentEpisode({
@@ -8082,16 +8429,24 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       debugPrint('[HongguoFeed] Lỗi kiểm tra lịch sử: $e');
     }
 
-    // 3. Nếu chưa có phụ đề: Tiến hành tải luồng 360p siêu nhẹ (1.28MB)
+    // 3. Nếu chưa có phụ đề: Tải video/audio tùy theo chế độ OCR hoặc Audio STT
     if (_isTranslatingCurrent) return;
+
+    final settings = _settings ?? await SettingsRepository.getInstance();
+    final engine = settings.resolveHongguoTranslationEngine();
+    final useOcr = Platform.isIOS && settings.shouldUseHongguoOcr(engine);
+    final useDirectAudio =
+        !useOcr && settings.shouldUseHongguoGeminiDirectAudio(engine);
 
     setState(() {
       _isTranslatingCurrent = true;
       _translatingWithTts = enableTts;
       _translationProgress = 0.05;
-      _translationStatus = _resolverEngine == 'hf'
-          ? 'Đang lấy luồng âm thanh trực tiếp từ HF...'
-          : 'Đang phân giải luồng 360p...';
+      _translationStatus = useOcr
+          ? 'Đang chuẩn bị video để quét OCR...'
+          : (_resolverEngine == 'hf'
+                ? 'Đang lấy luồng âm thanh trực tiếp từ HF...'
+                : 'Đang phân giải luồng 360p...');
     });
 
     File? tempMp4;
@@ -8105,7 +8460,111 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       tempAudio = File(
         '${tempDir.path}/feed_audio_${seriesId}_${epIdx}_$timestamp.m4a',
       );
+      var pipelineInputPath = '';
 
+      if (useOcr) {
+        final mediaKey = _mediaKey(item);
+        final activeSrc = _preloadedSources[mediaKey];
+        if (activeSrc != null &&
+            activeSrc.isLocalFile &&
+            File(activeSrc.url).existsSync()) {
+          pipelineInputPath = activeSrc.url;
+          videoInfo = activeSrc.videoInfo;
+        } else if (_resolverEngine == 'hf') {
+          String hfUrl =
+              (activeSrc != null &&
+                  activeSrc.isFresh &&
+                  !activeSrc.isLocalFile &&
+                  activeSrc.decryptionKey == null &&
+                  activeSrc.url.startsWith('http'))
+              ? activeSrc.url
+              : '';
+          if (hfUrl.isEmpty) {
+            final hfStream = await _resolver.resolveDecryptedStreamUrlFromHfApi(
+              item.vid,
+            );
+            hfUrl = hfStream.url;
+            hfDurationMs = hfStream.durationMs;
+          }
+          if (hfUrl.isEmpty) {
+            throw StateError('Không thể lấy URL video để quét OCR');
+          }
+          tempMp4 = File(
+            '${tempDir.path}/feed_ocr_hf_${seriesId}_${epIdx}_$timestamp.mp4',
+          );
+          await MultiThreadDownloader.downloadFile(
+            url: hfUrl,
+            outputFile: tempMp4,
+            headers: NetworkHeaderHelper.getHeadersForUrl(hfUrl),
+            concurrency: 4,
+            progressCallback: (p, msg) {
+              if (!mounted) return;
+              setState(() {
+                _translationProgress = (0.10 + p * 0.18).clamp(0.10, 0.28);
+                _translationStatus =
+                    'Đang tải video quét OCR: ${(p * 100).toInt()}%';
+              });
+            },
+          );
+          if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) {
+            throw StateError('Tải video tạm để OCR không thành công');
+          }
+          pipelineInputPath = tempMp4.path;
+        } else {
+          videoInfo = await _resolveVideoInfoByEngine(
+            item.vid,
+            preferLowest: false,
+          );
+          final streamUrl = videoInfo.realMainUrl;
+          if (streamUrl.isEmpty) {
+            throw StateError('Không thể lấy URL video để quét OCR');
+          }
+          tempMp4 = File(
+            '${tempDir.path}/feed_ocr_${seriesId}_${epIdx}_$timestamp.mp4',
+          );
+          if (videoInfo.isDrmProtected) {
+            final keyBytes = Uint8List.fromList(
+              hex.decode(videoInfo.contentKeyHex),
+            );
+            final remote = HongguoRemoteVideo(url: streamUrl, contentKey: keyBytes);
+            try {
+              await remote.streamDecryptedToFile(
+                tempMp4,
+                onProgress: (p) {
+                  if (!mounted) return;
+                  setState(() {
+                    _translationProgress = (0.10 + p * 0.18).clamp(0.10, 0.28);
+                    _translationStatus =
+                        'Đang tải video quét OCR: ${(p * 100).toInt()}%';
+                  });
+                },
+              );
+            } finally {
+              remote.close();
+            }
+          } else {
+            final headers = NetworkHeaderHelper.getHeadersForUrl(streamUrl);
+            await MultiThreadDownloader.downloadFile(
+              url: streamUrl,
+              outputFile: tempMp4,
+              headers: headers,
+              concurrency: 4,
+              progressCallback: (p, msg) {
+                if (!mounted) return;
+                setState(() {
+                  _translationProgress = (0.10 + p * 0.18).clamp(0.10, 0.28);
+                  _translationStatus =
+                      'Đang tải video quét OCR: ${(p * 100).toInt()}%';
+                });
+              },
+            );
+          }
+          if (!tempMp4.existsSync() || tempMp4.lengthSync() < 1024) {
+            throw StateError('Tải video tạm để OCR không thành công');
+          }
+          pipelineInputPath = tempMp4.path;
+        }
+      } else {
       if (_resolverEngine == 'hf') {
         final mediaKey = _mediaKey(item);
         final activeSrc = _preloadedSources[mediaKey];
@@ -8228,40 +8687,37 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         } catch (_) {}
       }
 
-      final audioPath =
-          (tempAudio.existsSync() && tempAudio.lengthSync() > 1024)
-          ? tempAudio.path
-          : '';
-      if (audioPath.isEmpty) {
-        throw StateError('Bóc tách âm thanh thất bại');
+        final audioPath =
+            (tempAudio.existsSync() && tempAudio.lengthSync() > 1024)
+            ? tempAudio.path
+            : '';
+        if (audioPath.isEmpty) {
+          throw StateError('Bóc tách âm thanh thất bại');
+        }
+        pipelineInputPath = audioPath;
       }
 
-      final settings = _settings ?? await SettingsRepository.getInstance();
-      final engine = settings.resolveHongguoTranslationEngine();
-      final useDirectAudio = settings.shouldUseHongguoGeminiDirectAudio(engine);
       if (!mounted) return;
       setState(() {
         _translationProgress = 0.32;
-        _translationStatus = useDirectAudio
-            ? 'Gemini đang nghe & dịch trực tiếp...'
-            : (settings.sttEngine == 'groq'
-                  ? 'Groq Whisper đang nhận diện giọng nói...'
+        _translationStatus = useOcr
+            ? 'Đang quét OCR phụ đề cứng...'
+            : (useDirectAudio
+                  ? 'Gemini đang nghe & dịch trực tiếp...'
                   : 'CapCut đang nhận diện giọng nói...');
       });
 
       // Bước D: Chạy SubtitlingPipeline
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,
-        groqApiKeys: settings.groqApiKeys,
         translationEngine: engine,
         stylePreset: 'Auto',
         customPrompt: settings.resolveHongguoPromptForSeries(seriesId),
         targetLanguage: 'vi-VN',
         geminiThreadCount: settings.geminiThreadCount,
         geminiBatchSize: settings.geminiBatchSize,
-        groqThreadCount: settings.groqThreadCount,
-        groqBatchSize: settings.groqBatchSize,
         useGeminiDirectAudio: useDirectAudio,
+        useHongguoOcr: useOcr,
         hongguoGenrePreset: settings.hongguoGenrePreset,
       );
 
@@ -8280,7 +8736,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
       final manualRealDurationMs =
           await HongguoLocalEngine.resolveEffectiveDurationMs(
-            localFilePath: audioPath,
+            localFilePath: pipelineInputPath,
             vid: item.vid,
             videoInfo: videoInfo,
             apiDurationRaw: hfDurationMs > 0 ? hfDurationMs : null,
@@ -8288,19 +8744,23 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           );
 
       final doc = await pipeline.execute(
-        videoPath: audioPath,
+        videoPath: pipelineInputPath,
         totalDurationMs: manualRealDurationMs,
-        sourceLanguage: 'zh-CN',
+        sourceLanguage: useOcr ? settings.hongguoOcrSourceLanguageCode : 'zh-CN',
         seriesId: seriesId,
         episodeIndex: epIdx,
       );
       await sub.cancel();
 
-      // XÓA FILE AUDIO TẠM SAU KHI DỊCH XONG
+      // XÓA FILE TẠM SAU KHI DỊCH XONG
       try {
         if (tempAudio.existsSync()) {
           await tempAudio.delete();
           tempAudio = null;
+        }
+        if (tempMp4 != null && tempMp4.existsSync()) {
+          await tempMp4.delete();
+          tempMp4 = null;
         }
       } catch (_) {}
 

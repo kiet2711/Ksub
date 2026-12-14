@@ -28,7 +28,7 @@ class GeminiAudioSrtException implements Exception {
 /// (`gemini-3.5-flash-lite`, `thinkingLevel: high`, `temperature: 0.2`) để nhận diện
 /// timestamp SRT và dịch thẳng sang tiếng Việt trong 1 request duy nhất.
 ///
-/// Theo yêu cầu kiểm thử: KHÔNG tự động fallback sang model khác hay provider khác (Groq/CapCut)
+/// KHÔNG tự động fallback sang model khác hay CapCut để phản ánh trung thực kết quả của Gemini.
 /// để lộ rõ toàn bộ lỗi nếu có.
 class GeminiAudioSrtClient {
   static const String defaultModelId = 'gemini-3.5-flash-lite';

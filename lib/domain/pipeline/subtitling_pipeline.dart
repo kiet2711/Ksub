@@ -3,11 +3,11 @@ import '../media/multi_thread_downloader.dart';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../data/api/gemini_audio_srt_client.dart';
-import '../../data/api/groq_stt_client.dart';
 import '../../data/model/process_progress.dart';
 import '../../data/model/subtitle_document.dart';
 import '../../data/model/subtitle_item.dart';
@@ -22,29 +22,22 @@ import '../media/bilibili_resolver.dart';
 import '../media/douyin_resolver.dart';
 import '../media/hongguo_resolver.dart';
 import '../media/video_cache_manager.dart';
+import '../ocr/hongguo_ocr_service.dart';
 
 class SubtitlingPipeline {
   final List<String> apiKeys;
-  final List<String> groqApiKeys;
-  final String translationEngine; // "capcut", "gemini-...", "openai/...", "none"
+  final String translationEngine; // "capcut", "gemini-...", "none"
   final String stylePreset;
   final String customPrompt;
   final String targetLanguage;
   final int geminiThreadCount;
   final int? geminiBatchSize;
-  final int groqThreadCount;
-  final int? groqBatchSize;
-  final String? sttEngine;
-  final String? groqSttModel;
-  final int? groqSttConcurrency;
-  final bool? enableGroqSttModelFallback;
-  final bool? enableGroqSttDualModelBalancing;
-  final bool? enableGroqSttCapcutFallback;
   final bool useGeminiDirectAudio;
+  final bool useHongguoOcr;
   final String hongguoGenrePreset;
   final GeminiAudioSrtClient? geminiAudioClient;
-  final GroqSttClient? groqSttClient;
-  final GroqSttRotationPool? groqSttPool;
+  final HongguoOcrService? ocrService;
+  final Dio? translatorDio;
 
   final _progressController = StreamController<ProcessProgress>.broadcast();
   Stream<ProcessProgress> get progressStream => _progressController.stream;
@@ -56,30 +49,25 @@ class SubtitlingPipeline {
 
   SubtitlingPipeline({
     required this.apiKeys,
-    this.groqApiKeys = const [],
     this.translationEngine = 'gemini-3.5-flash-lite',
     this.stylePreset = 'Auto',
     this.customPrompt = '',
     this.targetLanguage = 'vi-VN',
     this.geminiThreadCount = 2,
     this.geminiBatchSize,
-    this.groqThreadCount = 3,
-    this.groqBatchSize,
-    this.sttEngine,
-    this.groqSttModel,
-    this.groqSttConcurrency,
-    this.enableGroqSttModelFallback,
-    this.enableGroqSttDualModelBalancing,
-    this.enableGroqSttCapcutFallback,
     this.useGeminiDirectAudio = false,
+    this.useHongguoOcr = false,
     this.hongguoGenrePreset = 'auto',
     this.geminiAudioClient,
-    this.groqSttClient,
-    this.groqSttPool,
+    this.ocrService,
+    this.translatorDio,
   });
 
   void cancel() {
     _isCancelled = true;
+    if (useHongguoOcr) {
+      unawaited((ocrService ?? HongguoOcrService.instance).cancelScan());
+    }
     _emit(
       const ProcessProgress(
         stage: ProcessStage.cancelled,
@@ -122,10 +110,8 @@ class SubtitlingPipeline {
         );
       }
     }
-    if (AiModelRegistry.isGeminiFamily(translationEngine) &&
-        apiKeys.isEmpty &&
-        groqApiKeys.isEmpty) {
-      throw StateError('Đã chọn Gemini/Gemma nhưng chưa cấu hình API Key.');
+    if (AiModelRegistry.isGeminiFamily(translationEngine) && apiKeys.isEmpty) {
+      throw StateError('Đã chọn Gemini/Gemma nhưng chưa cấu hình Gemini API Key.');
     }
     final tempBase = await getTemporaryDirectory();
     final sessionDir = Directory(
@@ -135,12 +121,6 @@ class SubtitlingPipeline {
 
     try {
       final settings = await SettingsRepository.getInstance();
-      final effectiveSttEngine = SettingsRepository.normalizeSttEngine(
-        sttEngine ?? settings.sttEngine,
-      );
-      final effectiveGroqKeys = groqApiKeys.isNotEmpty
-          ? groqApiKeys
-          : settings.groqApiKeys;
       final isLocalFile = await File(videoPath).exists();
       var extractionPath = videoPath;
       SubtitleDocument? sourceDocument;
@@ -283,7 +263,7 @@ class SubtitlingPipeline {
 
         // Tự động kiểm tra phụ đề có sẵn:
         // - Nếu cấu hình bilibiliSubtitleSource == 'capcut_always': Luôn bỏ qua phụ đề Bilibili để nhận diện trực tiếp qua CapCut STT.
-        // - Nếu chọn AI (Gemini/Groq) hoặc 'none': Dùng phụ đề Bilibili có sẵn để dịch siêu tốc mà không cần tải audio.
+        // - Nếu chọn AI (Gemini) hoặc 'none': Dùng phụ đề Bilibili có sẵn để dịch siêu tốc mà không cần tải audio.
         // - Nếu chọn 'capcut': Vì CapCut chỉ dịch được khi nghe audio (không hỗ trợ dịch text thuần),
         //   ta bỏ qua phụ đề text có sẵn và tải audio DASH để CapCut STT bóc tách và dịch song ngữ sang tiếng Việt.
         final forceCapcut = settings.bilibiliSubtitleSource == 'capcut_always';
@@ -475,35 +455,37 @@ class SubtitlingPipeline {
 
         lastLocalVideoPath = localSourcePath;
 
-        final downloadedAudio = File(
-          '${sessionDir.path}${Platform.pathSeparator}hongguo_audio.m4a',
-        );
-
-        // BƯỚC BÓC TÁCH ÂM THANH CỤC BỘ (chạy trên file tải về cực nhanh ~0.1s, 100% không lỗi)
-        _emit(
-          ProcessProgress(
-            stage: ProcessStage.extractingAudio,
-            progress: 0.16,
-            message: useGeminiDirectAudio
-                ? 'Đang trích xuất âm thanh để gửi thẳng vào Gemini...'
-                : (effectiveSttEngine == 'groq'
-                      ? 'Đang trích xuất âm thanh cho Groq Whisper nhận diện...'
-                      : 'Đang trích xuất luồng âm thanh để CapCut nhận diện...'),
-          ),
-        );
-
-        try {
-          await AudioExtractor.extractAudio(
-            videoPath: localSourcePath,
-            outputPath: downloadedAudio.path,
+        if (useHongguoOcr) {
+          extractionPath = localSourcePath;
+        } else {
+          final downloadedAudio = File(
+            '${sessionDir.path}${Platform.pathSeparator}hongguo_audio.m4a',
           );
-          if (await downloadedAudio.exists() && await downloadedAudio.length() > 1024) {
-            extractionPath = downloadedAudio.path;
-          } else {
+
+          // BƯỚC BÓC TÁCH ÂM THANH CỤC BỘ (chạy trên file tải về cực nhanh ~0.1s, 100% không lỗi)
+          _emit(
+            ProcessProgress(
+              stage: ProcessStage.extractingAudio,
+              progress: 0.16,
+              message: useGeminiDirectAudio
+                  ? 'Đang trích xuất âm thanh để gửi thẳng vào Gemini...'
+                  : 'Đang trích xuất luồng âm thanh để CapCut nhận diện...',
+            ),
+          );
+
+          try {
+            await AudioExtractor.extractAudio(
+              videoPath: localSourcePath,
+              outputPath: downloadedAudio.path,
+            );
+            if (await downloadedAudio.exists() && await downloadedAudio.length() > 1024) {
+              extractionPath = downloadedAudio.path;
+            } else {
+              extractionPath = localSourcePath;
+            }
+          } catch (_) {
             extractionPath = localSourcePath;
           }
-        } catch (_) {
-          extractionPath = localSourcePath;
         }
       } else if (sourceDocument == null && douyinDetails != null) {
         final shouldDownloadVideo =
@@ -671,6 +653,90 @@ class SubtitlingPipeline {
 
         allItems.addAll(directDoc.items);
         completedByDirectGeminiAudio = true;
+      } else if (useHongguoOcr) {
+        if (_isCancelled) throw Exception('Đã huỷ tác vụ');
+        if (NetworkHeaderHelper.isRemoteUrl(extractionPath)) {
+          _emit(
+            const ProcessProgress(
+              stage: ProcessStage.extractingAudio,
+              progress: 0.05,
+              message: 'Đang tải video để quét OCR phụ đề cứng...',
+            ),
+          );
+          final remoteOcrFile = File(
+            '${sessionDir.path}${Platform.pathSeparator}hongguo_ocr_remote.mp4',
+          );
+          final partFile = File('${remoteOcrFile.path}.part');
+          final headers = NetworkHeaderHelper.getHeadersForUrl(
+            extractionPath,
+            settings.bilibiliSessData,
+          );
+          await MultiThreadDownloader.downloadFile(
+            url: extractionPath,
+            outputFile: partFile,
+            headers: headers,
+            concurrency: settings.downloadThreadCount,
+            progressCallback: (pct, msg) {
+              _emit(
+                ProcessProgress(
+                  stage: ProcessStage.extractingAudio,
+                  progress: (0.05 + pct * 0.15).clamp(0.05, 0.20),
+                  message: msg,
+                ),
+              );
+            },
+          );
+          if (await partFile.exists() && await partFile.length() > 1024) {
+            await partFile.rename(remoteOcrFile.path);
+            extractionPath = remoteOcrFile.path;
+          }
+        }
+        final ocrModelId = settings.hongguoOcrModel;
+        final ocrEp = settings.hongguoOcrOnnxEp;
+        final ocrFps = settings.hongguoOcrFps;
+        final ocrLang = settings.hongguoOcrLanguage;
+        final ocrRoi = settings.hongguoOcrRoi;
+        final ocrFrameDiff = settings.hongguoOcrEnableFrameDiff;
+
+        final modelShort = ocrModelId == 'paddle_v4_mobile'
+            ? 'PP-OCRv4 Mobile'
+            : 'PP-OCRv6 Tiny';
+        final epLabel = ocrEp == 'coreml'
+            ? 'CoreML'
+            : (ocrEp == 'cpu' ? 'CPU' : 'XNNPACK');
+
+        _emit(
+          ProcessProgress(
+            stage: ProcessStage.sttTranscribing,
+            progress: 0.22,
+            message:
+                'Đang quét OCR ($modelShort · $epLabel · ${ocrFps}fps)...',
+          ),
+        );
+
+        final ocrDoc = await (ocrService ?? HongguoOcrService.instance).scanVideo(
+          videoPath: extractionPath,
+          modelId: ocrModelId,
+          onnxEp: ocrEp,
+          fps: ocrFps,
+          languageMode: ocrLang,
+          roi: ocrRoi,
+          enableFrameDiff: ocrFrameDiff,
+          isCancelled: () => _isCancelled,
+          onProgress: (p) {
+            final overall = (0.22 + p.fraction * 0.46).clamp(0.22, 0.68);
+            final pctStr = '${(p.fraction * 100).round()}%';
+            _emit(
+              ProcessProgress(
+                stage: ProcessStage.sttTranscribing,
+                progress: overall,
+                message:
+                    'OCR $modelShort [$epLabel] $pctStr (${p.currentFrame}/${p.totalFrames} khung)',
+              ),
+            );
+          },
+        );
+        allItems.addAll(ocrDoc.items);
       } else {
         // Nếu là URL video online thông thường (không phải Bilibili), tải trước qua MultiThreadDownloader
         if (NetworkHeaderHelper.isRemoteUrl(extractionPath)) {
@@ -762,29 +828,15 @@ class SubtitlingPipeline {
         );
 
         // -------------------------------------------------------------
-        // GIAI ĐOẠN 2 & 3: NHẬN DIỆN GIỌNG NÓI (CAPCUT CLOUD HOẶC GROQ WHISPER)
+        // GIAI ĐOẠN 2 & 3: NHẬN DIỆN GIỌNG NÓI (CAPCUT CLOUD)
         // -------------------------------------------------------------
         final sttItems = await SmartSttOrchestrator.transcribeChunks(
           chunks: chunks,
           tempDir: sessionDir,
-          sttEngine: effectiveSttEngine,
           sourceLanguage: sourceLanguage,
-          useCapcutTranslation:
-              effectiveSttEngine == 'capcut' && translationEngine == 'capcut',
+          useCapcutTranslation: translationEngine == 'capcut',
           targetLanguage: targetLanguage,
           capcutConcurrency: settings.capcutSttConcurrency,
-          groqApiKeys: effectiveGroqKeys,
-          groqModel: groqSttModel ?? settings.groqSttModel,
-          groqConcurrency: groqSttConcurrency ?? settings.groqSttConcurrency,
-          enableGroqModelFallback:
-              enableGroqSttModelFallback ?? settings.enableGroqSttModelFallback,
-          enableGroqDualModelBalancing:
-              enableGroqSttDualModelBalancing ??
-              settings.enableGroqSttDualModelBalancing,
-          enableGroqCapcutFallback:
-              enableGroqSttCapcutFallback ?? settings.enableGroqSttCapcutFallback,
-          groqClient: groqSttClient,
-          groqPool: groqSttPool,
           isCancelled: () => _isCancelled,
           progressCallback: (pct, msg) {
             _emit(
@@ -807,23 +859,7 @@ class SubtitlingPipeline {
       // -------------------------------------------------------------
       // GIAI ĐOẠN 4: DỊCH PHỤ ĐỀ BẰNG AI THÔNG MINH ĐA TẦNG
       // -------------------------------------------------------------
-      // Nếu người dùng nhận diện bằng Groq Whisper nhưng chọn mục dịch là 'capcut',
-      // tự động nâng bước dịch sang AI Online (Groq LLM / Gemini) để tránh sót phụ đề gốc chưa dịch.
-      var effectiveTranslationEngine = translationEngine;
-      if (effectiveSttEngine == 'groq' && translationEngine == 'capcut') {
-        final fallbackOnline = settings.resolvePreferredOnlineTranslationModel(
-          preferGroqFirst:
-              effectiveGroqKeys.isNotEmpty &&
-              apiKeys.isEmpty &&
-              settings.geminiApiKeys.isEmpty,
-        );
-        if (fallbackOnline != 'capcut') {
-          effectiveTranslationEngine = fallbackOnline;
-        }
-      }
-      final isAi = AiModelRegistry.isAiTranslationModel(
-        effectiveTranslationEngine,
-      );
+      final isAi = AiModelRegistry.isAiTranslationModel(translationEngine);
 
       // Chỉ lưu bản nháp Checkpoint nếu sử dụng mô hình dịch AI (phòng trường hợp rớt mạng/hết quota)
       if (!completedByDirectGeminiAudio && isAi && fullDoc.isNotEmpty) {
@@ -859,22 +895,15 @@ class SubtitlingPipeline {
         );
 
         final effectiveGeminiKeys = apiKeys.isNotEmpty ? apiKeys : settings.geminiApiKeys;
-        final effectiveThreadCount =
-            AiModelRegistry.isGeminiFamily(effectiveTranslationEngine)
-            ? geminiThreadCount
-            : groqThreadCount;
-        final effectiveBatchSize =
-            AiModelRegistry.isGeminiFamily(effectiveTranslationEngine)
-            ? (geminiBatchSize ?? settings.geminiBatchSize)
-            : (groqBatchSize ?? settings.groqBatchSize);
+        final effectiveThreadCount = geminiThreadCount;
+        final effectiveBatchSize = geminiBatchSize ?? settings.geminiBatchSize;
 
         final smartTranslator = SmartAiTranslator(
           geminiKeys: effectiveGeminiKeys,
-          groqKeys: effectiveGroqKeys,
-          initialModelId: effectiveTranslationEngine,
+          initialModelId: translationEngine,
           enableSmartModelFallback: settings.enableSmartModelFallback,
-          enableCrossProviderFallback: settings.enableCrossProviderFallback,
           enableDualModelBalancing: settings.enableDualModelBalancing,
+          dio: translatorDio,
         );
 
         await smartTranslator.translateSubtitles(

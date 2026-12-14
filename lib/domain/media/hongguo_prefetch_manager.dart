@@ -473,7 +473,7 @@ class HongguoPrefetchManager {
         if (playingIndex + i <= total) playingIndex + i,
     ];
 
-    // 2. Số lượng tập dịch thuật AI tuần tự (STT + Gemini/Groq + TTS)
+    // 2. Số lượng tập dịch thuật AI tuần tự (OCR / STT + Gemini + TTS)
     // Giữ nguyên đúng bufferCount do người dùng cài đặt (ví dụ: 3 tập hoặc 2 tập)
     final translationTargetIndexes = <int>[
       for (var i = 1; i <= bufferCount; i++)
@@ -497,7 +497,7 @@ class HongguoPrefetchManager {
       );
     }
 
-    // BƯỚC 2: Hàng đợi dịch AI (STT + Gemini/Groq + TTS) chạy tuần tự từng tập
+    // BƯỚC 2: Hàng đợi dịch AI (STT / OCR + Gemini + TTS) chạy tuần tự từng tập
     // theo đúng translationTargetIndexes
     for (final nextIndex in translationTargetIndexes) {
       if (_isDisposed || _currentPlayingIndex != playingIndex) break;
@@ -662,25 +662,27 @@ class HongguoPrefetchManager {
       await _pipelineSubs[episodeIndex]?.cancel();
 
       final engine = settings.resolveHongguoTranslationEngine();
-      final useDirectAudio = settings.shouldUseHongguoGeminiDirectAudio(engine);
+      final useOcr = Platform.isIOS && settings.shouldUseHongguoOcr(engine);
+      final useDirectAudio =
+          !useOcr && settings.shouldUseHongguoGeminiDirectAudio(engine);
 
       final modeText = engine == 'capcut'
           ? 'CapCut Free'
-          : (useDirectAudio ? 'Gemini Audio' : 'API Online');
+          : (useOcr
+                ? 'OCR Hồng Quả'
+                : (useDirectAudio ? 'Gemini Audio' : 'CapCut STT + Gemini'));
       debugPrint('[Prefetch] Tập $episodeIndex dùng chế độ: $modeText ($engine)');
 
       final pipeline = SubtitlingPipeline(
         apiKeys: settings.geminiApiKeys,
-        groqApiKeys: settings.groqApiKeys,
         translationEngine: engine,
         stylePreset: 'Auto',
         customPrompt: settings.resolveHongguoPromptForSeries(detail.seriesId),
         targetLanguage: 'vi-VN',
         geminiThreadCount: settings.geminiThreadCount,
         geminiBatchSize: settings.geminiBatchSize,
-        groqThreadCount: settings.groqThreadCount,
-        groqBatchSize: settings.groqBatchSize,
         useGeminiDirectAudio: useDirectAudio,
+        useHongguoOcr: useOcr,
         hongguoGenrePreset: settings.hongguoGenrePreset,
       );
       _activePipelines[episodeIndex] = pipeline;
@@ -717,11 +719,11 @@ class HongguoPrefetchManager {
         vid: epItem?.vid,
       );
 
-      // Bước 3: Chạy quy trình bóc tách âm thanh & dịch phụ đề (cố định zh-CN -> vi-VN)
+      // Bước 3: Chạy quy trình tạo & dịch phụ đề (zh-CN -> vi-VN)
       final doc = await pipeline.execute(
         videoPath: playUrl,
         totalDurationMs: resolvedDurationMs,
-        sourceLanguage: 'zh-CN',
+        sourceLanguage: useOcr ? settings.hongguoOcrSourceLanguageCode : 'zh-CN',
         seriesId: detail.seriesId,
         episodeIndex: episodeIndex,
       );

@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('AiModelRegistry Tests', () {
-    test('detectProvider correctly identifies CapCut, Gemini, Groq, None', () {
+    test('detectProvider correctly identifies CapCut, Gemini, None', () {
       expect(AiModelRegistry.detectProvider('capcut'), AiProvider.capcut);
       expect(AiModelRegistry.detectProvider('none'), AiProvider.none);
       expect(AiModelRegistry.detectProvider(''), AiProvider.none);
@@ -16,51 +16,18 @@ void main() {
         AiModelRegistry.detectProvider('gemini-3.1-flash-lite'),
         AiProvider.gemini,
       );
-
       expect(
-        AiModelRegistry.detectProvider('openai/gpt-oss-120b'),
-        AiProvider.groq,
-      );
-      expect(
-        AiModelRegistry.detectProvider('openai/gpt-oss-20b'),
-        AiProvider.groq,
-      );
-      expect(
-        AiModelRegistry.detectProvider('qwen/qwen3.8-27b'),
-        AiProvider.groq,
+        AiModelRegistry.detectProvider('gemma-4-26b-a4b-it'),
+        AiProvider.gemini,
       );
     });
 
-    test('isAiTranslationModel identifies Gemini and Groq as AI models', () {
+    test('isAiTranslationModel identifies Gemini/Gemma as AI models only', () {
       expect(AiModelRegistry.isAiTranslationModel('gemini-3.5-flash-lite'), isTrue);
-      expect(AiModelRegistry.isAiTranslationModel('openai/gpt-oss-120b'), isTrue);
-      expect(AiModelRegistry.isAiTranslationModel('qwen/qwen3.8-27b'), isTrue);
+      expect(AiModelRegistry.isAiTranslationModel('gemini-3.1-flash-lite'), isTrue);
+      expect(AiModelRegistry.isAiTranslationModel('gemma-4-31b-it'), isTrue);
       expect(AiModelRegistry.isAiTranslationModel('capcut'), isFalse);
       expect(AiModelRegistry.isAiTranslationModel('none'), isFalse);
-    });
-
-    test('groqModels contains all 3 requested models', () {
-      final ids = AiModelRegistry.groqModels.map((m) => m.id).toList();
-      expect(ids, contains('openai/gpt-oss-120b'));
-      expect(ids, contains('openai/gpt-oss-20b'));
-      expect(ids, contains('qwen/qwen3.8-27b'));
-    });
-
-    test('groqSttModels defines both Whisper models separately from LLM translation models', () {
-      final sttIds = AiModelRegistry.groqSttModels.map((m) => m.id).toList();
-      expect(sttIds, equals(['whisper-large-v3-turbo', 'whisper-large-v3']));
-
-      expect(AiModelRegistry.isGroqSttModel('whisper-large-v3-turbo'), isTrue);
-      expect(AiModelRegistry.isGroqSttModel('whisper-large-v3'), isTrue);
-      expect(AiModelRegistry.isGroqSttModel('openai/gpt-oss-120b'), isFalse);
-
-      // Whisper models belong to Groq provider, but are STT (not text LLM translation).
-      expect(AiModelRegistry.detectProvider('whisper-large-v3-turbo'), AiProvider.groq);
-      expect(AiModelRegistry.detectProvider('whisper-large-v3'), AiProvider.groq);
-      expect(AiModelRegistry.isAiTranslationModel('whisper-large-v3-turbo'), isFalse);
-      expect(AiModelRegistry.isAiTranslationModel('whisper-large-v3'), isFalse);
-      expect(AiModelRegistry.normalizeGroqSttModelId('whisper-large-v3'), 'whisper-large-v3');
-      expect(AiModelRegistry.normalizeGroqSttModelId('invalid'), 'whisper-large-v3-turbo');
     });
 
     test('geminiLiveModels contains all 3 Live API models and candidate mappings', () {

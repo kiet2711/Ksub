@@ -4,8 +4,8 @@ import 'ai_model_registry.dart';
 import 'offline_mlkit_translator.dart';
 
 /// Dịch tiêu đề phim/video sang tiếng Việt thông minh:
-/// 1. Ưu tiên: Gemini / Groq nếu có cấu hình API Key (dịch chuẩn điện ảnh, bắt tai).
-/// 2. Dự phòng: MyMemory Translation API (100% miễn phí, không cần Key).
+/// 1. Ưu tiên: Gemini nếu có cấu hình API Key (dịch chuẩn điện ảnh, bắt tai).
+/// 2. Dự phòng: ML Kit Offline / MyMemory Translation API (miễn phí, không cần Key).
 class TitleTranslator {
   static final Dio _dio = Dio(
     BaseOptions(
@@ -27,11 +27,10 @@ class TitleTranslator {
       return _cache[clean];
     }
 
-    // 1. Thử dịch bằng AI (Gemini hoặc Groq) nếu người dùng đã nhập API Key
+    // 1. Thử dịch bằng Gemini nếu người dùng đã nhập API Key
     try {
       final settings = await SettingsRepository.getInstance();
       final hasGemini = settings.geminiApiKeys.isNotEmpty;
-      final hasGroq = settings.groqApiKeys.isNotEmpty;
 
       if (hasGemini) {
         final key = settings.geminiApiKeys.first.trim();
@@ -70,48 +69,6 @@ class TitleTranslator {
           if (sanitized.isNotEmpty) {
             _cache[clean] = sanitized;
             return sanitized;
-          }
-        }
-      } else if (hasGroq) {
-        final key = settings.groqApiKeys.first.trim();
-        final model =
-            AiModelRegistry.detectProvider(settings.selectedModel) ==
-                AiProvider.groq
-            ? settings.selectedModel
-            : (settings.selectedGroqModel.isNotEmpty
-                  ? settings.selectedGroqModel
-                  : 'openai/gpt-oss-20b');
-        final url = 'https://api.groq.com/openai/v1/chat/completions';
-
-        final response = await _dio.post(
-          url,
-          options: Options(headers: {
-            'Authorization': 'Bearer $key',
-            'Content-Type': 'application/json',
-          }),
-          data: {
-            'model': model,
-            'messages': [
-              {
-                'role': 'user',
-                'content':
-                    'Dịch tiêu đề phim/video sau đây sang tiếng Việt một cách cuốn hút, tự nhiên theo văn phong phim ngắn/Zhihu. Giữ các ký hiệu tập như - P1, P2 hoặc Tập 1 nếu có. CHỈ trả về đúng 1 dòng là tiêu đề tiếng Việt đã dịch, không thêm giải thích hay ngoặc kép:\n"$clean"',
-              }
-            ],
-            'temperature': 0.3,
-            'max_tokens': 150,
-          },
-        );
-
-        final choices = response.data['choices'] as List<dynamic>?;
-        if (choices != null && choices.isNotEmpty) {
-          final text = choices.first['message']?['content']?.toString().trim();
-          if (text != null && text.isNotEmpty) {
-            final sanitized = _sanitize(text);
-            if (sanitized.isNotEmpty) {
-              _cache[clean] = sanitized;
-              return sanitized;
-            }
           }
         }
       }
@@ -154,7 +111,7 @@ class TitleTranslator {
 
   /// Dịch bình luận Bilibili:
   /// - engine: 'local' (Google ML Kit on-device, hoàn toàn miễn phí, 0 token API)
-  /// - engine: 'api' (AI Gemini/Groq, hiểu ngữ cảnh và tiếng lóng mạng xã hội)
+  /// - engine: 'api' (AI Gemini, hiểu ngữ cảnh và tiếng lóng mạng xã hội)
   static Future<String?> translateComment(
     String rawComment, {
     String engine = 'local',
@@ -205,11 +162,10 @@ class TitleTranslator {
       return null;
     }
 
-    // 2. Chế độ API: Ưu tiên Gemini / Groq nếu có API Key
+    // 2. Chế độ API: Ưu tiên Gemini nếu có API Key
     try {
       final settings = await SettingsRepository.getInstance();
       final hasGemini = settings.geminiApiKeys.isNotEmpty;
-      final hasGroq = settings.groqApiKeys.isNotEmpty;
 
       if (hasGemini) {
         final key = settings.geminiApiKeys.first.trim();
@@ -248,48 +204,6 @@ class TitleTranslator {
           if (sanitized.isNotEmpty) {
             _cache[cacheKey] = sanitized;
             return sanitized;
-          }
-        }
-      } else if (hasGroq) {
-        final key = settings.groqApiKeys.first.trim();
-        final model =
-            AiModelRegistry.detectProvider(settings.selectedModel) ==
-                AiProvider.groq
-            ? settings.selectedModel
-            : (settings.selectedGroqModel.isNotEmpty
-                  ? settings.selectedGroqModel
-                  : 'openai/gpt-oss-20b');
-        final url = 'https://api.groq.com/openai/v1/chat/completions';
-
-        final response = await _dio.post(
-          url,
-          options: Options(headers: {
-            'Authorization': 'Bearer $key',
-            'Content-Type': 'application/json',
-          }),
-          data: {
-            'model': model,
-            'messages': [
-              {
-                'role': 'user',
-                'content':
-                    'Dịch bình luận mạng sau đây từ tiếng Trung sang tiếng Việt một cách tự nhiên, gần gũi theo ngôn ngữ mạng Việt Nam, giữ nguyên cảm xúc hài hước/châm biếm nếu có. CHỈ trả về đúng 1 dòng là nội dung tiếng Việt đã dịch, không thêm giải thích hay ngoặc kép:\n"$clean"',
-              }
-            ],
-            'temperature': 0.3,
-            'max_tokens': 200,
-          },
-        );
-
-        final choices = response.data['choices'] as List<dynamic>?;
-        if (choices != null && choices.isNotEmpty) {
-          final text = choices.first['message']?['content']?.toString().trim();
-          if (text != null && text.isNotEmpty) {
-            final sanitized = _sanitize(text);
-            if (sanitized.isNotEmpty) {
-              _cache[cacheKey] = sanitized;
-              return sanitized;
-            }
           }
         }
       }

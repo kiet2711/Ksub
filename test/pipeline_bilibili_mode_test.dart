@@ -80,17 +80,14 @@ void main() {
       expect(shouldUseExistingSubtitles, isTrue);
     });
 
-    test('Gemini and Groq engines should use pre-existing subtitles for instant AI translation', () {
+    test('Gemini engine should use pre-existing subtitles for instant AI translation', () {
       const geminiEngine = 'gemini-3.1-flash-lite';
-      const groqEngine = 'openai/gpt-oss-120b';
       const noneEngine = 'none';
 
       expect(geminiEngine != 'capcut', isTrue);
-      expect(groqEngine != 'capcut', isTrue);
       expect(noneEngine != 'capcut', isTrue);
 
       expect(AiModelRegistry.isAiTranslationModel(geminiEngine), isTrue);
-      expect(AiModelRegistry.isAiTranslationModel(groqEngine), isTrue);
       expect(AiModelRegistry.isAiTranslationModel(noneEngine), isFalse);
     });
   });

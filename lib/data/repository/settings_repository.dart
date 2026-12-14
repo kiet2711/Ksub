@@ -6,19 +6,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/ai/hongguo_prompt_presets.dart';
+import '../../domain/ocr/hongguo_ocr_service.dart';
 
 class SettingsRepository {
   static SettingsRepository? _instance;
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
   final SharedPreferences prefs;
   String _geminiApiKeysRaw;
-  String _groqApiKeysRaw;
   String _bilibiliSessData;
 
   SettingsRepository._(
     this.prefs,
     this._geminiApiKeysRaw,
-    this._groqApiKeysRaw,
     this._bilibiliSessData,
   );
 
@@ -26,7 +25,6 @@ class SettingsRepository {
     if (_instance == null) {
       final sp = await SharedPreferences.getInstance();
       var apiKeys = await _secureStorage.read(key: 'gemini_api_keys') ?? '';
-      var groqKeys = await _secureStorage.read(key: 'groq_api_keys') ?? '';
       var sessData = await _secureStorage.read(key: 'bilibili_sessdata') ?? '';
 
       final legacyApiKeys = sp.getString('gemini_api_keys') ?? '';
@@ -41,7 +39,7 @@ class SettingsRepository {
         await _secureStorage.write(key: 'bilibili_sessdata', value: sessData);
         await sp.remove('bilibili_sessdata');
       }
-      _instance = SettingsRepository._(sp, apiKeys, groqKeys, sessData);
+      _instance = SettingsRepository._(sp, apiKeys, sessData);
       _instance!._syncCustomModelsToRegistry();
     }
     return _instance!;
@@ -50,7 +48,6 @@ class SettingsRepository {
   void _syncCustomModelsToRegistry() {
     AiModelRegistry.updateCustomModels(
       geminiModels: customGeminiModels,
-      groqModels: customGroqModels,
     );
   }
 
@@ -65,10 +62,6 @@ class SettingsRepository {
         if (legacy != null && legacy.trim().isNotEmpty) {
           _geminiApiKeysRaw = legacy;
         }
-      }
-      final freshGroq = await _secureStorage.read(key: 'groq_api_keys');
-      if (freshGroq != null && freshGroq.trim().isNotEmpty) {
-        _groqApiKeysRaw = freshGroq;
       }
     } catch (_) {}
   }
@@ -88,29 +81,17 @@ class SettingsRepository {
     );
   }
 
-  List<String> get groqApiKeys {
-    return _groqApiKeysRaw
-        .split(RegExp(r'[,;\n]'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
+  String get selectedModel {
+    final raw = (prefs.getString('selected_model') ?? '').trim();
+    if (raw == 'capcut' || raw == 'none') return raw;
+    if (AiModelRegistry.isGeminiFamily(raw)) {
+      return AiModelRegistry.normalizeModelId(raw);
+    }
+    final gem = selectedGeminiModel;
+    return gem.isNotEmpty ? gem : 'gemini-3.5-flash-lite';
   }
 
-  set groqApiKeys(List<String> value) {
-    _groqApiKeysRaw = value.join('\n');
-    unawaited(
-      _secureStorage.write(key: 'groq_api_keys', value: _groqApiKeysRaw),
-    );
-  }
-
-  String get selectedModel =>
-      prefs.getString('selected_model') ?? 'gemini-3.5-flash-lite';
   set selectedModel(String v) => prefs.setString('selected_model', v);
-
-  String get selectedGroqModel =>
-      prefs.getString('selected_groq_model') ?? 'openai/gpt-oss-120b';
-  set selectedGroqModel(String v) =>
-      prefs.setString('selected_groq_model', v.trim());
 
   String get selectedGeminiModel =>
       prefs.getString('selected_gemini_model') ?? 'gemini-3.5-flash-lite';
@@ -135,22 +116,6 @@ class SettingsRepository {
     _syncCustomModelsToRegistry();
   }
 
-  List<String> get customGroqModels =>
-      (prefs.getStringList('custom_groq_models') ?? const <String>[])
-          .map(AiModelRegistry.normalizeModelId)
-          .where((id) => id.isNotEmpty)
-          .toList();
-
-  set customGroqModels(List<String> value) {
-    final cleaned = value
-        .map(AiModelRegistry.normalizeModelId)
-        .where((id) => id.isNotEmpty)
-        .toSet()
-        .toList();
-    prefs.setStringList('custom_groq_models', cleaned);
-    _syncCustomModelsToRegistry();
-  }
-
   void addCustomGeminiModel(String modelId) {
     final clean = AiModelRegistry.normalizeModelId(modelId);
     if (clean.isEmpty) return;
@@ -170,28 +135,6 @@ class SettingsRepository {
     }
     if (selectedModel == clean) {
       selectedModel = 'gemini-3.5-flash-lite';
-    }
-  }
-
-  void addCustomGroqModel(String modelId) {
-    final clean = AiModelRegistry.normalizeModelId(modelId);
-    if (clean.isEmpty) return;
-    final list = List<String>.from(customGroqModels);
-    if (!list.contains(clean)) {
-      list.add(clean);
-      customGroqModels = list;
-    }
-  }
-
-  void removeCustomGroqModel(String modelId) {
-    final clean = AiModelRegistry.normalizeModelId(modelId);
-    final list = customGroqModels.where((id) => id != clean).toList();
-    customGroqModels = list;
-    if (selectedGroqModel == clean) {
-      selectedGroqModel = 'openai/gpt-oss-120b';
-    }
-    if (selectedModel == clean) {
-      selectedModel = 'openai/gpt-oss-120b';
     }
   }
 
@@ -318,24 +261,10 @@ class SettingsRepository {
   set geminiBatchSize(int v) =>
       prefs.setInt('gemini_batch_size', v.clamp(10, 200));
 
-  int get groqThreadCount =>
-      (prefs.getInt('groq_thread_count') ?? 3).clamp(1, 20);
-  set groqThreadCount(int v) =>
-      prefs.setInt('groq_thread_count', v.clamp(1, 20));
-
-  int get groqBatchSize =>
-      (prefs.getInt('groq_batch_size') ?? 45).clamp(10, 200);
-  set groqBatchSize(int v) => prefs.setInt('groq_batch_size', v.clamp(10, 200));
-
   bool get enableSmartModelFallback =>
       prefs.getBool('enable_smart_model_fallback') ?? true;
   set enableSmartModelFallback(bool v) =>
       prefs.setBool('enable_smart_model_fallback', v);
-
-  bool get enableCrossProviderFallback =>
-      prefs.getBool('enable_cross_provider_fallback') ?? true;
-  set enableCrossProviderFallback(bool v) =>
-      prefs.setBool('enable_cross_provider_fallback', v);
 
   bool get enableDualModelBalancing =>
       prefs.getBool('enable_dual_model_balancing') ?? true;
@@ -352,132 +281,30 @@ class SettingsRepository {
   set capcutSttConcurrency(int v) =>
       prefs.setInt('capcut_stt_concurrency', v.clamp(1, 20));
 
-  static const List<String> validSttEngines = <String>['capcut', 'groq'];
-
-  static String normalizeSttEngine(String? raw) {
-    final clean = raw?.trim().toLowerCase() ?? '';
-    return validSttEngines.contains(clean) ? clean : 'capcut';
-  }
-
-  /// Bộ máy nhận diện giọng nói tạo SRT: 'capcut' hoặc 'groq'.
-  String get sttEngine => normalizeSttEngine(prefs.getString('stt_engine'));
-  set sttEngine(String v) =>
-      prefs.setString('stt_engine', normalizeSttEngine(v));
-
-  /// Model Groq Whisper ưu tiên khi chạy STT ('whisper-large-v3-turbo' | 'whisper-large-v3').
-  String get groqSttModel =>
-      AiModelRegistry.normalizeGroqSttModelId(prefs.getString('groq_stt_model'));
-  set groqSttModel(String v) => prefs.setString(
-    'groq_stt_model',
-    AiModelRegistry.normalizeGroqSttModelId(v),
-  );
-
-  /// Số luồng song song khi nhận diện audio nhiều đoạn qua Groq Whisper STT (1..10).
-  int get groqSttConcurrency =>
-      (prefs.getInt('groq_stt_concurrency') ?? 3).clamp(1, 10);
-  set groqSttConcurrency(int v) =>
-      prefs.setInt('groq_stt_concurrency', v.clamp(1, 10));
-
-  /// Tự động đảo model Groq Whisper (Turbo ⇄ V3) trên cùng API Key khi gặp 429/lỗi.
-  bool get enableGroqSttModelFallback =>
-      prefs.getBool('enable_groq_stt_model_fallback') ?? true;
-  set enableGroqSttModelFallback(bool v) =>
-      prefs.setBool('enable_groq_stt_model_fallback', v);
-
-  /// Cân bằng tải song song giữa 2 model Whisper (mỗi model 20 RPM | 2K RPD -> 40 RPM | 4K RPD/key).
-  bool get enableGroqSttDualModelBalancing =>
-      prefs.getBool('enable_groq_stt_dual_model_balancing') ?? true;
-  set enableGroqSttDualModelBalancing(bool v) =>
-      prefs.setBool('enable_groq_stt_dual_model_balancing', v);
-
-  /// Tự động dự phòng sang CapCut STT nếu toàn bộ API Key/Model Groq bị lỗi hoặc cạn quota.
-  bool get enableGroqSttCapcutFallback =>
-      prefs.getBool('enable_groq_stt_capcut_fallback') ?? false;
-  set enableGroqSttCapcutFallback(bool v) =>
-      prefs.setBool('enable_groq_stt_capcut_fallback', v);
-
-  static const List<String> validOnlineAiProviders = <String>[
-    'gemini',
-    'groq',
-  ];
-
-  static String normalizeOnlineAiProvider(String? raw) {
-    final clean = raw?.trim().toLowerCase() ?? '';
-    return validOnlineAiProviders.contains(clean) ? clean : 'gemini';
-  }
-
-  /// Nhà cung cấp AI Online ưu tiên cho Hồng Quả ('gemini' | 'groq').
-  /// Mặc định 'gemini', tự ưu tiên 'groq' nếu chỉ có Groq Key và chưa lưu lựa chọn.
-  String get hongguoOnlineProvider {
-    final raw = prefs.getString('hongguo_online_provider');
-    if (raw != null && validOnlineAiProviders.contains(raw.trim().toLowerCase())) {
-      return raw.trim().toLowerCase();
-    }
-    if (geminiApiKeys.isEmpty && groqApiKeys.isNotEmpty) return 'groq';
-    return 'gemini';
-  }
-
-  set hongguoOnlineProvider(String v) => prefs.setString(
-    'hongguo_online_provider',
-    normalizeOnlineAiProvider(v),
-  );
-
-  /// Nhà cung cấp AI Online ưu tiên cho Bilibili ('gemini' | 'groq').
-  /// Mặc định 'gemini', tự ưu tiên 'groq' nếu chỉ có Groq Key và chưa lưu lựa chọn.
-  String get bilibiliOnlineProvider {
-    final raw = prefs.getString('bilibili_online_provider');
-    if (raw != null && validOnlineAiProviders.contains(raw.trim().toLowerCase())) {
-      return raw.trim().toLowerCase();
-    }
-    if (geminiApiKeys.isEmpty && groqApiKeys.isNotEmpty) return 'groq';
-    return 'gemini';
-  }
-
-  set bilibiliOnlineProvider(String v) => prefs.setString(
-    'bilibili_online_provider',
-    normalizeOnlineAiProvider(v),
-  );
-
-  /// Xác định model AI Online hiệu lực dựa trên danh sách key Gemini/Groq hiện có.
-  String resolvePreferredOnlineTranslationModel({
-    bool preferGroqFirst = false,
-  }) {
+  /// Xác định model Gemini hiệu lực dựa trên danh sách Gemini Key hiện có.
+  String resolvePreferredOnlineTranslationModel() {
     final gemModel = selectedGeminiModel.isNotEmpty
         ? selectedGeminiModel
         : 'gemini-3.5-flash-lite';
-    final groqModel = selectedGroqModel.isNotEmpty
-        ? selectedGroqModel
-        : 'openai/gpt-oss-120b';
-    if (preferGroqFirst) {
-      if (groqApiKeys.isNotEmpty) return groqModel;
-      if (geminiApiKeys.isNotEmpty) return gemModel;
-      return 'capcut';
-    }
     if (geminiApiKeys.isNotEmpty) return gemModel;
-    if (groqApiKeys.isNotEmpty) return groqModel;
     return 'capcut';
   }
 
   String resolvePlatformTranslationEngine({
     required String mode,
-    required String onlineProvider,
   }) {
     if (mode.trim().toLowerCase() == 'capcut') {
       return 'capcut';
     }
-    return resolvePreferredOnlineTranslationModel(
-      preferGroqFirst: normalizeOnlineAiProvider(onlineProvider) == 'groq',
-    );
+    return resolvePreferredOnlineTranslationModel();
   }
 
   String resolveHongguoTranslationEngine() => resolvePlatformTranslationEngine(
     mode: hongguoTranslationMode,
-    onlineProvider: hongguoOnlineProvider,
   );
 
   String resolveBilibiliTranslationEngine() => resolvePlatformTranslationEngine(
     mode: bilibiliTranslationMode,
-    onlineProvider: bilibiliOnlineProvider,
   );
 
   int get audioSliceConcurrency =>
@@ -600,11 +427,111 @@ class SettingsRepository {
   set hongguoTranslationMode(String v) =>
       prefs.setString('hongguo_translation_mode', v);
 
-  /// Bật luồng đẩy thẳng âm thanh vào Gemini (bỏ qua CapCut/Groq STT) riêng cho phim ngắn Hồng Quả.
+  static const List<String> validHongguoSubtitleSourceModes = <String>[
+    'ocr',
+    'gemini_audio',
+    'capcut_stt',
+  ];
+
+  static const List<String> validHongguoOcrModels = <String>[
+    'paddle_v6_tiny',
+    'paddle_v4_mobile',
+  ];
+
+  static const List<String> validHongguoOcrOnnxEps = <String>[
+    'xnnpack',
+    'coreml',
+    'cpu',
+  ];
+
+  static const List<String> validHongguoOcrLanguages = <String>[
+    'zh-Hans',
+    'zh-Hant',
+    'auto',
+  ];
+
+  static String normalizeHongguoSubtitleSourceMode(String? raw) {
+    final clean = raw?.trim().toLowerCase() ?? '';
+    return validHongguoSubtitleSourceModes.contains(clean) ? clean : 'ocr';
+  }
+
+  static String normalizeHongguoOcrModel(String? raw) {
+    final clean = raw?.trim().toLowerCase() ?? '';
+    return validHongguoOcrModels.contains(clean) ? clean : 'paddle_v6_tiny';
+  }
+
+  static String normalizeHongguoOcrOnnxEp(String? raw) {
+    final clean = raw?.trim().toLowerCase() ?? '';
+    return validHongguoOcrOnnxEps.contains(clean) ? clean : 'xnnpack';
+  }
+
+  static String normalizeHongguoOcrLanguage(String? raw) {
+    final clean = raw?.trim() ?? '';
+    return validHongguoOcrLanguages.contains(clean) ? clean : 'zh-Hans';
+  }
+
+  /// Nguồn tạo phụ đề gốc cho Hồng Quả: 'ocr' (Mặc định), 'gemini_audio', hoặc 'capcut_stt'.
+  String get hongguoSubtitleSourceMode => normalizeHongguoSubtitleSourceMode(
+    prefs.getString('hongguo_subtitle_source_mode'),
+  );
+  set hongguoSubtitleSourceMode(String v) => prefs.setString(
+    'hongguo_subtitle_source_mode',
+    normalizeHongguoSubtitleSourceMode(v),
+  );
+
+  /// Khả năng tương thích ngược: bật luồng Gemini nghe thẳng âm thanh.
   bool get hongguoDirectAudioGemini =>
-      prefs.getBool('hongguo_direct_audio_gemini') ?? true;
+      hongguoSubtitleSourceMode == 'gemini_audio';
   set hongguoDirectAudioGemini(bool v) =>
-      prefs.setBool('hongguo_direct_audio_gemini', v);
+      hongguoSubtitleSourceMode = v ? 'gemini_audio' : 'capcut_stt';
+
+  /// Model OCR Hồng Quả: 'paddle_v6_tiny' (Mặc định) | 'paddle_v4_mobile'.
+  String get hongguoOcrModel =>
+      normalizeHongguoOcrModel(prefs.getString('hongguo_ocr_model'));
+  set hongguoOcrModel(String v) =>
+      prefs.setString('hongguo_ocr_model', normalizeHongguoOcrModel(v));
+
+  /// ONNX Runtime Execution Provider cho OCR Hồng Quả: 'xnnpack' (Mặc định) | 'coreml' | 'cpu'.
+  String get hongguoOcrOnnxEp =>
+      normalizeHongguoOcrOnnxEp(prefs.getString('hongguo_ocr_onnx_ep'));
+  set hongguoOcrOnnxEp(String v) =>
+      prefs.setString('hongguo_ocr_onnx_ep', normalizeHongguoOcrOnnxEp(v));
+
+  /// Tốc độ lấy mẫu OCR (FPS: 1..6, mặc định 3 FPS).
+  int get hongguoOcrFps => (prefs.getInt('hongguo_ocr_fps') ?? 3).clamp(1, 6);
+  set hongguoOcrFps(int v) =>
+      prefs.setInt('hongguo_ocr_fps', v.clamp(1, 6));
+
+  /// Ngôn ngữ OCR Hồng Quả: 'zh-Hans' (Tiếng Trung - mặc định) | 'zh-Hant' | 'auto'.
+  String get hongguoOcrLanguage =>
+      normalizeHongguoOcrLanguage(prefs.getString('hongguo_ocr_language'));
+  set hongguoOcrLanguage(String v) =>
+      prefs.setString('hongguo_ocr_language', normalizeHongguoOcrLanguage(v));
+
+  String get hongguoOcrSourceLanguageCode =>
+      hongguoOcrLanguage == 'zh-Hant' ? 'zh-TW' : 'zh-CN';
+
+  /// Bỏ qua khung hình gần như giống hệt để tăng tốc OCR (Frame-Diff).
+  bool get hongguoOcrEnableFrameDiff =>
+      prefs.getBool('hongguo_ocr_enable_frame_diff') ?? true;
+  set hongguoOcrEnableFrameDiff(bool v) =>
+      prefs.setBool('hongguo_ocr_enable_frame_diff', v);
+
+  /// Vùng quét OCR chuẩn hóa (0..1) trên khung hình Hồng Quả.
+  OcrRoiRect get hongguoOcrRoi => OcrRoiRect.clamped(
+    prefs.getDouble('hongguo_ocr_roi_x') ?? OcrRoiRect.shortDramaBottom.x,
+    prefs.getDouble('hongguo_ocr_roi_y') ?? OcrRoiRect.shortDramaBottom.y,
+    prefs.getDouble('hongguo_ocr_roi_w') ?? OcrRoiRect.shortDramaBottom.width,
+    prefs.getDouble('hongguo_ocr_roi_h') ?? OcrRoiRect.shortDramaBottom.height,
+  );
+
+  set hongguoOcrRoi(OcrRoiRect roi) {
+    final safe = OcrRoiRect.clamped(roi.x, roi.y, roi.width, roi.height);
+    prefs.setDouble('hongguo_ocr_roi_x', safe.x);
+    prefs.setDouble('hongguo_ocr_roi_y', safe.y);
+    prefs.setDouble('hongguo_ocr_roi_w', safe.width);
+    prefs.setDouble('hongguo_ocr_roi_h', safe.height);
+  }
 
   /// Thể loại phim ngắn Hồng Quả ưu tiên cho prompt ('auto', 'romance_daily', 'school', 'ceo_urban', 'xianxia', 'historical').
   String get hongguoGenrePreset =>
@@ -614,12 +541,21 @@ class SettingsRepository {
     HongguoPromptPresets.normalizeId(v),
   );
 
+  /// Kiểm tra xem phiên Hồng Quả hiện tại có dùng OCR phụ đề cứng (PP-OCRv6 Tiny / v4 Mobile) không.
+  bool shouldUseHongguoOcr(String engine) {
+    if (hongguoTranslationMode.trim().toLowerCase() != 'api_online') {
+      return false;
+    }
+    if (hongguoSubtitleSourceMode != 'ocr') return false;
+    return AiModelRegistry.isGeminiFamily(engine);
+  }
+
   /// Kiểm tra xem phiên Hồng Quả hiện tại có dùng luồng Gemini nghe thẳng âm thanh không.
   bool shouldUseHongguoGeminiDirectAudio(String engine) {
     if (hongguoTranslationMode.trim().toLowerCase() != 'api_online') {
       return false;
     }
-    if (!hongguoDirectAudioGemini) return false;
+    if (hongguoSubtitleSourceMode != 'gemini_audio') return false;
     return AiModelRegistry.isGeminiFamily(engine) &&
         !AiModelRegistry.isGemmaModel(engine);
   }
@@ -913,7 +849,7 @@ class SettingsRepository {
   bool get miniPlayerEnabled => prefs.getBool('mini_player_enabled') ?? true;
   set miniPlayerEnabled(bool v) => prefs.setBool('mini_player_enabled', v);
 
-  /// Công cụ dịch bình luận Bilibili: 'local' (Google ML Kit on-device, 0 token API) hoặc 'api' (AI Gemini/Groq)
+  /// Công cụ dịch bình luận Bilibili: 'local' (Google ML Kit on-device, 0 token API) hoặc 'api' (Gemini AI)
   String get commentTranslationEngine =>
       prefs.getString('comment_translation_engine') ?? 'local';
   set commentTranslationEngine(String v) =>

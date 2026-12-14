@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:ksub/data/api/gemini_translator.dart';
@@ -44,7 +43,7 @@ void main() {
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('ksub_gemma_test_');
     SharedPreferences.setMockInitialValues({});
-    AiModelRegistry.updateCustomModels(geminiModels: const [], groqModels: const []);
+    AiModelRegistry.updateCustomModels(geminiModels: const []);
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(secureStorageChannel, (call) async {
@@ -63,7 +62,7 @@ void main() {
         .setMockMethodCallHandler(secureStorageChannel, null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathProviderChannel, null);
-    AiModelRegistry.updateCustomModels(geminiModels: const [], groqModels: const []);
+    AiModelRegistry.updateCustomModels(geminiModels: const []);
     if (await tempDir.exists()) {
       await tempDir.delete(recursive: true);
     }
@@ -84,7 +83,7 @@ void main() {
     );
   });
 
-  test('SettingsRepository persists custom models and notifies registry', () async {
+  test('SettingsRepository persists custom Gemini models and notifies registry', () async {
     final settings = await SettingsRepository.getInstance();
     var notifications = 0;
     void listener() => notifications++;
@@ -92,23 +91,16 @@ void main() {
     addTearDown(() => AiModelRegistry.customModelsRevision.removeListener(listener));
 
     settings.addCustomGeminiModel('models/gemini-4.0-flash');
-    settings.addCustomGroqModel('llama-4-maverick');
 
     expect(settings.customGeminiModels, contains('gemini-4.0-flash'));
     expect(
       AiModelRegistry.allGeminiModels.map((m) => m.id),
       contains('gemini-4.0-flash'),
     );
-    expect(
-      AiModelRegistry.allGroqModels.map((m) => m.id),
-      contains('llama-4-maverick'),
-    );
-    expect(AiModelRegistry.detectProvider('llama-4-maverick'), AiProvider.groq);
-    expect(notifications, greaterThanOrEqualTo(2));
+    expect(notifications, greaterThanOrEqualTo(1));
 
     settings.selectedGeminiModel = 'gemini-4.0-flash';
     settings.removeCustomGeminiModel('gemini-4.0-flash');
-    settings.removeCustomGroqModel('llama-4-maverick');
     expect(settings.customGeminiModels, isNot(contains('gemini-4.0-flash')));
     expect(settings.selectedGeminiModel, 'gemini-3.5-flash-lite');
   });
@@ -199,7 +191,6 @@ void main() {
       geminiKeys: ['KEY_1', 'KEY_2'],
       initialModelId: 'gemma-4-31b-it',
       enableSmartModelFallback: true,
-      enableCrossProviderFallback: false,
       enableDualModelBalancing: false,
       dio: dio,
     );
@@ -230,151 +221,22 @@ void main() {
     );
   });
 
-  test('getCandidateModels excludes Gemini/Gemma models when crossing to Groq', () {
-    final translator = SmartAiTranslator();
-
-    final groqModelsFromGemini = translator.getCandidateModels(
-      AiProvider.groq,
-      'gemini-3.1-flash-lite',
-    );
-    expect(groqModelsFromGemini.first, 'openai/gpt-oss-120b');
-    expect(groqModelsFromGemini.any((m) => m.contains('gemini')), isFalse);
-
-    final groqModelsFromGemma = translator.getCandidateModels(
-      AiProvider.groq,
-      'gemma-4-31b-it',
-    );
-    expect(groqModelsFromGemma.first, 'openai/gpt-oss-120b');
-    expect(groqModelsFromGemma.any((m) => m.contains('gemma')), isFalse);
-
-    final geminiModelsFromGroq = translator.getCandidateModels(
-      AiProvider.gemini,
-      'llama-3.3-70b-versatile',
-    );
-    expect(geminiModelsFromGroq.first, 'gemini-3.5-flash-lite');
+  test('SmartAiTranslator recognizes timeout and HTTP 502 server unavailable errors', () {
     expect(
-      geminiModelsFromGroq.any((m) => m == 'llama-3.3-70b-versatile'),
-      isFalse,
+      SmartAiTranslator.isServerUnavailableError(
+        Exception(
+          'Gemini API lỗi: The request connection took longer than 0:01:30.000000. It was aborted.',
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      SmartAiTranslator.isServerUnavailableError(
+        Exception('Gemini API lỗi HTTP 502: Bad error'),
+      ),
+      isTrue,
     );
   });
-
-  test(
-    'SmartAiTranslator trips 503 circuit breaker and jumps straight to Groq with valid Groq model',
-    () async {
-      final recordedRequests = <String>[];
-      final dio = Dio();
-      dio.httpClientAdapter = _CapturingAdapter((options) async {
-        final uriStr = options.uri.toString();
-        final isGroq = uriStr.contains('api.groq.com');
-        if (isGroq) {
-          final auth = options.headers['Authorization']?.toString() ?? '';
-          final bodyMap =
-              jsonDecode(jsonEncode(options.data)) as Map<String, dynamic>;
-          final model = bodyMap['model']?.toString() ?? '';
-          recordedRequests.add('groq|$auth|$model');
-          return ResponseBody.fromString(
-            jsonEncode({
-              'choices': [
-                {
-                  'message': {
-                    'content':
-                        '{"items":[{"id":1,"translation":"Dich bang Groq thanh cong"}]}',
-                  },
-                },
-              ],
-            }),
-            200,
-            headers: {
-              Headers.contentTypeHeader: [Headers.jsonContentType],
-            },
-          );
-        }
-
-        final key = options.uri.queryParameters['key'] ?? '';
-        final pathParts = options.uri.path.split('/');
-        final modelPart = pathParts
-            .firstWhere((p) => p.contains(':generateContent'), orElse: () => '')
-            .split(':')
-            .first;
-        recordedRequests.add('gemini|$key|$modelPart');
-        return ResponseBody.fromString(
-          jsonEncode({
-            'error': {'code': 503, 'message': 'Model overloaded at night'},
-          }),
-          503,
-          headers: {
-            Headers.contentTypeHeader: [Headers.jsonContentType],
-          },
-        );
-      });
-
-      final translator = SmartAiTranslator(
-        geminiKeys: const ['G1', 'G2', 'G3', 'G4'],
-        groqKeys: const ['GSK_1'],
-        initialModelId: 'gemini-3.1-flash-lite',
-        enableSmartModelFallback: true,
-        enableCrossProviderFallback: true,
-        enableDualModelBalancing: false,
-        dio: dio,
-      );
-
-      final doc1 = SubtitleDocument([
-        SubtitleItem(id: 1, startMs: 0, endMs: 2000, originalText: 'Hello world'),
-      ]);
-
-      await translator.translateSubtitles(
-        document: doc1,
-        chunkSize: 1,
-        threadCount: 1,
-        enableCheckpoint: false,
-      );
-
-      expect(doc1.items.first.translatedText, 'Dich bang Groq thanh cong');
-      final geminiCalls1 = recordedRequests
-          .where((r) => r.startsWith('gemini|'))
-          .toList();
-      final groqCalls1 = recordedRequests
-          .where((r) => r.startsWith('groq|'))
-          .toList();
-
-      // Dừng ngay sau 3 lỗi 503 liên tiếp trên Gemini, không lặp hết 4 key x N model
-      expect(geminiCalls1.length, 3);
-      expect(groqCalls1.length, 1);
-      expect(groqCalls1.first, 'groq|Bearer GSK_1|openai/gpt-oss-120b');
-
-      // Chunk thứ 2 khi Gemini đang trong cooldown 45s sẽ đi thẳng sang Groq luôn
-      recordedRequests.clear();
-      final doc2 = SubtitleDocument([
-        SubtitleItem(id: 1, startMs: 2000, endMs: 4000, originalText: 'Second line'),
-      ]);
-      await translator.translateSubtitles(
-        document: doc2,
-        chunkSize: 1,
-        threadCount: 1,
-        enableCheckpoint: false,
-      );
-
-      expect(doc2.items.first.translatedText, 'Dich bang Groq thanh cong');
-      expect(recordedRequests.where((r) => r.startsWith('gemini|')), isEmpty);
-      expect(recordedRequests.where((r) => r.startsWith('groq|')).length, 1);
-
-      // Xác nhận lỗi Dio timeout / 502 sau khi bị GeminiTranslator bọc thành Exception vẫn kích hoạt nhảy provider
-      expect(
-        SmartAiTranslator.isServerUnavailableError(
-          Exception(
-            'Gemini API lỗi: The request connection took longer than 0:01:30.000000. It was aborted.',
-          ),
-        ),
-        isTrue,
-      );
-      expect(
-        SmartAiTranslator.isServerUnavailableError(
-          Exception('Gemini API lỗi HTTP 502: Bad error'),
-        ),
-        isTrue,
-      );
-    },
-  );
 
   testWidgets('SettingsScreen allows hot-adding custom model without rebuild', (tester) async {
     await tester.binding.setSurfaceSize(const Size(412, 915));
@@ -388,7 +250,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('AI Dịch thuật (Gemini & Groq)'));
+    await tester.tap(find.text('AI Dịch thuật (Gemini)'));
     await tester.pumpAndSettle();
 
     final verticalScrollable = find.byType(Scrollable).first;
