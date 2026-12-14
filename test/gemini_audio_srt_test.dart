@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ksub/data/api/gemini_audio_srt_client.dart';
 import 'package:ksub/data/model/subtitle_document.dart';
+import 'package:ksub/data/model/subtitle_item.dart';
 import 'package:ksub/data/repository/settings_repository.dart';
 import 'package:ksub/domain/ai/hongguo_prompt_presets.dart';
 import 'package:ksub/domain/pipeline/subtitling_pipeline.dart';
@@ -64,12 +65,19 @@ void main() {
   }
 
   group('SubtitleDocument SRT parsing upgrades', () {
-    test('parseSrtTimestamp handles MM:SS,mmm, HH:MM:SS.mmm, and HH:MM:SS:mmm', () {
+    test('parseSrtTimestamp handles MM:SS,mmm, HH:MM:SS.mmm, HH:MM:SS:mmm, MM:SS:mmm, and rejects invalid', () {
       expect(SubtitleDocument.parseSrtTimestamp('00:01:23,456'), 83456);
       expect(SubtitleDocument.parseSrtTimestamp('01:23,450'), 83450);
       expect(SubtitleDocument.parseSrtTimestamp('01:23.45'), 83450);
       expect(SubtitleDocument.parseSrtTimestamp('00:00:12:250'), 12250);
       expect(SubtitleDocument.parseSrtTimestamp('00:00:05,100 align:start'), 5100);
+      expect(SubtitleDocument.tryParseSrtTimestamp('00:05:200'), 5200);
+      expect(SubtitleDocument.tryParseSrtTimestamp('01:02:750'), 62750);
+      expect(SubtitleDocument.tryParseSrtTimestamp('[00:00:05,100]'), 5100);
+      expect(SubtitleDocument.tryParseSrtTimestamp('invalid'), isNull);
+      expect(SubtitleDocument.tryParseSrtTimestamp('--:--'), isNull);
+      expect(SubtitleDocument.tryParseSrtTimestamp(''), isNull);
+      expect(SubtitleDocument.parseSrtTimestamp('invalid'), 0);
     });
 
     test('parseSrt handles BOM, code fences, and single-newline MM:SS cues', () {
@@ -82,6 +90,21 @@ void main() {
       expect(doc.items[1].startMs, 4500);
       expect(doc.items[1].endMs, 6000);
       expect(doc.items[1].translatedText, 'Câu hai');
+    });
+
+    test('getActiveItem handles overlapping cues and identical startMs without returning null', () {
+      final doc = SubtitleDocument([
+        SubtitleItem(id: 1, startMs: 1000, endMs: 3000, originalText: 'A', translatedText: 'A'),
+        SubtitleItem(id: 2, startMs: 1000, endMs: 2000, originalText: 'B', translatedText: 'B'),
+        SubtitleItem(id: 3, startMs: 2500, endMs: 4000, originalText: 'C', translatedText: 'C'),
+      ]);
+
+      expect(doc.getActiveItem(500), isNull);
+      expect(doc.getActiveItem(1500)?.originalText, 'B');
+      expect(doc.getActiveItem(2200)?.originalText, 'A');
+      expect(doc.getActiveItem(2800)?.originalText, 'C');
+      expect(doc.getActiveItem(3500)?.originalText, 'C');
+      expect(doc.getActiveItem(4000), isNull);
     });
   });
 
@@ -126,6 +149,7 @@ void main() {
     late Directory tempDir;
 
     setUp(() async {
+      GeminiAudioSrtClient.resetRoundRobinCursor();
       tempDir = await Directory.systemTemp.createTemp('gemini_audio_test_');
     });
 
@@ -218,8 +242,9 @@ void main() {
 
       final contents = capturedBody?['contents'] as List<dynamic>;
       final parts = (contents.first as Map)['parts'] as List<dynamic>;
+      expect(contents.first is Map, isTrue);
       expect((parts.first as Map).containsKey('inlineData'), isTrue);
-      expect((parts.first as Map)['inlineData']['mimeType'], 'audio/mp4');
+      expect((parts.first as Map)['inlineData']['mimeType'], 'audio/m4a');
 
       expect(doc.size, 2);
       expect(doc.items[0].originalText, '你等一下。');
@@ -228,6 +253,217 @@ void main() {
       expect(doc.items[0].endMs, 3200);
       expect(doc.items[1].startMs, 3200);
       expect(doc.items[1].endMs, 10000);
+    });
+
+    test('rotates keys round-robin, handles HTTP 503 and timeout, and reports concise key status', () async {
+      final audioFile = File('${tempDir.path}/sample_rotate.m4a');
+      await audioFile.writeAsBytes(List<int>.filled(32, 2));
+
+      final usedKeysRun1 = <String>[];
+      final statusesRun1 = <String>[];
+      final dio1 = Dio();
+      dio1.httpClientAdapter = _CapturingAdapter((options) async {
+        final key = options.uri.queryParameters['key'] ?? '';
+        usedKeysRun1.add(key);
+        if (key == 'KEY_1') {
+          return ResponseBody.fromString(
+            '{"error":{"code":503,"message":"Service overloaded"}}',
+            503,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        }
+        if (key == 'KEY_2') {
+          throw DioException.receiveTimeout(
+            timeout: const Duration(seconds: 150),
+            requestOptions: options,
+          );
+        }
+        return ResponseBody.fromString(
+          jsonEncode({
+            'candidates': [
+              {
+                'finishReason': 'STOP',
+                'content': {
+                  'parts': [
+                    {
+                      'text': jsonEncode({
+                        'segments': [
+                          {
+                            'index': 1,
+                            'startTime': '00:00:01,000',
+                            'endTime': '00:00:03,000',
+                            'originalText': '你好',
+                            'translatedText': 'Xin chào',
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+          headers: {
+            Headers.contentTypeHeader: [Headers.jsonContentType],
+          },
+        );
+      });
+
+      final client1 = GeminiAudioSrtClient(
+        apiKeys: ['KEY_1', 'KEY_2', 'KEY_3'],
+        serverErrorBackoff: Duration.zero,
+        dio: dio1,
+      );
+
+      final doc1 = await client1.transcribeAndTranslate(
+        audioFile: audioFile,
+        totalDurationMs: 10000,
+        onStatus: statusesRun1.add,
+      );
+      expect(doc1.size, 1);
+      expect(usedKeysRun1, ['KEY_1', 'KEY_2', 'KEY_3']);
+      expect(statusesRun1, [
+        '[Key 1/3] Gemini đang nghe...',
+        'Key 1 lỗi HTTP 503 ➔ Đổi Key 2/3...',
+        '[Key 2/3 • sau HTTP 503] Gemini đang nghe...',
+        'Key 2 lỗi Timeout ➔ Đổi Key 3/3...',
+        '[Key 3/3 • sau Timeout] Gemini đang nghe...',
+      ]);
+
+      // Lượt gọi tiếp theo bắt đầu từ KEY_2 (round-robin)
+      final usedKeysRun2 = <String>[];
+      final dio2 = Dio();
+      dio2.httpClientAdapter = _CapturingAdapter((options) async {
+        usedKeysRun2.add(options.uri.queryParameters['key'] ?? '');
+        return ResponseBody.fromString(
+          jsonEncode({
+            'candidates': [
+              {
+                'finishReason': 'STOP',
+                'content': {
+                  'parts': [
+                    {
+                      'text': jsonEncode({
+                        'segments': [
+                          {
+                            'index': 1,
+                            'startTime': '00:00:00,500',
+                            'endTime': '00:00:02,000',
+                            'originalText': '走吧',
+                            'translatedText': 'Đi thôi',
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+          headers: {
+            Headers.contentTypeHeader: [Headers.jsonContentType],
+          },
+        );
+      });
+
+      final client2 = GeminiAudioSrtClient(
+        apiKeys: ['KEY_1', 'KEY_2', 'KEY_3'],
+        serverErrorBackoff: Duration.zero,
+        dio: dio2,
+      );
+      await client2.transcribeAndTranslate(
+        audioFile: audioFile,
+        totalDurationMs: 10000,
+      );
+      expect(usedKeysRun2, ['KEY_2']);
+    });
+
+    test('parseModelResponse & sanitizeTimeline drop invalid cues, allow +2500ms tolerance, fix HH:MM:00 scaling, and trim <250ms overlap', () {
+      final rawBrokenAndTolerance = jsonEncode({
+        'segments': [
+          {
+            'index': 1,
+            'startTime': 'invalid',
+            'endTime': 'bad',
+            'originalText': '垃圾',
+            'translatedText': 'Bị lỗi timestamp',
+          },
+          {
+            'index': 2,
+            'startTime': '00:00:01,000',
+            'endTime': '00:00:03,150',
+            'originalText': '第一句',
+            'translatedText': 'Câu một',
+          },
+          {
+            'index': 3,
+            'startTime': '00:00:03,000',
+            'endTime': '00:00:09,500',
+            'originalText': '第二句',
+            'translatedText': 'Câu hai',
+          },
+          {
+            'index': 4,
+            'startTime': '00:00:11,000',
+            'endTime': '00:00:12,000',
+            'originalText': '第三句',
+            'translatedText': 'Câu ba gần cuối',
+          },
+          {
+            'index': 5,
+            'startTime': '00:00:25,000',
+            'endTime': '00:00:27,000',
+            'originalText': '超出',
+            'translatedText': 'Bịa quá xa',
+          },
+        ],
+      });
+
+      final doc = GeminiAudioSrtClient.parseModelResponse(
+        rawBrokenAndTolerance,
+        totalDurationMs: 10000,
+      );
+
+      expect(doc.size, 3);
+      expect(doc.items[0].translatedText, 'Câu một');
+      expect(doc.items[0].endMs, 3000);
+      expect(doc.items[1].startMs, 3000);
+      expect(doc.items[2].translatedText, 'Câu ba gần cuối');
+      expect(doc.items[2].startMs, 9600);
+      expect(doc.items[2].endMs, 10000);
+
+      // Kiểm tra sửa lỗi HH:MM:00 trên clip ngắn 30s
+      final rawScaled = jsonEncode({
+        'segments': [
+          {
+            'index': 1,
+            'startTime': '00:01:00',
+            'endTime': '00:04:00',
+            'originalText': '走吧',
+            'translatedText': 'Đi thôi',
+          },
+          {
+            'index': 2,
+            'startTime': '00:05:00',
+            'endTime': '00:09:00',
+            'originalText': '好',
+            'translatedText': 'Được',
+          },
+        ],
+      });
+      final fixedDoc = GeminiAudioSrtClient.parseModelResponse(
+        rawScaled,
+        totalDurationMs: 30000,
+      );
+      expect(fixedDoc.size, 2);
+      expect(fixedDoc.items[0].startMs, 1000);
+      expect(fixedDoc.items[0].endMs, 4000);
+      expect(fixedDoc.items[1].startMs, 5000);
+      expect(fixedDoc.items[1].endMs, 9000);
     });
 
     test('does NOT fallback to 3.1-flash-lite or other providers when Gemini errors', () async {
@@ -276,15 +512,19 @@ void main() {
     late Directory tempDir;
 
     setUp(() async {
+      GeminiAudioSrtClient.resetRoundRobinCursor();
       SharedPreferences.setMockInitialValues({});
       tempDir = await Directory.systemTemp.createTemp('pipeline_direct_test_');
       setupPlatformMocks(tempDir);
     });
 
     tearDown(() async {
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      try {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      } catch (_) {}
     });
 
     test('runs GeminiAudioSrtClient directly and skips CapCut/Groq without fallback', () async {

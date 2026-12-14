@@ -290,6 +290,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   int _preTranslateCount = 2;
   String _preTranslateMode = 'sub_and_tts'; // 'sub_and_tts' | 'sub_only'
   bool _isPreTranslating = false;
+  bool _needsPreTranslateReschedule = false;
   int _preTranslateToken = 0;
   StreamSubscription<bool>? _completedSub;
   int? _pendingInitialSeekMs;
@@ -306,6 +307,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   void _resetAutoNextState({bool syncPlaylistLoop = true}) {
     _isAutoNextEpisode = false;
     _isPreTranslating = false;
+    _needsPreTranslateReschedule = false;
     _preTranslateToken++;
     _settings?.hongguoAutoNextEpisode = false;
     if (syncPlaylistLoop) {
@@ -6786,6 +6788,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             _isAutoNextEpisode = !_isAutoNextEpisode;
             if (!_isAutoNextEpisode) {
               _isPreTranslating = false;
+              _needsPreTranslateReschedule = false;
               _preTranslateToken++;
             }
           });
@@ -6920,6 +6923,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                         _isAutoNextEpisode = val;
                         if (!val) {
                           _isPreTranslating = false;
+                          _needsPreTranslateReschedule = false;
                           _preTranslateToken++;
                         }
                       });
@@ -7180,10 +7184,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   /// Kích hoạt hàng đợi dịch trước các tập tiếp theo trong nền
   Future<void> _triggerPreTranslationQueue() async {
-    if (!_effectiveEnablePlayer ||
-        !_isAutoNextEpisode ||
-        _isPreTranslating ||
-        !mounted) {
+    if (!_effectiveEnablePlayer || !_isAutoNextEpisode || !mounted) {
+      return;
+    }
+    if (_isPreTranslating) {
+      _needsPreTranslateReschedule = true;
       return;
     }
     if (_feedItems.isEmpty || _currentIndex < 0) return;
@@ -7196,49 +7201,68 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     );
     if (startIdx > endIdx) return;
 
-    for (var i = startIdx; i <= endIdx; i++) {
-      if (!_isAutoNextEpisode || runToken != _preTranslateToken || !mounted) {
-        break;
-      }
-      if (i >= _feedItems.length) break;
-
-      final targetItem = _feedItems[i];
-      final targetKey = _getVideoDocKey(targetItem);
-
-      // 1. Đã có trong RAM
-      if (_episodeDocuments.containsKey(targetKey)) {
-        final existingDoc = _episodeDocuments[targetKey]!;
-        if (_preTranslateMode == 'sub_and_tts') {
-          final hasTts = existingDoc.items.any(
-            (it) => it.audioFilePath != null && it.audioFilePath!.isNotEmpty,
-          );
-          if (!hasTts) {
-            await _preGenerateTtsForDoc(existingDoc, targetItem);
-          }
+    try {
+      for (var i = startIdx; i <= endIdx; i++) {
+        if (!_isAutoNextEpisode ||
+            runToken != _preTranslateToken ||
+            _needsPreTranslateReschedule ||
+            !mounted) {
+          break;
         }
-        continue;
-      }
+        if (i >= _feedItems.length) break;
 
-      // 2. Đã có trong Lịch sử
-      final loadedFromHistory = await _checkHistoryForDoc(targetItem);
-      if (!_isAutoNextEpisode || runToken != _preTranslateToken || !mounted) {
-        break;
-      }
-      if (loadedFromHistory != null) {
-        _episodeDocuments[targetKey] = loadedFromHistory;
-        if (_preTranslateMode == 'sub_and_tts') {
-          final hasTts = loadedFromHistory.items.any(
-            (it) => it.audioFilePath != null && it.audioFilePath!.isNotEmpty,
-          );
-          if (!hasTts) {
-            await _preGenerateTtsForDoc(loadedFromHistory, targetItem);
+        final targetItem = _feedItems[i];
+        final targetKey = _getVideoDocKey(targetItem);
+
+        // 1. Đã có trong RAM
+        if (_episodeDocuments.containsKey(targetKey)) {
+          final existingDoc = _episodeDocuments[targetKey]!;
+          if (_preTranslateMode == 'sub_and_tts') {
+            final hasTts = existingDoc.items.any(
+              (it) => it.audioFilePath != null && it.audioFilePath!.isNotEmpty,
+            );
+            if (!hasTts) {
+              await _preGenerateTtsForDoc(existingDoc, targetItem);
+            }
           }
+          continue;
         }
-        continue;
-      }
 
-      // 3. Chưa có -> Dịch trước tập này
-      await _preTranslateSingleEpisode(targetItem, runToken: runToken);
+        // 2. Đã có trong Lịch sử
+        final loadedFromHistory = await _checkHistoryForDoc(targetItem);
+        if (!_isAutoNextEpisode ||
+            runToken != _preTranslateToken ||
+            _needsPreTranslateReschedule ||
+            !mounted) {
+          break;
+        }
+        if (loadedFromHistory != null) {
+          _episodeDocuments[targetKey] = loadedFromHistory;
+          if (_preTranslateMode == 'sub_and_tts') {
+            final hasTts = loadedFromHistory.items.any(
+              (it) => it.audioFilePath != null && it.audioFilePath!.isNotEmpty,
+            );
+            if (!hasTts) {
+              await _preGenerateTtsForDoc(loadedFromHistory, targetItem);
+            }
+          }
+          continue;
+        }
+
+        // 3. Chưa có -> Dịch trước tập này
+        await _preTranslateSingleEpisode(targetItem, runToken: runToken);
+      }
+    } finally {
+      if (_needsPreTranslateReschedule &&
+          _isAutoNextEpisode &&
+          !_isPreTranslating &&
+          runToken == _preTranslateToken &&
+          mounted) {
+        _needsPreTranslateReschedule = false;
+        Future.microtask(_triggerPreTranslationQueue);
+      } else if (!_isAutoNextEpisode || runToken != _preTranslateToken) {
+        _needsPreTranslateReschedule = false;
+      }
     }
   }
 
@@ -7387,7 +7411,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           apiDurationRaw: hfDurMs > 0 ? hfDurMs : null,
         );
       } else {
-        videoInfo = await HongguoLocalEngine.resolveVideoInfo(
+        videoInfo = await _resolveVideoInfoByEngine(
           itemToProcess.vid,
           preferLowest: true,
         );

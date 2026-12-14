@@ -77,17 +77,30 @@ class SubtitleDocument {
   }
 
   SubtitleItem? getActiveItem(int currentPositionMs) {
+    if (items.isEmpty) return null;
     var low = 0;
     var high = items.length - 1;
+    var candidate = -1;
     while (low <= high) {
       final mid = low + ((high - low) ~/ 2);
       final item = items[mid];
-      if (currentPositionMs < item.startMs) {
-        high = mid - 1;
-      } else if (currentPositionMs >= item.endMs) {
+      if (item.startMs <= currentPositionMs) {
+        candidate = mid;
         low = mid + 1;
       } else {
+        high = mid - 1;
+      }
+    }
+    if (candidate == -1) return null;
+
+    // Quét ngược từ candidate về 0 để không bỏ sót cue nếu có chồng lấn nhẹ.
+    for (var i = candidate; i >= 0; i--) {
+      final item = items[i];
+      if (currentPositionMs < item.endMs) {
         return item;
+      }
+      if (currentPositionMs - item.startMs > 30000) {
+        break;
       }
     }
     return null;
@@ -277,54 +290,84 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return doc;
   }
 
-  static int parseSrtTimestamp(String timestampStr) {
+  static int? tryParseSrtTimestamp(String timestampStr) {
     try {
-      final token = timestampStr.trim().split(RegExp(r'\s+')).first;
-      if (token.isEmpty) return 0;
+      var token = timestampStr.trim().split(RegExp(r'\s+')).first;
+      if (token.isEmpty) return null;
+      token = token.replaceAll(RegExp(r'''^[\[\("']+|[\]\)"']+$'''), '').trim();
+      if (token.isEmpty || !RegExp(r'\d').hasMatch(token)) return null;
 
       final normalized = token.replaceAll('.', ',');
       final parts = normalized.split(',');
-      var hms = parts[0];
-      var milli = parts.length > 1
-          ? (int.tryParse(
-                  parts[1].replaceAll(RegExp(r'[^0-9]'), '').padRight(3, '0').substring(0, 3),
-                ) ??
-                0)
-          : 0;
+      var hms = parts[0].trim();
+      if (hms.endsWith('s') || hms.endsWith('S')) {
+        hms = hms.substring(0, hms.length - 1);
+      }
+
+      var milli = 0;
+      if (parts.length > 1) {
+        var milliStr = parts[1];
+        if (milliStr.endsWith('s') || milliStr.endsWith('S')) {
+          milliStr = milliStr.substring(0, milliStr.length - 1);
+        }
+        final digits = milliStr.replaceAll(RegExp(r'[^0-9]'), '');
+        if (digits.isNotEmpty) {
+          milli = int.tryParse(digits.padRight(3, '0').substring(0, 3)) ?? 0;
+        }
+      }
 
       final hmsParts = hms.split(':');
-      if (hmsParts.length == 4 && parts.length == 1) {
+      final parsedInts = <int>[];
+      for (final p in hmsParts) {
+        final v = int.tryParse(p.trim());
+        if (v == null || v < 0) return null;
+        parsedInts.add(v);
+      }
+
+      if (parsedInts.length == 4 && parts.length == 1) {
         // Hỗ trợ trường hợp HH:MM:SS:mmm
-        final h = int.tryParse(hmsParts[0]) ?? 0;
-        final m = int.tryParse(hmsParts[1]) ?? 0;
-        final s = int.tryParse(hmsParts[2]) ?? 0;
-        milli = int.tryParse(
-              hmsParts[3].replaceAll(RegExp(r'[^0-9]'), '').padRight(3, '0').substring(0, 3),
-            ) ??
-            0;
+        final h = parsedInts[0];
+        final m = parsedInts[1];
+        final s = parsedInts[2];
+        final mDigits = hmsParts[3].trim().replaceAll(RegExp(r'[^0-9]'), '');
+        milli = mDigits.isNotEmpty
+            ? (int.tryParse(mDigits.padRight(3, '0').substring(0, 3)) ?? 0)
+            : 0;
         return (h * 3600 + m * 60 + s) * 1000 + milli;
       }
-      if (hmsParts.length == 3) {
-        final h = int.tryParse(hmsParts[0]) ?? 0;
-        final m = int.tryParse(hmsParts[1]) ?? 0;
-        final s = int.tryParse(hmsParts[2]) ?? 0;
-        return (h * 3600 + m * 60 + s) * 1000 + milli;
+      if (parsedInts.length == 3) {
+        final p0 = parsedInts[0];
+        final p1 = parsedInts[1];
+        final p2 = parsedInts[2];
+        final rawLast = hmsParts[2].trim();
+        // Nếu dạng 00:05:200 (không có phần thập phân ,/. và phần cuối có 3 chữ số hoặc >= 60) -> hiểu là MM:SS:mmm
+        if (parts.length == 1 && (rawLast.length == 3 || p2 >= 60)) {
+          final mDigits = rawLast.replaceAll(RegExp(r'[^0-9]'), '');
+          milli = mDigits.isNotEmpty
+              ? (int.tryParse(mDigits.padRight(3, '0').substring(0, 3)) ?? 0)
+              : 0;
+          return (p0 * 60 + p1) * 1000 + milli;
+        }
+        return (p0 * 3600 + p1 * 60 + p2) * 1000 + milli;
       }
-      if (hmsParts.length == 2) {
+      if (parsedInts.length == 2) {
         // MM:SS,mmm (tránh hiểu nhầm thành giờ:phút)
-        final m = int.tryParse(hmsParts[0]) ?? 0;
-        final s = int.tryParse(hmsParts[1]) ?? 0;
+        final m = parsedInts[0];
+        final s = parsedInts[1];
         return (m * 60 + s) * 1000 + milli;
       }
-      if (hmsParts.length == 1) {
-        final s = int.tryParse(hmsParts[0]) ?? 0;
+      if (parsedInts.length == 1) {
+        final s = parsedInts[0];
         return s * 1000 + milli;
       }
-      return 0;
+      return null;
     } catch (_) {
-      return 0;
+      return null;
     }
   }
+
+  static int parseSrtTimestamp(String timestampStr) =>
+      tryParseSrtTimestamp(timestampStr) ?? 0;
 
   Map<String, dynamic> toJson() => {
     'items': items.map((it) => it.toJson()).toList(),

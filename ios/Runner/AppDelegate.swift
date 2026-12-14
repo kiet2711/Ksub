@@ -333,11 +333,14 @@ import VideoToolbox
           attributes: nil
         )
 
-        let presets = AVAssetExportSession.exportPresets(compatibleWith: composition)
-        let preset = presets.contains(AVAssetExportPresetPassthrough)
-          ? AVAssetExportPresetPassthrough
-          : AVAssetExportPresetAppleM4A
-        guard let exportSession = AVAssetExportSession(asset: composition, presetName: preset) else {
+        let selectedSession: AVAssetExportSession?
+        if let passthrough = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough),
+           passthrough.supportedFileTypes.contains(.m4a) {
+          selectedSession = passthrough
+        } else {
+          selectedSession = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A)
+        }
+        guard let exportSession = selectedSession else {
           throw NSError(domain: "KsubMedia", code: 5, userInfo: [NSLocalizedDescriptionKey: "Không thể tạo export session"])
         }
         guard exportSession.supportedFileTypes.contains(.m4a) else {
@@ -346,7 +349,7 @@ import VideoToolbox
 
         exportSession.outputURL = outputUrl
         exportSession.outputFileType = .m4a
-        exportSession.shouldOptimizeForNetworkUse = false
+        exportSession.shouldOptimizeForNetworkUse = true
 
         await withCheckedContinuation { continuation in
           exportSession.exportAsynchronously {

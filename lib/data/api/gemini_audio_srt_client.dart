@@ -35,11 +35,18 @@ class GeminiAudioSrtClient {
   static const int inlineMaxBytes = 15 * 1024 * 1024;
   static const int defaultMaxOutputTokens = 32768;
 
+  static int _roundRobinCursor = 0;
+
+  static void resetRoundRobinCursor() {
+    _roundRobinCursor = 0;
+  }
+
   final List<String> apiKeys;
   final String modelId;
   final double temperature;
   final String thinkingLevel;
   final int maxOutputTokens;
+  final Duration serverErrorBackoff;
   final Dio dio;
 
   GeminiAudioSrtClient({
@@ -48,6 +55,7 @@ class GeminiAudioSrtClient {
     this.temperature = 0.2,
     this.thinkingLevel = 'high',
     this.maxOutputTokens = defaultMaxOutputTokens,
+    this.serverErrorBackoff = const Duration(seconds: 2),
     Dio? dio,
   }) : apiKeys = apiKeys
            .map((k) => k.trim())
@@ -61,7 +69,7 @@ class GeminiAudioSrtClient {
              BaseOptions(
                connectTimeout: const Duration(seconds: 30),
                sendTimeout: const Duration(seconds: 60),
-               receiveTimeout: const Duration(seconds: 120),
+               receiveTimeout: const Duration(seconds: 150),
              ),
            );
 
@@ -77,14 +85,15 @@ class GeminiAudioSrtClient {
 
   static String guessMimeType(String filePath) {
     final lower = filePath.toLowerCase().split('?').first;
-    if (lower.endsWith('.m4a') || lower.endsWith('.mp4')) return 'audio/mp4';
+    if (lower.endsWith('.m4a')) return 'audio/m4a';
+    if (lower.endsWith('.mp4')) return 'audio/mp4';
     if (lower.endsWith('.mp3')) return 'audio/mpeg';
     if (lower.endsWith('.wav')) return 'audio/wav';
     if (lower.endsWith('.aac')) return 'audio/aac';
     if (lower.endsWith('.ogg')) return 'audio/ogg';
     if (lower.endsWith('.flac')) return 'audio/flac';
     if (lower.endsWith('.webm')) return 'audio/webm';
-    return 'audio/mp4';
+    return 'audio/m4a';
   }
 
   /// Nghe trực tiếp [audioFile] và trả về [SubtitleDocument] gồm cả bản gốc + bản dịch + timestamp.
@@ -129,17 +138,23 @@ class GeminiAudioSrtClient {
         'nhận diện chính xác lời thoại tiếng Trung kèm timestamp và dịch sang $targetLanguage theo đúng thể loại & quy tắc.';
 
     Object? lastError;
+    final startIdx = _roundRobinCursor % apiKeys.length;
+    _roundRobinCursor = (startIdx + 1) % apiKeys.length;
+    String? prevFailReason;
 
     // Chỉ xoay qua danh sách Gemini API Key với CÙNG 1 model đã chọn (không fallback sang model/provider khác).
-    for (var i = 0; i < apiKeys.length; i++) {
+    for (var attempt = 0; attempt < apiKeys.length; attempt++) {
       if (isCancelled?.call() == true) {
         throw StateError('Đã huỷ tác vụ');
       }
-      final key = apiKeys[i];
+      final keyIdx = (startIdx + attempt) % apiKeys.length;
+      final key = apiKeys[keyIdx];
       onStatus?.call(
         apiKeys.length > 1
-            ? 'Gemini [$modelId | thinking:$thinkingLevel] (Key ${i + 1}/${apiKeys.length}) đang nghe & dịch trực tiếp...'
-            : 'Gemini [$modelId | thinking:$thinkingLevel] đang nghe & dịch trực tiếp...',
+            ? (attempt > 0 && prevFailReason != null
+                  ? '[Key ${keyIdx + 1}/${apiKeys.length} • sau $prevFailReason] Gemini đang nghe...'
+                  : '[Key ${keyIdx + 1}/${apiKeys.length}] Gemini đang nghe...')
+            : 'Gemini đang nghe ($modelId)...',
       );
 
       try {
@@ -190,22 +205,35 @@ class GeminiAudioSrtClient {
       } on DioException catch (e) {
         lastError = _toReadableException(e);
         final status = e.response?.statusCode;
-        // Chỉ thử key tiếp theo khi lỗi liên quan tới key/quota/tạm nghẽn (401/403/429/5xx)
+        // Xoay key tiếp theo khi lỗi key/quota/nghẽn (401/403/429/5xx) hoặc timeout/lỗi mạng
         final canRotateKey =
             status == 401 ||
             status == 403 ||
             status == 429 ||
-            (status != null && status >= 500);
-        if (!canRotateKey || i == apiKeys.length - 1) {
+            (status != null && status >= 500) ||
+            (status == null && e.type != DioExceptionType.cancel);
+        if (!canRotateKey || attempt == apiKeys.length - 1) {
           throw lastError;
         }
+        prevFailReason = status != null ? 'HTTP $status' : 'Timeout';
+        final nextKeyIdx = (startIdx + attempt + 1) % apiKeys.length;
         onStatus?.call(
-          'Key ${i + 1} lỗi HTTP $status trên $modelId ➔ Thử Key ${i + 2}/${apiKeys.length}...',
+          'Key ${keyIdx + 1} lỗi $prevFailReason ➔ Đổi Key ${nextKeyIdx + 1}/${apiKeys.length}...',
         );
+        if ((status == null || status >= 500) &&
+            serverErrorBackoff > Duration.zero) {
+          if (isCancelled?.call() == true) {
+            throw StateError('Đã huỷ tác vụ');
+          }
+          await Future<void>.delayed(serverErrorBackoff);
+          if (isCancelled?.call() == true) {
+            throw StateError('Đã huỷ tác vụ');
+          }
+        }
       } catch (e) {
-        if (e is StateError) rethrow;
+        if (e is StateError || e is GeminiAudioSrtException) rethrow;
         lastError = e;
-        if (i == apiKeys.length - 1) rethrow;
+        if (attempt == apiKeys.length - 1) rethrow;
       }
     }
 
@@ -463,12 +491,27 @@ class GeminiAudioSrtClient {
         final entry = list[i];
         if (entry is! Map) continue;
 
-        final startMs = SubtitleDocument.parseSrtTimestamp(
+        final parsedStart = SubtitleDocument.tryParseSrtTimestamp(
           entry['startTime']?.toString() ?? '',
         );
-        final endMs = SubtitleDocument.parseSrtTimestamp(
+        final parsedEnd = SubtitleDocument.tryParseSrtTimestamp(
           entry['endTime']?.toString() ?? '',
         );
+        if (parsedStart == null && parsedEnd == null) continue;
+
+        final int startMs;
+        final int endMs;
+        if (parsedStart != null && parsedEnd != null) {
+          startMs = parsedStart;
+          endMs = parsedEnd;
+        } else if (parsedStart != null) {
+          startMs = math.max(0, parsedStart);
+          endMs = startMs + 1500;
+        } else {
+          endMs = math.max(500, parsedEnd!);
+          startMs = math.max(0, endMs - 1500);
+        }
+
         final orig = (entry['originalText'] ?? entry['text'] ?? '')
             .toString()
             .trim();
@@ -504,32 +547,54 @@ class GeminiAudioSrtClient {
     return sanitizeTimeline(rawItems, totalDurationMs: totalDurationMs);
   }
 
-  /// Chuẩn hóa timeline: kẹp trong `[0, totalDurationMs]`, chống `endMs <= startMs`,
-  /// sắp xếp tăng dần, tránh chồng lấn nhẹ và đánh số lại `1..N`.
+  /// Chuẩn hóa timeline: sửa lỗi gõ nhầm HH:MM:00 trên clip ngắn, kẹp trong `[0, totalDurationMs]`,
+  /// chống `endMs <= startMs`, sắp xếp tăng dần, tránh chồng lấn và đánh số lại `1..N`.
   static SubtitleDocument sanitizeTimeline(
     List<SubtitleItem> items, {
     int totalDurationMs = 0,
   }) {
     if (items.isEmpty) return SubtitleDocument();
 
-    final hasMax = totalDurationMs > 0;
-    final sanitized = <SubtitleItem>[];
-
-    final sorted = List<SubtitleItem>.from(items)
-      ..sort((a, b) => a.startMs.compareTo(b.startMs));
-
-    for (final item in sorted) {
+    final validItems = <SubtitleItem>[];
+    for (final item in items) {
       final orig = item.originalText.trim();
       final trans = item.translatedText.trim();
       if (orig.isEmpty && trans.isEmpty) continue;
+      validItems.add(
+        SubtitleItem(
+          id: item.id,
+          startMs: math.max(0, item.startMs),
+          endMs: math.max(0, item.endMs),
+          originalText: orig.isNotEmpty ? orig : trans,
+          translatedText: trans.isNotEmpty ? trans : orig,
+        ),
+      );
+    }
+    if (validItems.isEmpty) return SubtitleDocument();
 
+    final scaledItems = _maybeFixMinuteHourScaling(
+      validItems,
+      totalDurationMs,
+    );
+
+    final hasMax = totalDurationMs > 0;
+    final maxAllowedMs = hasMax ? totalDurationMs + 2500 : 0;
+    final sanitized = <SubtitleItem>[];
+
+    final sorted = List<SubtitleItem>.from(scaledItems)
+      ..sort((a, b) => a.startMs.compareTo(b.startMs));
+
+    for (final item in sorted) {
       var start = math.max(0, item.startMs);
       var end = math.max(start, item.endMs);
 
       if (hasMax) {
-        if (start >= totalDurationMs) {
-          // Bỏ qua cue bịa vượt hẳn ra ngoài thời lượng tập phim
+        if (start >= maxAllowedMs) {
+          // Bỏ qua cue vượt hẳn biên dung sai thời lượng tập phim
           continue;
+        }
+        if (start >= totalDurationMs) {
+          start = math.max(0, totalDurationMs - 400);
         }
         if (end > totalDurationMs) {
           end = totalDurationMs;
@@ -537,8 +602,13 @@ class GeminiAudioSrtClient {
       }
 
       if (end <= start) {
-        final minDur = hasMax ? math.min(500, totalDurationMs - start) : 500;
+        final minDur = hasMax
+            ? math.min(500, math.max(100, totalDurationMs - start))
+            : 500;
         end = start + math.max(100, minDur);
+        if (hasMax && end > totalDurationMs) {
+          end = totalDurationMs;
+        }
       }
 
       sanitized.add(
@@ -546,17 +616,17 @@ class GeminiAudioSrtClient {
           id: sanitized.length + 1,
           startMs: start,
           endMs: end,
-          originalText: orig.isNotEmpty ? orig : trans,
-          translatedText: trans.isNotEmpty ? trans : orig,
+          originalText: item.originalText,
+          translatedText: item.translatedText,
         )..normalizeTranslation(),
       );
     }
 
-    // Xử lý chồng lấn nhẹ giữa 2 cue liên tiếp để cả sub lẫn TTS scheduler chạy mượt
+    // Xử lý chồng lấn giữa 2 cue liên tiếp để cả sub lẫn TTS scheduler chạy mượt
     for (var i = 0; i < sanitized.length - 1; i++) {
       final curr = sanitized[i];
       final next = sanitized[i + 1];
-      if (curr.endMs > next.startMs && next.startMs > curr.startMs + 250) {
+      if (curr.endMs > next.startMs && next.startMs > curr.startMs) {
         sanitized[i] = SubtitleItem(
           id: curr.id,
           startMs: curr.startMs,
@@ -570,6 +640,40 @@ class GeminiAudioSrtClient {
     final doc = SubtitleDocument(sanitized);
     doc.reindex();
     return doc;
+  }
+
+  static List<SubtitleItem> _maybeFixMinuteHourScaling(
+    List<SubtitleItem> items,
+    int totalDurationMs,
+  ) {
+    if (totalDurationMs <= 0 ||
+        totalDurationMs > 15 * 60 * 1000 ||
+        items.length < 2) {
+      return items;
+    }
+    final overCount = items.where((it) => it.startMs >= totalDurationMs).length;
+    if (overCount <= items.length * 0.6) {
+      return items;
+    }
+    final looksLikeScaled = items.every(
+      (it) =>
+          it.startMs % 60000 == 0 &&
+          (it.startMs ~/ 60) <= totalDurationMs + 2500,
+    );
+    if (!looksLikeScaled) {
+      return items;
+    }
+    return items
+        .map(
+          (it) => SubtitleItem(
+            id: it.id,
+            startMs: it.startMs ~/ 60,
+            endMs: it.endMs ~/ 60,
+            originalText: it.originalText,
+            translatedText: it.translatedText,
+          ),
+        )
+        .toList(growable: false);
   }
 
   static String _stripCodeFences(String text) {

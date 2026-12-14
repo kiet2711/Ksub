@@ -649,6 +649,7 @@ class SubtitlingPipeline {
             ? 'Tiếng Việt'
             : targetLanguage;
 
+        var directProgress = 0.45;
         final directDoc = await directClient.transcribeAndTranslate(
           audioFile: directAudioFile,
           totalDurationMs: totalDurationMs,
@@ -657,10 +658,11 @@ class SubtitlingPipeline {
           targetLanguage: resolvedTargetLang,
           isCancelled: () => _isCancelled,
           onStatus: (msg) {
+            directProgress = (directProgress + 0.08).clamp(0.45, 0.90);
             _emit(
               ProcessProgress(
                 stage: ProcessStage.aiTranslating,
-                progress: 0.65,
+                progress: directProgress,
                 message: msg,
               ),
             );
