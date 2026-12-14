@@ -8293,6 +8293,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         voicePitch: settings.ttsVoicePitch,
         voiceWarmth: settings.ttsVoiceWarmth,
         voiceBrightness: settings.ttsVoiceBrightness,
+        ttsSyncOffsetMs: settings.ttsSyncOffsetMs,
         onOriginalVolumeChanged: (val) {
           settings.originalVideoVolume = val;
           if (_isTtsActive) {
@@ -8318,6 +8319,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                 ),
               );
             },
+        onTtsSyncOffsetChanged: (offsetMs) async {
+          settings.ttsSyncOffsetMs = offsetMs;
+          await _ttsScheduler?.setSyncOffsetMs(offsetMs);
+          if (mounted) setState(() {});
+        },
       ),
     );
   }
@@ -8331,13 +8337,16 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     final pitch = _settings?.ttsVoicePitch ?? 1.0;
     final warmth = _settings?.ttsVoiceWarmth ?? 0.0;
     final brightness = _settings?.ttsVoiceBrightness ?? 0.0;
+    final syncOffsetMs = _settings?.ttsSyncOffsetMs ?? 0;
     _ttsScheduler ??= TtsAudioScheduler.withTone(
       doc,
       pitch: pitch,
       warmth: warmth,
       brightness: brightness,
+      syncOffsetMs: syncOffsetMs,
     );
     _ttsScheduler!.setDocument(doc);
+    await _ttsScheduler!.setSyncOffsetMs(syncOffsetMs);
     await _ttsScheduler!.setVoiceTone(
       pitch: pitch,
       warmth: warmth,

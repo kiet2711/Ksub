@@ -393,4 +393,47 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'long-pressing dubbing button on HongguoFeedScreen opens DualVolumeSheet with global TTS sync offset',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final settings = await SettingsRepository.getInstance();
+      settings.ttsSyncOffsetMs = -100;
+      addTearDown(() => settings.ttsSyncOffsetMs = 0);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HongguoFeedScreen(
+            discoverDramas: <HongguoDramaItem>[_sampleDrama()],
+            enablePlayer: false,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final dubbingFinder = find.byIcon(Icons.record_voice_over_rounded);
+      expect(dubbingFinder, findsOneWidget);
+
+      await tester.longPress(dubbingFinder);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Đồng bộ Giọng Đọc AI'), findsOneWidget);
+      expect(find.text('Sớm 0,1s'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('-0,2s'));
+      await tester.tap(find.text('-0,2s'));
+      await tester.pump();
+
+      expect(find.text('Sớm 0,3s'), findsOneWidget);
+      expect(settings.ttsSyncOffsetMs, -300);
+    },
+  );
 }

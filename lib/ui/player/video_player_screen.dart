@@ -260,7 +260,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             setState(() {
               _currentDocument = loadedDoc;
               _ttsScheduler.dispose();
-              _ttsScheduler = TtsAudioScheduler(loadedDoc);
               _ttsScheduler = _createTtsScheduler(loadedDoc);
             });
           }
@@ -387,7 +386,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       setState(() {
         _currentDocument = doc;
         _ttsScheduler.dispose();
-        _ttsScheduler = TtsAudioScheduler(doc);
         _ttsScheduler = _createTtsScheduler(doc);
       });
 
@@ -465,7 +463,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       setState(() {
         _settings.isTtsPlaybackEnabled = true;
         _ttsScheduler.dispose();
-        _ttsScheduler = TtsAudioScheduler(_currentDocument);
         _ttsScheduler = _createTtsScheduler(_currentDocument);
       });
       final pos = _controller?.value.position.inMilliseconds ?? 0;
@@ -519,7 +516,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (mounted) {
         setState(() {
           _ttsScheduler.dispose();
-          _ttsScheduler = TtsAudioScheduler(_currentDocument);
           _ttsScheduler = _createTtsScheduler(_currentDocument);
         });
         final pos = _controller?.value.position.inMilliseconds ?? 0;
@@ -830,11 +826,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       pitch: _settings.ttsVoicePitch,
       warmth: _settings.ttsVoiceWarmth,
       brightness: _settings.ttsVoiceBrightness,
+      syncOffsetMs: _settings.ttsSyncOffsetMs,
     );
   }
 
   Future<void> _initSettingsAndPlayer() async {
     _settings = await SettingsRepository.getInstance();
+    await _ttsScheduler.setSyncOffsetMs(_settings.ttsSyncOffsetMs);
     await _ttsScheduler.setVoiceTone(
       pitch: _settings.ttsVoicePitch,
       warmth: _settings.ttsVoiceWarmth,
@@ -910,7 +908,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           setState(() {
             _currentDocument = newDoc;
             _ttsScheduler.dispose();
-            _ttsScheduler = TtsAudioScheduler(newDoc);
             _ttsScheduler = _createTtsScheduler(newDoc);
           });
           await _applyAudioVolumes();
@@ -1671,7 +1668,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           setState(() {
             _currentDocument = newDoc;
             _ttsScheduler.dispose();
-            _ttsScheduler = TtsAudioScheduler(newDoc);
             _ttsScheduler = _createTtsScheduler(newDoc);
           });
           await _applyAudioVolumes();
@@ -5024,7 +5020,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _loadRelatedVideos(newBvid);
     }
 
-    _ttsScheduler = TtsAudioScheduler(newDocument);
     _ttsScheduler = _createTtsScheduler(newDocument);
     await _initPlayerForPath(newVideoPath, refreshHongguoUrl: false);
   }
@@ -6565,7 +6560,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted) return;
     setState(() {
       _currentDocument = shiftedDocument;
-      _ttsScheduler = TtsAudioScheduler(shiftedDocument);
       _ttsScheduler = _createTtsScheduler(shiftedDocument);
     });
     await oldScheduler.dispose();
@@ -6620,7 +6614,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted) return;
     setState(() {
       _currentDocument = restoredDoc!;
-      _ttsScheduler = TtsAudioScheduler(restoredDoc);
       _ttsScheduler = _createTtsScheduler(restoredDoc);
     });
     await oldScheduler.dispose();
@@ -7314,7 +7307,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                         setState(() {
                                           _currentDocument = newDoc;
                                           _ttsScheduler.dispose();
-                                          _ttsScheduler = TtsAudioScheduler(
+                                          _ttsScheduler = _createTtsScheduler(
                                             newDoc,
                                           );
                                         });
@@ -8157,6 +8150,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                         voiceWarmth: _settings.ttsVoiceWarmth,
                                         voiceBrightness:
                                             _settings.ttsVoiceBrightness,
+                                        ttsSyncOffsetMs:
+                                            _settings.ttsSyncOffsetMs,
                                         onOriginalVolumeChanged: (val) async {
                                           setState(() {
                                             _settings.originalVideoVolume = val;
@@ -8189,6 +8184,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                               );
                                               setSheetState(() {});
                                             },
+                                        onTtsSyncOffsetChanged: (offsetMs) async {
+                                          _settings.ttsSyncOffsetMs = offsetMs;
+                                          await _ttsScheduler.setSyncOffsetMs(
+                                            offsetMs,
+                                          );
+                                          _syncTtsWithVideo();
+                                          if (mounted) setState(() {});
+                                          setSheetState(() {});
+                                        },
                                       );
                                     },
                                   ),
@@ -8830,7 +8834,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           setState(() {
             _currentDocument = newDoc;
             _ttsScheduler.dispose();
-            _ttsScheduler = TtsAudioScheduler(newDoc);
             _ttsScheduler = _createTtsScheduler(newDoc);
           });
         },
@@ -9083,7 +9086,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                         setState(() {
                                           _currentDocument = newDoc;
                                           _ttsScheduler.dispose();
-                                          _ttsScheduler = TtsAudioScheduler(
+                                          _ttsScheduler = _createTtsScheduler(
                                             newDoc,
                                           );
                                         });

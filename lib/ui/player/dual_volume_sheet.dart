@@ -17,6 +17,8 @@ class DualVolumeSheet extends StatefulWidget {
   final double? voiceWarmth;
   final double? voiceBrightness;
   final VoiceToneChangedCallback? onVoiceToneChanged;
+  final int? ttsSyncOffsetMs;
+  final Future<void> Function(int offsetMs)? onTtsSyncOffsetChanged;
 
   const DualVolumeSheet({
     super.key,
@@ -28,6 +30,8 @@ class DualVolumeSheet extends StatefulWidget {
     this.voiceWarmth,
     this.voiceBrightness,
     this.onVoiceToneChanged,
+    this.ttsSyncOffsetMs,
+    this.onTtsSyncOffsetChanged,
   });
 
   @override
@@ -35,6 +39,9 @@ class DualVolumeSheet extends StatefulWidget {
 }
 
 class _DualVolumeSheetState extends State<DualVolumeSheet> {
+  static const int _minSyncOffsetMs = -5000;
+  static const int _maxSyncOffsetMs = 5000;
+
   static const List<({String label, double pitch, double warmth, double brightness})>
       _voicePresets = [
     (label: 'Mặc định', pitch: 1.0, warmth: 0.0, brightness: 0.0),
@@ -43,11 +50,14 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
     (label: 'Trong rõ', pitch: 1.04, warmth: -0.10, brightness: 0.40),
   ];
 
+  final TextEditingController _syncOffsetController = TextEditingController();
   late double _originalVolume;
   late double _aiVolume;
   late double _voicePitch;
   late double _voiceWarmth;
   late double _voiceBrightness;
+  late int _ttsSyncOffsetMs;
+  bool _isUpdatingSyncOffset = false;
 
   @override
   void initState() {
@@ -57,6 +67,16 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
     _voicePitch = (widget.voicePitch ?? 1.0).clamp(0.75, 1.25);
     _voiceWarmth = (widget.voiceWarmth ?? 0.0).clamp(-1.0, 1.0);
     _voiceBrightness = (widget.voiceBrightness ?? 0.0).clamp(-1.0, 1.0);
+    _ttsSyncOffsetMs = (widget.ttsSyncOffsetMs ?? 0).clamp(
+      _minSyncOffsetMs,
+      _maxSyncOffsetMs,
+    );
+  }
+
+  @override
+  void dispose() {
+    _syncOffsetController.dispose();
+    super.dispose();
   }
 
   @override
@@ -78,6 +98,13 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
     if (oldWidget.voiceBrightness != widget.voiceBrightness &&
         widget.voiceBrightness != null) {
       _voiceBrightness = widget.voiceBrightness!.clamp(-1.0, 1.0);
+    }
+    if (oldWidget.ttsSyncOffsetMs != widget.ttsSyncOffsetMs &&
+        widget.ttsSyncOffsetMs != null) {
+      _ttsSyncOffsetMs = widget.ttsSyncOffsetMs!.clamp(
+        _minSyncOffsetMs,
+        _maxSyncOffsetMs,
+      );
     }
   }
 
@@ -122,15 +149,18 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
           children: [
             Icon(icon, color: Colors.white70, size: 16),
             const SizedBox(width: 6),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+            Expanded(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
             Text(
               valueText,
               style: const TextStyle(
@@ -306,6 +336,215 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
     widget.onAiVolumeChanged(clamped);
   }
 
+  String _formatSecondsValue(int ms) {
+    final seconds = ms / 1000.0;
+    final formatted = seconds == seconds.roundToDouble()
+        ? seconds.toStringAsFixed(0)
+        : seconds
+            .toStringAsFixed(2)
+            .replaceFirst(RegExp(r'0+$'), '')
+            .replaceFirst(RegExp(r'\.$'), '');
+    return formatted.replaceAll('.', ',');
+  }
+
+  String _formatSyncOffsetLabel(int offsetMs) {
+    if (offsetMs == 0) return '0s (Chuẩn SRT)';
+    if (offsetMs < 0) return 'Sớm ${_formatSecondsValue(offsetMs.abs())}s';
+    return 'Muộn ${_formatSecondsValue(offsetMs)}s';
+  }
+
+  Future<void> _applySyncOffsetMs(int targetOffsetMs) async {
+    final callback = widget.onTtsSyncOffsetChanged;
+    if (callback == null || _isUpdatingSyncOffset) return;
+    final clamped = targetOffsetMs.clamp(_minSyncOffsetMs, _maxSyncOffsetMs);
+    setState(() {
+      _ttsSyncOffsetMs = clamped;
+      _isUpdatingSyncOffset = true;
+    });
+    try {
+      await callback(clamped);
+    } finally {
+      if (mounted) setState(() => _isUpdatingSyncOffset = false);
+    }
+  }
+
+  Future<void> _applyCustomSyncOffset() async {
+    FocusScope.of(context).unfocus();
+    final raw = _syncOffsetController.text
+        .trim()
+        .replaceAll(RegExp(r'[sS]|giây|giay', caseSensitive: false), '')
+        .trim()
+        .replaceAll(',', '.');
+    final seconds = double.tryParse(raw);
+    if (seconds == null || !seconds.isFinite) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nhập số giây hợp lệ. Ví dụ: -0,2 hoặc 0,15.'),
+        ),
+      );
+      return;
+    }
+    await _applySyncOffsetMs((seconds * 1000).round());
+  }
+
+  Widget _buildSyncStepButton(String label, int deltaMs) {
+    final isEarlier = deltaMs < 0;
+    return OutlinedButton(
+      onPressed:
+          _isUpdatingSyncOffset ? null : () => _applySyncOffsetMs(_ttsSyncOffsetMs + deltaMs),
+      style: OutlinedButton.styleFrom(
+        foregroundColor:
+            isEarlier ? const Color(0xFF64B5F6) : AppTheme.primaryEmerald,
+        side: BorderSide(
+          color: (isEarlier ? const Color(0xFF64B5F6) : AppTheme.primaryEmerald)
+              .withValues(alpha: 0.45),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+
+  Widget _buildSyncOffsetCard(BuildContext context) {
+    final statusColor = _ttsSyncOffsetMs == 0
+        ? Colors.white70
+        : (_ttsSyncOffsetMs < 0
+              ? const Color(0xFF64B5F6)
+              : AppTheme.primaryEmerald);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1F2029),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.timer_outlined,
+                color: AppTheme.primaryEmerald,
+                size: 19,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Đồng bộ Giọng Đọc AI',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  _formatSyncOffsetLabel(_ttsSyncOffsetMs),
+                  style: TextStyle(
+                    color: statusColor,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              TextButton(
+                onPressed: _isUpdatingSyncOffset || _ttsSyncOffsetMs == 0
+                    ? null
+                    : () {
+                        _syncOffsetController.clear();
+                        _applySyncOffsetMs(0);
+                      },
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text(
+                  'Về 0s',
+                  style: TextStyle(
+                    color: Colors.white60,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Chỉnh riêng thời điểm cất tiếng so với chữ SRT (âm = đọc sớm hơn, dương = đọc muộn hơn).',
+            style: TextStyle(color: Colors.white54, fontSize: 11.5),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _buildSyncStepButton('-0,5s', -500),
+              _buildSyncStepButton('-0,2s', -200),
+              _buildSyncStepButton('-0,1s', -100),
+              _buildSyncStepButton('+0,1s', 100),
+              _buildSyncStepButton('+0,2s', 200),
+              _buildSyncStepButton('+0,5s', 500),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _syncOffsetController,
+                  enabled: !_isUpdatingSyncOffset,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                    decimal: true,
+                  ),
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    labelText: 'Mốc tùy chỉnh (giây)',
+                    hintText: '-0,2 hoặc 0,15',
+                    border: OutlineInputBorder(),
+                  ),
+                  onSubmitted: (_) => _applyCustomSyncOffset(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed:
+                    _isUpdatingSyncOffset ? null : _applyCustomSyncOffset,
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.primaryEmerald,
+                  foregroundColor: Colors.black,
+                ),
+                child: const Text(
+                  'Áp dụng',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildVolumeCard({
     required BuildContext context,
     required IconData icon,
@@ -414,11 +653,15 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
       onChanged: _updateAiVolume,
     );
 
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final hasVoiceTone = widget.onVoiceToneChanged != null;
+    final hasSyncOffset = widget.onTtsSyncOffsetChanged != null;
+
     return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: maxHeight),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomInset),
           decoration: BoxDecoration(
             color: AppTheme.darkCard,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
@@ -437,15 +680,17 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
                       size: 24,
                     ),
                     const SizedBox(width: 10),
-                    const Text(
-                      'Điều Khiển Âm Thanh Độc Lập',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.bold,
+                    const Expanded(
+                      child: Text(
+                        'Điều Khiển Âm Thanh Độc Lập',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
-                    const Spacer(),
                     IconButton(
                       icon: const Icon(Icons.close, color: Colors.white70),
                       onPressed: () => Navigator.pop(context),
@@ -467,9 +712,25 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
                   const SizedBox(height: 12),
                   aiCard,
                 ],
-                if (widget.onVoiceToneChanged != null) ...[
+                if (isLandscape && hasVoiceTone && hasSyncOffset) ...[
                   const SizedBox(height: 12),
-                  _buildVoiceTuningCard(context),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: _buildVoiceTuningCard(context)),
+                      const SizedBox(width: 14),
+                      Expanded(child: _buildSyncOffsetCard(context)),
+                    ],
+                  ),
+                ] else ...[
+                  if (hasVoiceTone) ...[
+                    const SizedBox(height: 12),
+                    _buildVoiceTuningCard(context),
+                  ],
+                  if (hasSyncOffset) ...[
+                    const SizedBox(height: 12),
+                    _buildSyncOffsetCard(context),
+                  ],
                 ],
               ],
             ),

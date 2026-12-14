@@ -1303,6 +1303,7 @@ private final class IosTtsAudioPlayer {
 
   private var audioFile: AVAudioFile?
   private var totalFrames: AVAudioFramePosition = 0
+  private var leadingTrimFrame: AVAudioFramePosition = 0
   private var seekFrame: AVAudioFramePosition = 0
   private var hasScheduledSegment = false
   private var scheduleToken: UInt64 = 0
@@ -1319,9 +1320,65 @@ private final class IosTtsAudioPlayer {
   private var eqEnabled = false
   private var bandGainsDb: [Float] = [0, 0, 0, 0, 0]
 
+  private var appliedRate: Float = -1
+  private var appliedPitch: Float = -1
+  private var appliedEqEnabled: Bool?
+  private var appliedBandGainsDb: [Float] = []
+
   init(playerId: Int, onCompleted: @escaping (Int) -> Void) {
     self.playerId = playerId
     self.onCompleted = onCompleted
+  }
+
+  private static func detectLeadingSilenceFrame(
+    file: AVAudioFile,
+    totalFrames: AVAudioFramePosition
+  ) -> AVAudioFramePosition {
+    let sampleRate = file.processingFormat.sampleRate
+    let channelCount = Int(file.processingFormat.channelCount)
+    guard sampleRate > 0, channelCount > 0 else { return 0 }
+    let minRemainingFrames = AVAudioFramePosition(sampleRate * 0.12)
+    let maxScanFrames = AVAudioFramePosition(sampleRate * 0.35)
+    let scanLimit = min(maxScanFrames, max(0, totalFrames - minRemainingFrames))
+    guard scanLimit > 0 else { return 0 }
+
+    let prevPos = file.framePosition
+    defer { file.framePosition = prevPos }
+    file.framePosition = 0
+
+    let chunkSize: AVAudioFrameCount = 2048
+    guard let buffer = AVAudioPCMBuffer(
+      pcmFormat: file.processingFormat,
+      frameCapacity: chunkSize
+    ) else {
+      return 0
+    }
+
+    let threshold: Float = 0.004 // ~ -48 dBFS để không cắt âm đầu câu
+    var scanned: AVAudioFramePosition = 0
+
+    while scanned < scanLimit {
+      let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunkSize), scanLimit - scanned))
+      do {
+        try file.read(into: buffer, frameCount: toRead)
+      } catch {
+        return 0
+      }
+      let readCount = Int(buffer.frameLength)
+      if readCount == 0 { break }
+      guard let channelData = buffer.floatChannelData else { return 0 }
+      for frameIdx in 0..<readCount {
+        for ch in 0..<channelCount {
+          if abs(channelData[ch][frameIdx]) >= threshold {
+            let firstActiveFrame = scanned + AVAudioFramePosition(frameIdx)
+            let safetyMargin = AVAudioFramePosition(sampleRate * 0.012)
+            return max(0, firstActiveFrame - safetyMargin)
+          }
+        }
+      }
+      scanned += AVAudioFramePosition(readCount)
+    }
+    return 0
   }
 
   func setFilePath(_ path: String, completion: @escaping (Int?) -> Void) {
@@ -1340,6 +1397,8 @@ private final class IosTtsAudioPlayer {
           return
         }
 
+        let trimFrame = Self.detectLeadingSilenceFrame(file: file, totalFrames: frames)
+
         self.scheduleToken &+= 1
         self.playerNode?.stop()
         self.hasScheduledSegment = false
@@ -1347,12 +1406,19 @@ private final class IosTtsAudioPlayer {
         self.isPaused = false
         self.isCompleted = false
         self.pausedFrame = nil
-        self.seekFrame = 0
+        self.leadingTrimFrame = trimFrame
+        self.seekFrame = trimFrame
         self.audioFile = file
         self.totalFrames = frames
 
-        _ = self.setupEngineIfNeeded(format: format)
-        let durationMs = Int((Double(frames) / format.sampleRate) * 1000.0)
+        if self.setupEngineIfNeeded(format: format) {
+          if let eng = self.engine, !eng.isRunning {
+            eng.prepare()
+          }
+          self.scheduleFromCurrentFrameLocked()
+        }
+        let playableFrames = max(1, frames - trimFrame)
+        let durationMs = Int((Double(playableFrames) / format.sampleRate) * 1000.0)
         DispatchQueue.main.async { completion(durationMs) }
       } catch {
         print("[IosTtsAudioPlayer] setFilePath error: \(error)")
@@ -1375,7 +1441,7 @@ private final class IosTtsAudioPlayer {
       }
 
       if self.isCompleted {
-        self.seekFrame = 0
+        self.seekFrame = self.leadingTrimFrame
         self.isCompleted = false
         self.hasScheduledSegment = false
       }
@@ -1385,7 +1451,9 @@ private final class IosTtsAudioPlayer {
       }
 
       self.applyEffectsLocked()
-      node.volume = self.volume
+      if abs(node.volume - self.volume) > 0.001 {
+        node.volume = self.volume
+      }
       node.play()
       self.isPlaying = true
       self.isPaused = false
@@ -1419,7 +1487,7 @@ private final class IosTtsAudioPlayer {
       self.scheduleToken &+= 1
       self.playerNode?.stop()
       self.hasScheduledSegment = false
-      self.seekFrame = 0
+      self.seekFrame = self.leadingTrimFrame
       self.pausedFrame = nil
       self.isPlaying = false
       self.isPaused = false
@@ -1435,8 +1503,10 @@ private final class IosTtsAudioPlayer {
         return
       }
       let sampleRate = file.processingFormat.sampleRate
-      let targetFrame = AVAudioFramePosition((Double(max(0, positionMs)) / 1000.0) * sampleRate)
-      self.seekFrame = min(max(0, targetFrame), max(0, self.totalFrames - 1))
+      let relativeFrame = AVAudioFramePosition((Double(max(0, positionMs)) / 1000.0) * sampleRate)
+      let targetFrame = self.leadingTrimFrame + max(0, relativeFrame)
+      let maxValidFrame = max(self.leadingTrimFrame, self.totalFrames - 1)
+      self.seekFrame = min(max(self.leadingTrimFrame, targetFrame), maxValidFrame)
       self.pausedFrame = self.isPaused ? self.seekFrame : nil
       self.isCompleted = false
 
@@ -1543,7 +1613,8 @@ private final class IosTtsAudioPlayer {
 
   private func currentPositionMsLocked(sampleRate: Double) -> Int {
     guard sampleRate > 0 else { return 0 }
-    return Int((Double(currentFrameLocked()) / sampleRate) * 1000.0)
+    let relativeFrame = max(0, currentFrameLocked() - leadingTrimFrame)
+    return Int((Double(relativeFrame) / sampleRate) * 1000.0)
   }
 
   private func scheduleFromCurrentFrameLocked() {
@@ -1637,11 +1708,13 @@ private final class IosTtsAudioPlayer {
     self.equalizer = eq
     self.engineFormat = format
     self.applyEffectsLocked()
+    eng.prepare()
     return true
   }
 
   private func applyEffectsLocked() {
-    if let tp = timePitch {
+    if let tp = timePitch,
+       abs(appliedRate - playbackRate) >= 0.001 || abs(appliedPitch - pitchFactor) >= 0.001 {
       let needsRate = abs(playbackRate - 1.0) >= 0.005
       let needsPitch = abs(pitchFactor - 1.0) >= 0.005
       if !needsRate && !needsPitch {
@@ -1653,12 +1726,17 @@ private final class IosTtsAudioPlayer {
         tp.rate = playbackRate
         tp.pitch = Float(1200.0 * log2(Double(pitchFactor)))
       }
+      appliedRate = playbackRate
+      appliedPitch = pitchFactor
     }
-    if let eq = equalizer {
+    if let eq = equalizer,
+       appliedEqEnabled != eqEnabled || appliedBandGainsDb != bandGainsDb {
       eq.bypass = !eqEnabled
       for idx in 0..<min(eq.bands.count, bandGainsDb.count) {
         eq.bands[idx].gain = bandGainsDb[idx]
       }
+      appliedEqEnabled = eqEnabled
+      appliedBandGainsDb = bandGainsDb
     }
   }
 
@@ -1666,13 +1744,17 @@ private final class IosTtsAudioPlayer {
   private func ensureEngineRunningLocked() -> Bool {
     guard let eng = engine else { return false }
     let session = AVAudioSession.sharedInstance()
-    do {
-      if session.category != .playback || !session.categoryOptions.contains(.mixWithOthers) {
-        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+    let needsSessionConfig =
+      session.category != .playback || !session.categoryOptions.contains(.mixWithOthers)
+    if needsSessionConfig || !eng.isRunning {
+      do {
+        if needsSessionConfig {
+          try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        }
+        try session.setActive(true)
+      } catch {
+        print("[IosTtsAudioPlayer] AVAudioSession error: \(error)")
       }
-      try session.setActive(true)
-    } catch {
-      print("[IosTtsAudioPlayer] AVAudioSession error: \(error)")
     }
 
     if !eng.isRunning {
@@ -1700,5 +1782,9 @@ private final class IosTtsAudioPlayer {
     equalizer = nil
     engineFormat = nil
     hasScheduledSegment = false
+    appliedRate = -1
+    appliedPitch = -1
+    appliedEqEnabled = nil
+    appliedBandGainsDb = []
   }
 }

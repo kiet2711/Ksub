@@ -239,6 +239,21 @@ class SettingsRepository {
   set ttsVoiceBrightness(double v) =>
       prefs.setDouble('tts_voice_brightness', v.clamp(-1.0, 1.0));
 
+  static const int minTtsSyncOffsetMs = -5000;
+  static const int maxTtsSyncOffsetMs = 5000;
+
+  /// Độ lệch đồng bộ giọng lồng tiếng AI so với phụ đề SRT (ms).
+  /// Âm = đọc sớm hơn SRT; Dương = đọc muộn hơn SRT.
+  int get ttsSyncOffsetMs =>
+      (prefs.getInt('tts_sync_offset_ms') ?? 0).clamp(
+        minTtsSyncOffsetMs,
+        maxTtsSyncOffsetMs,
+      );
+  set ttsSyncOffsetMs(int v) => prefs.setInt(
+    'tts_sync_offset_ms',
+    v.clamp(minTtsSyncOffsetMs, maxTtsSyncOffsetMs),
+  );
+
   String get geminiCustomPrompt =>
       prefs.getString('gemini_custom_prompt') ?? '';
   set geminiCustomPrompt(String v) =>

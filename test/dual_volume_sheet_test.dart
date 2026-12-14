@@ -117,5 +117,76 @@ void main() {
       expect(latestBrightness, 0.0);
     },
   );
+
+  testWidgets(
+    'DualVolumeSheet sync offset buttons, custom input, and reset update live',
+    (tester) async {
+      int latestOffsetMs = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () {
+                  showModalBottomSheet<void>(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) => DualVolumeSheet(
+                      originalVolume: 0.25,
+                      aiVolume: 1.0,
+                      ttsSyncOffsetMs: latestOffsetMs,
+                      onOriginalVolumeChanged: (_) {},
+                      onAiVolumeChanged: (_) {},
+                      onTtsSyncOffsetChanged: (offsetMs) async {
+                        latestOffsetMs = offsetMs;
+                      },
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Đồng bộ Giọng Đọc AI'), findsOneWidget);
+      expect(find.text('0s (Chuẩn SRT)'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('-0,2s'));
+      await tester.tap(find.text('-0,2s'));
+      await tester.pump();
+      expect(latestOffsetMs, -200);
+      expect(find.text('Sớm 0,2s'), findsOneWidget);
+
+      await tester.tap(find.text('-0,1s'));
+      await tester.pump();
+      expect(latestOffsetMs, -300);
+      expect(find.text('Sớm 0,3s'), findsOneWidget);
+
+      await tester.tap(find.text('+0,1s'));
+      await tester.pump();
+      expect(latestOffsetMs, -200);
+      expect(find.text('Sớm 0,2s'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), '0,15');
+      await tester.pump();
+      await tester.ensureVisible(find.text('Áp dụng'));
+      await tester.tap(find.text('Áp dụng'));
+      await tester.pump();
+      expect(latestOffsetMs, 150);
+      expect(find.text('Muộn 0,15s'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Về 0s'));
+      await tester.tap(find.text('Về 0s'));
+      await tester.pump();
+      expect(latestOffsetMs, 0);
+      expect(find.text('0s (Chuẩn SRT)'), findsOneWidget);
+    },
+  );
 }
 

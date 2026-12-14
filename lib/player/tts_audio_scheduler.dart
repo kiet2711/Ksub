@@ -14,12 +14,18 @@ class _PreparedAudio {
   final String path;
   final int durationMs;
   final double speed;
+  double appliedSpeed;
+  double appliedVolume;
+  bool atStart;
 
-  const _PreparedAudio({
+  _PreparedAudio({
     required this.itemId,
     required this.path,
     required this.durationMs,
     required this.speed,
+    required this.appliedSpeed,
+    required this.appliedVolume,
+    this.atStart = true,
   });
 }
 
@@ -39,7 +45,8 @@ class _VideoState {
   });
 }
 
-abstract class _TtsPlayerBackend {
+@visibleForTesting
+abstract class TtsPlayerBackend {
   bool get playing;
   bool get isCompleted;
   double get speed;
@@ -61,7 +68,7 @@ abstract class _TtsPlayerBackend {
   Future<void> dispose();
 }
 
-class _JustAudioTtsPlayer implements _TtsPlayerBackend {
+class _JustAudioTtsPlayer implements TtsPlayerBackend {
   final AndroidEqualizer? _equalizer;
   late final AudioPlayer _player;
 
@@ -146,7 +153,7 @@ class _JustAudioTtsPlayer implements _TtsPlayerBackend {
   Future<void> dispose() => _player.dispose();
 }
 
-class _IosChannelTtsPlayer implements _TtsPlayerBackend {
+class _IosChannelTtsPlayer implements TtsPlayerBackend {
   static const MethodChannel _channel = MethodChannel(
     'com.ksub.app/ios_tts_player',
   );
@@ -362,20 +369,28 @@ class _IosChannelTtsPlayer implements _TtsPlayerBackend {
 class TtsAudioScheduler {
   static const int lateStartToleranceMs = 100;
   static const int resyncThresholdMs = 180;
+  static const int preTriggerLookaheadMs = 60;
+  static const int minSyncOffsetMs = -5000;
+  static const int maxSyncOffsetMs = 5000;
 
-  late final List<_TtsPlayerBackend> _players;
+  late final List<TtsPlayerBackend> _players;
   final List<_PreparedAudio?> _prepared = [null, null];
   final List<int?> _preparingItemIds = [null, null];
   final List<int> _loadEpochs = [0, 0];
+  final List<String?> _appliedToneKeys = [null, null];
 
   SubtitleDocument? _document;
   int _currentPlayerIndex = -1;
   int _activeItemId = -1;
+  SubtitleItem? _activeItem;
   int _lastPlayedItemId = -1;
   bool _explicitSeekPending = false;
   bool _needsResyncAfterInterruption = false;
   bool _isHandlingUpdate = false;
   _VideoState? _pendingVideoState;
+  _VideoState? _lastRawVideoState;
+  DateTime? _lastRawVideoStateAt;
+  double _lastVideoSpeed = 1.0;
   int _timelineEpoch = 0;
   bool _enabled = true;
   bool _disposed = false;
@@ -383,6 +398,7 @@ class TtsAudioScheduler {
   double _pitch = 1.0;
   double _warmth = 0.0;
   double _brightness = 0.0;
+  int _syncOffsetMs = 0;
 
   TtsAudioScheduler([this._document]) {
     _initPlayers();
@@ -393,16 +409,27 @@ class TtsAudioScheduler {
     double pitch = 1.0,
     double warmth = 0.0,
     double brightness = 0.0,
+    int syncOffsetMs = 0,
   }) : _pitch = pitch.clamp(0.75, 1.25),
        _warmth = warmth.clamp(-1.0, 1.0),
-       _brightness = brightness.clamp(-1.0, 1.0) {
+       _brightness = brightness.clamp(-1.0, 1.0),
+       _syncOffsetMs = syncOffsetMs.clamp(minSyncOffsetMs, maxSyncOffsetMs) {
     _initPlayers();
   }
+
+  @visibleForTesting
+  TtsAudioScheduler.forTesting(
+    this._document, {
+    required List<TtsPlayerBackend> players,
+    int syncOffsetMs = 0,
+  }) : assert(players.length == 2),
+       _syncOffsetMs = syncOffsetMs.clamp(minSyncOffsetMs, maxSyncOffsetMs),
+       _players = players;
 
   void _initPlayers() {
     final useIosNative = !kIsWeb && Platform.isIOS;
     final useAndroidEq = !kIsWeb && Platform.isAndroid;
-    _players = List<_TtsPlayerBackend>.generate(
+    _players = List<TtsPlayerBackend>.generate(
       2,
       (_) => useIosNative
           ? _IosChannelTtsPlayer()
@@ -412,12 +439,16 @@ class TtsAudioScheduler {
   }
 
   SubtitleDocument? get currentDocument => _document;
+  int get syncOffsetMs => _syncOffsetMs;
 
   void setDocument(SubtitleDocument? document) {
     _document = document;
     _activeItemId = -1;
+    _activeItem = null;
     _lastPlayedItemId = -1;
     _explicitSeekPending = false;
+    _lastRawVideoState = null;
+    _lastRawVideoStateAt = null;
     _invalidateLoads();
     unawaited(stop());
   }
@@ -433,7 +464,60 @@ class TtsAudioScheduler {
 
   Future<void> setVolume(double volume) async {
     _volume = volume.clamp(0, 1);
+    for (final p in _prepared) {
+      p?.appliedVolume = _volume;
+    }
     await Future.wait(_players.map((player) => player.setVolume(_volume)));
+  }
+
+  Future<void> setSyncOffsetMs(int offsetMs) async {
+    final clamped = offsetMs.clamp(minSyncOffsetMs, maxSyncOffsetMs);
+    if (_syncOffsetMs == clamped) return;
+    _syncOffsetMs = clamped;
+    if (_disposed || !_enabled) return;
+
+    final rawState = _lastRawVideoState;
+    if (rawState == null ||
+        !rawState.isPlaying ||
+        rawState.isBuffering ||
+        rawState.isScrubbing) {
+      _explicitSeekPending = true;
+      return;
+    }
+
+    final estimatedRawPos = _estimateCurrentRawPositionMs(rawState);
+    final effectivePos = calculateEffectivePositionMs(
+      videoPositionMs: estimatedRawPos,
+      syncOffsetMs: _syncOffsetMs,
+    );
+    final matched = _document?.getActiveItem(effectivePos);
+    if (matched != null &&
+        matched.id == _activeItemId &&
+        _currentPlayerIndex >= 0) {
+      final activePlayer = _players[_currentPlayerIndex];
+      await _resyncOnce(
+        activePlayer,
+        matched,
+        effectivePos,
+        minDriftMs: 30,
+      );
+      if (!activePlayer.playing && !activePlayer.isCompleted) {
+        unawaited(activePlayer.play());
+      }
+      return;
+    }
+
+    _activeItemId = -1;
+    _activeItem = null;
+    _lastPlayedItemId = -1;
+    _explicitSeekPending = true;
+    await onVideoStateUpdate(
+      positionMs: estimatedRawPos,
+      isPlaying: rawState.isPlaying,
+      isBuffering: rawState.isBuffering,
+      isScrubbing: rawState.isScrubbing,
+      playbackSpeed: rawState.playbackSpeed,
+    );
   }
 
   Future<void> setVoiceTone({
@@ -448,8 +532,14 @@ class TtsAudioScheduler {
     await Future.wait([_applyToneToPlayer(0), _applyToneToPlayer(1)]);
   }
 
+  String get _toneKey =>
+      '${_pitch.toStringAsFixed(3)}:${_warmth.toStringAsFixed(3)}:${_brightness.toStringAsFixed(3)}';
+
   Future<void> _applyToneToPlayer(int index) async {
     if (_disposed || index < 0 || index >= _players.length) return;
+    final key = _toneKey;
+    if (_appliedToneKeys[index] == key) return;
+    _appliedToneKeys[index] = key;
     await _players[index].setVoiceTone(
       pitch: _pitch,
       warmth: _warmth,
@@ -461,8 +551,27 @@ class TtsAudioScheduler {
   /// Gọi trước khi video play để câu đầu không bị trễ do AVPlayer mở file.
   Future<void> warmUp(int positionMs) async {
     if (!_enabled || _disposed) return;
-    final item = _itemAtOrAfter(positionMs);
+    final effectivePos = calculateEffectivePositionMs(
+      videoPositionMs: positionMs,
+      syncOffsetMs: _syncOffsetMs,
+    );
+    final item = _itemAtOrAfter(effectivePos);
     if (item != null) await _prepareItem(item, 0);
+  }
+
+  int _estimateCurrentRawPositionMs(_VideoState rawState) {
+    final recordedAt = _lastRawVideoStateAt;
+    if (recordedAt == null ||
+        !rawState.isPlaying ||
+        rawState.isBuffering ||
+        rawState.isScrubbing) {
+      return rawState.positionMs;
+    }
+    final elapsedMs = DateTime.now().difference(recordedAt).inMilliseconds;
+    if (elapsedMs <= 0 || elapsedMs > 1500) {
+      return rawState.positionMs;
+    }
+    return rawState.positionMs + (elapsedMs * rawState.playbackSpeed).round();
   }
 
   Future<void> onVideoStateUpdate({
@@ -472,24 +581,66 @@ class TtsAudioScheduler {
     required bool isScrubbing,
     required double playbackSpeed,
   }) async {
-    _pendingVideoState = _VideoState(
+    final state = _VideoState(
       positionMs: positionMs,
       isPlaying: isPlaying,
       isBuffering: isBuffering,
       isScrubbing: isScrubbing,
       playbackSpeed: playbackSpeed,
     );
+    _lastRawVideoState = state;
+    _lastRawVideoStateAt = DateTime.now();
+    _lastVideoSpeed = playbackSpeed.clamp(0.5, 2.0);
+    _pendingVideoState = state;
     if (_isHandlingUpdate) return;
     _isHandlingUpdate = true;
     try {
       while (_pendingVideoState != null) {
-        final state = _pendingVideoState!;
+        final nextState = _pendingVideoState!;
         _pendingVideoState = null;
-        await _handleVideoState(state);
+        await _handleVideoState(nextState);
       }
     } finally {
       _isHandlingUpdate = false;
     }
+  }
+
+  SubtitleItem? _resolvePlaybackItem(
+    SubtitleDocument document,
+    int effectivePosMs,
+  ) {
+    final direct = document.getActiveItem(effectivePosMs);
+    if (direct != null && _hasUsableAudio(direct)) {
+      return direct;
+    }
+
+    // Giữ câu đang phát nếu nó vừa được kích hoạt sớm trong cửa sổ lookahead.
+    final active = _activeItem;
+    if (_activeItemId != -1 &&
+        active != null &&
+        _hasUsableAudio(active) &&
+        effectivePosMs >= active.startMs - preTriggerLookaheadMs &&
+        effectivePosMs < active.endMs) {
+      return active;
+    }
+
+    // Kích hoạt sớm nếu khoảng trống trước câu tiếp theo <= lookahead và câu đã preload xong.
+    final canPreTriggerNext =
+        _activeItemId == -1 ||
+        (_activeItem != null && effectivePosMs >= _activeItem!.endMs);
+    if (canPreTriggerNext && !_explicitSeekPending) {
+      final candidate = _itemAtOrAfter(effectivePosMs);
+      if (candidate != null &&
+          candidate.startMs > effectivePosMs &&
+          candidate.startMs - effectivePosMs <= preTriggerLookaheadMs &&
+          _lastPlayedItemId != candidate.id &&
+          _prepared.any(
+            (p) => p?.itemId == candidate.id && p?.path == candidate.audioFilePath,
+          )) {
+        return candidate;
+      }
+    }
+    return null;
   }
 
   Future<void> _handleVideoState(_VideoState state) async {
@@ -506,10 +657,14 @@ class TtsAudioScheduler {
 
     final document = _document;
     if (document == null) return;
-    final item = document.getActiveItem(state.positionMs);
+    final effectivePosMs = calculateEffectivePositionMs(
+      videoPositionMs: state.positionMs,
+      syncOffsetMs: _syncOffsetMs,
+    );
+    final item = _resolvePlaybackItem(document, effectivePosMs);
     if (item == null || !_hasUsableAudio(item)) {
       if (_activeItemId != -1) await _stopCurrentAudio();
-      _preloadNext(state.positionMs);
+      _preloadNext(effectivePosMs);
       return;
     }
 
@@ -521,13 +676,14 @@ class TtsAudioScheduler {
           ttsSpeed: prepared.speed,
           videoSpeed: state.playbackSpeed,
         );
-        if ((player.speed - effectiveSpeed).abs() > 0.001) {
+        if ((prepared.appliedSpeed - effectiveSpeed).abs() > 0.001) {
+          prepared.appliedSpeed = effectiveSpeed;
           await player.setSpeed(effectiveSpeed);
         }
       }
       if (_needsResyncAfterInterruption) {
         _needsResyncAfterInterruption = false;
-        await _resyncOnce(player, item, state.positionMs);
+        await _resyncOnce(player, item, effectivePosMs);
       }
       if (updateEpoch != _timelineEpoch) return;
       if (!player.playing && !player.isCompleted) {
@@ -539,18 +695,43 @@ class TtsAudioScheduler {
 
     if (_lastPlayedItemId == item.id && !_explicitSeekPending) return;
 
-    var preparedIndex = _prepared.indexWhere(
+    final preparedIndex = _prepared.indexWhere(
       (prepared) =>
           prepared?.itemId == item.id && prepared?.path == item.audioFilePath,
     );
     if (preparedIndex == -1) {
       final standbyIndex = _currentPlayerIndex == 0 ? 1 : 0;
-      unawaited(_prepareItem(item, standbyIndex));
+      unawaited(
+        _prepareItem(item, standbyIndex).then((ready) {
+          if (!ready ||
+              _disposed ||
+              !_enabled ||
+              updateEpoch != _timelineEpoch) {
+            return;
+          }
+          final latest = _lastRawVideoState;
+          if (latest == null ||
+              !latest.isPlaying ||
+              latest.isBuffering ||
+              latest.isScrubbing) {
+            return;
+          }
+          unawaited(
+            onVideoStateUpdate(
+              positionMs: _estimateCurrentRawPositionMs(latest),
+              isPlaying: latest.isPlaying,
+              isBuffering: latest.isBuffering,
+              isScrubbing: latest.isScrubbing,
+              playbackSpeed: latest.playbackSpeed,
+            ),
+          );
+        }),
+      );
       return;
     }
 
     final prepared = _prepared[preparedIndex]!;
-    final timelineOffsetMs = max(0, state.positionMs - item.startMs);
+    final timelineOffsetMs = max(0, effectivePosMs - item.startMs);
     final sourceOffsetMs = calculateSourceOffsetMs(
       timelineOffsetMs: timelineOffsetMs,
       speed: prepared.speed,
@@ -565,27 +746,36 @@ class TtsAudioScheduler {
 
     final oldPlayerIndex = _currentPlayerIndex;
     if (oldPlayerIndex >= 0 && oldPlayerIndex != preparedIndex) {
-      await _players[oldPlayerIndex].stop();
+      unawaited(_players[oldPlayerIndex].stop());
     }
     if (updateEpoch != _timelineEpoch) return;
     _currentPlayerIndex = preparedIndex;
     _activeItemId = item.id;
+    _activeItem = item;
     _lastPlayedItemId = item.id;
 
     final player = _players[preparedIndex];
-    if (sourceOffsetMs > 0) {
-      await player.seek(Duration(milliseconds: sourceOffsetMs));
-    } else if (player.position != Duration.zero) {
-      await player.seek(Duration.zero);
-    }
-    await player.setSpeed(
-      calculateAudioPlaybackSpeed(
-        ttsSpeed: prepared.speed,
-        videoSpeed: state.playbackSpeed,
-      ),
+    final needsSeek = sourceOffsetMs > 0 || !prepared.atStart;
+    final targetSpeed = calculateAudioPlaybackSpeed(
+      ttsSpeed: prepared.speed,
+      videoSpeed: state.playbackSpeed,
     );
-    await player.setVolume(_volume);
-    unawaited(_applyToneToPlayer(preparedIndex));
+    final needsSpeed = (prepared.appliedSpeed - targetSpeed).abs() > 0.001;
+    final needsVolume = (prepared.appliedVolume - _volume).abs() > 0.001;
+
+    if (needsSeek) {
+      await player.seek(Duration(milliseconds: sourceOffsetMs));
+    }
+    if (needsSpeed) {
+      prepared.appliedSpeed = targetSpeed;
+      await player.setSpeed(targetSpeed);
+    }
+    if (needsVolume) {
+      prepared.appliedVolume = _volume;
+      await player.setVolume(_volume);
+    }
+    if (updateEpoch != _timelineEpoch) return;
+    prepared.atStart = false;
     unawaited(player.play());
     _preloadAfter(item);
   }
@@ -596,11 +786,19 @@ class TtsAudioScheduler {
     _explicitSeekPending = true;
     _needsResyncAfterInterruption = false;
     _activeItemId = -1;
+    _activeItem = null;
     _lastPlayedItemId = -1;
     await Future.wait(_players.map((player) => player.stop()));
     _currentPlayerIndex = -1;
+    for (final p in _prepared) {
+      p?.atStart = false;
+    }
 
-    final item = _document?.getActiveItem(targetPositionMs);
+    final effectivePosMs = calculateEffectivePositionMs(
+      videoPositionMs: targetPositionMs,
+      syncOffsetMs: _syncOffsetMs,
+    );
+    final item = _document?.getActiveItem(effectivePosMs);
     if (item != null && _hasUsableAudio(item)) {
       final loadedIndex = _prepared.indexWhere(
         (prepared) => prepared?.itemId == item.id,
@@ -609,7 +807,7 @@ class TtsAudioScheduler {
         await _prepareItem(item, 0);
       }
     } else {
-      _preloadNext(targetPositionMs);
+      _preloadNext(effectivePosMs);
     }
   }
 
@@ -631,6 +829,10 @@ class TtsAudioScheduler {
     await Future.wait(_players.map((player) => player.stop()));
     _currentPlayerIndex = -1;
     _activeItemId = -1;
+    _activeItem = null;
+    for (final p in _prepared) {
+      p?.atStart = false;
+    }
   }
 
   Future<void> dispose() async {
@@ -644,7 +846,9 @@ class TtsAudioScheduler {
     if (_disposed || !_enabled || !_hasUsableAudio(item)) return false;
     final path = item.audioFilePath!;
     final existing = _prepared[playerIndex];
-    if (existing?.itemId == item.id && existing?.path == path) return true;
+    if (existing?.itemId == item.id && existing?.path == path && existing!.atStart) {
+      return true;
+    }
     if (_preparingItemIds[playerIndex] != null) return false;
     if (playerIndex == _currentPlayerIndex && _activeItemId != -1) return false;
 
@@ -669,7 +873,13 @@ class TtsAudioScheduler {
         subtitleDurationMs: item.endMs - item.startMs,
       );
       item.playbackSpeed = speed;
-      await player.setSpeed(speed);
+      final effectiveSpeed = calculateAudioPlaybackSpeed(
+        ttsSpeed: speed,
+        videoSpeed: _lastVideoSpeed,
+      );
+      if ((player.speed - effectiveSpeed).abs() > 0.001) {
+        await player.setSpeed(effectiveSpeed);
+      }
       await player.setVolume(_volume);
       await _applyToneToPlayer(playerIndex);
       _prepared[playerIndex] = _PreparedAudio(
@@ -677,6 +887,9 @@ class TtsAudioScheduler {
         path: path,
         durationMs: durationMs,
         speed: speed,
+        appliedSpeed: effectiveSpeed,
+        appliedVolume: _volume,
+        atStart: true,
       );
       return true;
     } catch (error) {
@@ -691,20 +904,22 @@ class TtsAudioScheduler {
   }
 
   Future<void> _resyncOnce(
-    _TtsPlayerBackend player,
+    TtsPlayerBackend player,
     SubtitleItem item,
-    int videoPositionMs,
-  ) async {
+    int effectivePositionMs, {
+    int minDriftMs = resyncThresholdMs,
+  }) async {
     final prepared = _prepared[_currentPlayerIndex];
     if (prepared == null) return;
     final expectedMs = calculateSourceOffsetMs(
-      timelineOffsetMs: max(0, videoPositionMs - item.startMs),
+      timelineOffsetMs: max(0, effectivePositionMs - item.startMs),
       speed: prepared.speed,
       explicitSeek: true,
     ).clamp(0, prepared.durationMs);
     final actualMs = await player.getExactPositionMs();
     final driftMs = (actualMs - expectedMs).abs();
-    if (driftMs > resyncThresholdMs && expectedMs < prepared.durationMs) {
+    if (driftMs > minDriftMs && expectedMs < prepared.durationMs) {
+      prepared.atStart = false;
       await player.seek(Duration(milliseconds: expectedMs));
     }
   }
@@ -715,6 +930,7 @@ class TtsAudioScheduler {
     }
     _currentPlayerIndex = -1;
     _activeItemId = -1;
+    _activeItem = null;
   }
 
   void _preloadAfter(SubtitleItem current) {
@@ -782,6 +998,12 @@ class TtsAudioScheduler {
   }) {
     return ttsSpeed.clamp(0.5, 2.2) * videoSpeed.clamp(0.5, 2.0);
   }
+
+  @visibleForTesting
+  static int calculateEffectivePositionMs({
+    required int videoPositionMs,
+    required int syncOffsetMs,
+  }) => videoPositionMs - syncOffsetMs.clamp(minSyncOffsetMs, maxSyncOffsetMs);
 
   @visibleForTesting
   static int calculateSourceOffsetMs({
