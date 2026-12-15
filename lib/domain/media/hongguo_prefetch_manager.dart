@@ -9,6 +9,7 @@ import '../../data/repository/history_repository.dart';
 import '../../data/repository/settings_repository.dart';
 import '../pipeline/subtitling_pipeline.dart';
 import '../service/foreground_service_manager.dart';
+import '../tts/tts_background_retry_coordinator.dart';
 import '../tts/tts_cache_helper.dart';
 import '../tts/tts_generation_manager.dart';
 import 'hongguo/hongguo_local_engine.dart';
@@ -55,6 +56,8 @@ class HongguoPrefetchManager {
 
   final Map<int, SubtitlingPipeline> _activePipelines = {};
   final Map<int, StreamSubscription> _pipelineSubs = {};
+  final TtsBackgroundRetryCoordinator _ttsRetryCoordinator =
+      TtsBackgroundRetryCoordinator();
   bool _isDisposed = false;
   int _currentPlayingIndex = 1;
 
@@ -312,6 +315,19 @@ class HongguoPrefetchManager {
         } finally {
           ttsMgr.progress.removeListener(onTtsProgress);
         }
+      }
+      if (!_isDisposed) {
+        final epKey =
+            '${detail.seriesId}_ep${episodeIndex ?? _currentPlayingIndex}';
+        unawaited(
+          _ttsRetryCoordinator.scheduleRetryIfNeeded(
+            episodeKey: epKey,
+            document: doc,
+            voice: voice,
+            forceRestart: unlinked.isNotEmpty,
+            canAttach: () => !_isDisposed,
+          ),
+        );
       }
       return voice;
     } catch (e) {
@@ -952,6 +968,7 @@ class HongguoPrefetchManager {
   /// Huỷ bỏ các tác vụ ngầm khi đóng trình phát
   void dispose() {
     _isDisposed = true;
+    _ttsRetryCoordinator.dispose();
     cancelPrefetch();
     prefetchStateNotifier.dispose();
   }

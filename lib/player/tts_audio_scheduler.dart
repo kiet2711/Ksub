@@ -411,6 +411,8 @@ class TtsAudioScheduler {
     );
   }
 
+  SubtitleDocument? get currentDocument => _document;
+
   void setDocument(SubtitleDocument? document) {
     _document = document;
     _activeItemId = -1;

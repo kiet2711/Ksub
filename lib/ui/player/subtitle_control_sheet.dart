@@ -8,6 +8,9 @@ class SubtitleControlSheet extends StatefulWidget {
   final VoidCallback onChanged;
   final Future<void> Function(int offsetMs)? onShiftTimeline;
   final Future<void> Function()? onResetTimelineToOriginal;
+  final VoidCallback? onRetranslateSubOnly;
+  final VoidCallback? onRetranslateWithDubbing;
+  final bool isRetranslating;
 
   const SubtitleControlSheet({
     super.key,
@@ -15,6 +18,9 @@ class SubtitleControlSheet extends StatefulWidget {
     required this.onChanged,
     this.onShiftTimeline,
     this.onResetTimelineToOriginal,
+    this.onRetranslateSubOnly,
+    this.onRetranslateWithDubbing,
+    this.isRetranslating = false,
   });
 
   @override
@@ -120,6 +126,82 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
     final isLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
     final maxHeight = MediaQuery.of(context).size.height * 0.92;
+
+    final hasRetranslateActions =
+        widget.onRetranslateSubOnly != null ||
+        widget.onRetranslateWithDubbing != null;
+    final Widget? retranslateSection = hasRetranslateActions
+        ? _buildCard(
+            title: 'Tạo Lại Phụ Đề Tập Này',
+            icon: Icons.refresh_rounded,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Bỏ qua bản phụ đề đã lưu và dịch lại tập hiện tại từ đầu.',
+                  style: TextStyle(color: Colors.white60, fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (widget.onRetranslateSubOnly != null)
+                      OutlinedButton.icon(
+                        onPressed: widget.isRetranslating
+                            ? null
+                            : () {
+                                Navigator.pop(context);
+                                widget.onRetranslateSubOnly!();
+                              },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF8B5CF6),
+                          side: const BorderSide(
+                            color: Color(0xFF8B5CF6),
+                            width: 1.0,
+                          ),
+                        ),
+                        icon: const Icon(Icons.subtitles_rounded, size: 17),
+                        label: const Text('Sub lại (Vietsub)'),
+                      ),
+                    if (widget.onRetranslateWithDubbing != null)
+                      FilledButton.icon(
+                        onPressed: widget.isRetranslating
+                            ? null
+                            : () {
+                                Navigator.pop(context);
+                                widget.onRetranslateWithDubbing!();
+                              },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.primaryEmerald,
+                          foregroundColor: Colors.black,
+                        ),
+                        icon: const Icon(
+                          Icons.record_voice_over_rounded,
+                          size: 17,
+                        ),
+                        label: const Text(
+                          'Sub + Lồng tiếng lại',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                  ],
+                ),
+                if (widget.isRetranslating) ...[
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Đang dịch tập hiện tại...',
+                    style: TextStyle(
+                      color: Color(0xFFFFB74D),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          )
+        : null;
 
     // 1. CHẾ ĐỘ PHỤ ĐỀ
     Widget modeSection = _buildCard(
@@ -545,6 +627,10 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
                       Expanded(
                         child: Column(
                           children: [
+                            if (retranslateSection != null) ...[
+                              retranslateSection,
+                              const SizedBox(height: 10),
+                            ],
                             positionSection,
                             if (widget.onShiftTimeline != null ||
                                 widget.onResetTimelineToOriginal != null) ...[
@@ -557,6 +643,10 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
                     ],
                   )
                 else ...[
+                  if (retranslateSection != null) ...[
+                    retranslateSection,
+                    const SizedBox(height: 10),
+                  ],
                   modeSection,
                   const SizedBox(height: 10),
                   fontSizeSection,

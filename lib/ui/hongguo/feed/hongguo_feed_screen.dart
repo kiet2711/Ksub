@@ -42,6 +42,7 @@ import '../../../domain/media/video_cache_manager.dart';
 import '../../../domain/ocr/hongguo_ocr_service.dart';
 import '../../../domain/pipeline/subtitling_pipeline.dart';
 import '../../../domain/tts/audio_file_validator.dart';
+import '../../../domain/tts/tts_background_retry_coordinator.dart';
 import '../../../domain/tts/tts_cache_helper.dart';
 import '../../../domain/tts/tts_generation_manager.dart';
 import '../../../player/app_player_controller.dart';
@@ -287,6 +288,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   bool _showSubtitles = true;
   bool _isTtsActive = false;
   TtsAudioScheduler? _ttsScheduler;
+  final TtsBackgroundRetryCoordinator _ttsRetryCoordinator =
+      TtsBackgroundRetryCoordinator();
   LiveStreamTranslator? _liveTranslator;
   bool _waitingLiveWarmupResume = false;
   Timer? _liveWarmupTimeoutTimer;
@@ -994,6 +997,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _pageController.dispose();
     _ttsScheduler?.dispose();
     _ttsScheduler = null;
+    _ttsRetryCoordinator.dispose();
     _liveTranslator?.dispose();
     _liveTranslator = null;
     _disposeStandbyPlayers();
@@ -6614,6 +6618,21 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             builder: (ctx) => SubtitleControlSheet(
               settings: _settings!,
               onChanged: () => setState(() {}),
+              isRetranslating: _isTranslatingCurrent,
+              onRetranslateSubOnly: () {
+                _translateCurrentEpisode(
+                  enableTts: false,
+                  forceEnableSubtitles: true,
+                  forceRetranslate: true,
+                );
+              },
+              onRetranslateWithDubbing: () {
+                _translateCurrentEpisode(
+                  enableTts: true,
+                  forceEnableSubtitles: true,
+                  forceRetranslate: true,
+                );
+              },
             ),
           );
         }
@@ -7473,6 +7492,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             );
             if (!hasTts) {
               await _preGenerateTtsForDoc(existingDoc, targetItem);
+            } else {
+              _scheduleBackgroundTtsRetry(
+                docKey: targetKey,
+                doc: existingDoc,
+                voice: _resolveSelectedHongguoVoice(_settings),
+              );
             }
           }
           continue;
@@ -7494,6 +7519,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             );
             if (!hasTts) {
               await _preGenerateTtsForDoc(loadedFromHistory, targetItem);
+            } else {
+              _scheduleBackgroundTtsRetry(
+                docKey: targetKey,
+                doc: loadedFromHistory,
+                voice: _resolveSelectedHongguoVoice(_settings),
+              );
             }
           }
           continue;
@@ -7538,17 +7569,68 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     return null;
   }
 
+  VoiceItem _resolveSelectedHongguoVoice(SettingsRepository? settings) {
+    final voiceType =
+        settings?.hongguoSelectedTtsVoice ?? VoicePresets.defaultVoice.voiceType;
+    return VoicePresets.vietnameseVoices.firstWhere(
+      (v) => v.voiceType == voiceType,
+      orElse: () => VoicePresets.defaultVoice,
+    );
+  }
+
+  void _scheduleBackgroundTtsRetry({
+    required String docKey,
+    required SubtitleDocument doc,
+    required VoiceItem voice,
+    bool forceRestart = false,
+  }) {
+    if (!mounted) return;
+    unawaited(
+      _ttsRetryCoordinator.scheduleRetryIfNeeded(
+        episodeKey: docKey,
+        document: doc,
+        voice: voice,
+        forceRestart: forceRestart,
+        canAttach: () {
+          if (!mounted || !identical(_episodeDocuments[docKey], doc)) {
+            return false;
+          }
+          final activeVoice =
+              _settings?.hongguoSelectedTtsVoice ??
+              VoicePresets.defaultVoice.voiceType;
+          return activeVoice == voice.voiceType;
+        },
+        onItemRecovered: (_) {
+          if (!mounted ||
+              !_isTtsActive ||
+              _currentIndex < 0 ||
+              _currentIndex >= _feedItems.length) {
+            return;
+          }
+          final currentDocKey = _getVideoDocKey(_feedItems[_currentIndex]);
+          if (currentDocKey != docKey ||
+              !identical(_episodeDocuments[docKey], doc)) {
+            return;
+          }
+          // Chỉ gắn document nếu scheduler chưa phát tập này; ngược lại giữ nguyên
+          // luồng phát hiện tại để câu cũ không bị khựng hay reset.
+          if (!identical(_ttsScheduler?.currentDocument, doc)) {
+            unawaited(_startTtsPlayback(doc));
+            return;
+          }
+          setState(() {});
+        },
+      ),
+    );
+  }
+
   Future<void> _preGenerateTtsForDoc(
     SubtitleDocument doc,
     FeedDramaPageItem item,
   ) async {
     try {
       final settings = _settings ?? await SettingsRepository.getInstance();
-      final voiceType = settings.hongguoSelectedTtsVoice;
-      final voice = VoicePresets.vietnameseVoices.firstWhere(
-        (v) => v.voiceType == voiceType,
-        orElse: () => VoicePresets.defaultVoice,
-      );
+      final voice = _resolveSelectedHongguoVoice(settings);
       await TtsCacheHelper.linkAudioFiles(doc, voice.voiceType);
       final unlinked = doc.items
           .where(
@@ -7567,6 +7649,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         await TtsCacheHelper.linkAudioFiles(doc, voice.voiceType);
       }
       await _calibratePlaybackSpeeds(doc);
+      _scheduleBackgroundTtsRetry(
+        docKey: _getVideoDocKey(item),
+        doc: doc,
+        voice: voice,
+        forceRestart: unlinked.isNotEmpty,
+      );
     } catch (_) {}
   }
 
@@ -7847,12 +7935,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       if (doc.isEmpty || !shouldContinue()) return;
 
       String? appliedVoice;
+      VoiceItem? preTtsVoice;
+      bool preRanTtsBatch = false;
       if (_preTranslateMode == 'sub_and_tts') {
-        final voiceType = settings.hongguoSelectedTtsVoice;
-        final voice = VoicePresets.vietnameseVoices.firstWhere(
-          (v) => v.voiceType == voiceType,
-          orElse: () => VoicePresets.defaultVoice,
-        );
+        final voice = _resolveSelectedHongguoVoice(settings);
+        preTtsVoice = voice;
         appliedVoice = voice.displayName;
         await TtsCacheHelper.linkAudioFiles(doc, voice.voiceType);
 
@@ -7865,6 +7952,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             .toList();
 
         if (unlinked.isNotEmpty) {
+          preRanTtsBatch = true;
           await TtsGenerationManager().generateAll(
             document: doc,
             voice: voice,
@@ -7876,6 +7964,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       }
 
       _episodeDocuments[targetKey] = doc;
+      if (preTtsVoice != null) {
+        _scheduleBackgroundTtsRetry(
+          docKey: targetKey,
+          doc: doc,
+          voice: preTtsVoice,
+          forceRestart: preRanTtsBatch,
+        );
+      }
 
       final currentItem =
           (_currentIndex >= 0 && _currentIndex < _feedItems.length)
@@ -8095,6 +8191,13 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         }
         if (mounted) setState(() {});
       }
+      if (_isTtsActive && hasTts) {
+        _scheduleBackgroundTtsRetry(
+          docKey: docKey,
+          doc: doc,
+          voice: _resolveSelectedHongguoVoice(_settings),
+        );
+      }
       return;
     }
 
@@ -8113,16 +8216,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         final doc = await historyRepo.loadSubtitleDocument(matchItem);
         if (doc != null && doc.isNotEmpty && mounted) {
           _episodeDocuments[docKey] = doc;
-          final voiceType =
-              _settings?.hongguoSelectedTtsVoice ??
-              VoicePresets.defaultVoice.voiceType;
-          await TtsCacheHelper.linkAudioFiles(doc, voiceType);
+          final voice = _resolveSelectedHongguoVoice(_settings);
+          await TtsCacheHelper.linkAudioFiles(doc, voice.voiceType);
           await _calibratePlaybackSpeeds(doc);
 
+          final hasTts = doc.items.any(
+            (i) => i.audioFilePath != null && i.audioFilePath!.isNotEmpty,
+          );
           if (_isCurrentMedia(index, mediaKey)) {
-            final hasTts = doc.items.any(
-              (i) => i.audioFilePath != null && i.audioFilePath!.isNotEmpty,
-            );
             if (_isTtsActive && hasTts) {
               _ttsScheduler?.setDocument(doc);
               _activeController?.setVolume(
@@ -8135,6 +8236,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               _activeController?.setVolume(1.0);
             }
             if (mounted) setState(() {});
+          }
+          if (_isTtsActive &&
+              (hasTts || (matchItem.ttsVoice?.trim().isNotEmpty ?? false))) {
+            _scheduleBackgroundTtsRetry(
+              docKey: docKey,
+              doc: doc,
+              voice: voice,
+            );
           }
         }
       } else {
@@ -8286,11 +8395,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     FeedDramaPageItem item,
   ) async {
     final settings = _settings ?? await SettingsRepository.getInstance();
-    final voiceType = settings.hongguoSelectedTtsVoice;
-    final voice = VoicePresets.vietnameseVoices.firstWhere(
-      (v) => v.voiceType == voiceType,
-      orElse: () => VoicePresets.defaultVoice,
-    );
+    final voice = _resolveSelectedHongguoVoice(settings);
 
     await TtsCacheHelper.linkAudioFiles(doc, voice.voiceType);
     final unlinked = doc.items
@@ -8345,6 +8450,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       );
       if (mounted) setState(() {});
     }
+    _scheduleBackgroundTtsRetry(
+      docKey: docKey,
+      doc: doc,
+      voice: voice,
+      forceRestart: unlinked.isNotEmpty,
+    );
   }
 
   /// Thực thi toàn bộ quy trình Vietsub / Lồng tiếng cho tập hiện tại:
@@ -8355,15 +8466,32 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   Future<void> _translateCurrentEpisode({
     required bool enableTts,
     bool forceEnableSubtitles = false,
+    bool forceRetranslate = false,
   }) async {
     if (_currentIndex < 0 || _currentIndex >= _feedItems.length) return;
     final item = _feedItems[_currentIndex];
     final epIdx = item.episodeIndex;
     final seriesId = item.detail.seriesId;
     final docKey = _getVideoDocKey(item);
+    final previousDoc = _episodeDocuments[docKey];
 
-    // 1. Kiểm tra trong bộ nhớ RAM
-    if (_episodeDocuments.containsKey(docKey)) {
+    if (forceRetranslate) {
+      if (_isTranslatingCurrent) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Đang dịch tập hiện tại, vui lòng chờ...'),
+              duration: Duration(seconds: 2),
+            ),
+          );
+        }
+        return;
+      }
+      _ttsRetryCoordinator.cancelForEpisode(docKey);
+    }
+
+    // 1. Kiểm tra trong bộ nhớ RAM (bỏ qua khi người dùng yêu cầu Sub lại)
+    if (!forceRetranslate && _episodeDocuments.containsKey(docKey)) {
       final doc = _episodeDocuments[docKey]!;
       if (enableTts) {
         await _ensureTtsAndPlay(doc, item);
@@ -8386,47 +8514,49 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       return;
     }
 
-    // 2. Kiểm tra trong Lịch sử (HistoryRepository)
-    try {
-      final historyRepo = await HistoryRepository.getInstance();
-      final items = historyRepo.getHistory();
-      HistoryItem? matchItem;
-      for (final h in items) {
-        if (h.seriesId == seriesId && h.extractedEpisodeIndex == epIdx) {
-          matchItem = h;
-          break;
-        }
-      }
-
-      if (matchItem != null) {
-        final loadedDoc = await historyRepo.loadSubtitleDocument(matchItem);
-        if (loadedDoc != null && loadedDoc.isNotEmpty) {
-          _episodeDocuments[docKey] = loadedDoc;
-          final voiceType =
-              _settings?.hongguoSelectedTtsVoice ??
-              VoicePresets.defaultVoice.voiceType;
-          await TtsCacheHelper.linkAudioFiles(loadedDoc, voiceType);
-          await _calibratePlaybackSpeeds(loadedDoc);
-          if (enableTts) {
-            await _ensureTtsAndPlay(loadedDoc, item);
-          } else {
-            setState(() {
-              _showSubtitles = true;
-            });
-            unawaited(
-              _persistFeedPlaybackPosition(
-                item,
-                positionMs: _currentPos.inMilliseconds,
-                durationMs: _currentDur.inMilliseconds,
-                force: true,
-              ),
-            );
+    // 2. Kiểm tra trong Lịch sử (HistoryRepository - bỏ qua khi Sub lại)
+    if (!forceRetranslate) {
+      try {
+        final historyRepo = await HistoryRepository.getInstance();
+        final items = historyRepo.getHistory();
+        HistoryItem? matchItem;
+        for (final h in items) {
+          if (h.seriesId == seriesId && h.extractedEpisodeIndex == epIdx) {
+            matchItem = h;
+            break;
           }
-          return;
         }
+
+        if (matchItem != null) {
+          final loadedDoc = await historyRepo.loadSubtitleDocument(matchItem);
+          if (loadedDoc != null && loadedDoc.isNotEmpty) {
+            _episodeDocuments[docKey] = loadedDoc;
+            final voiceType =
+                _settings?.hongguoSelectedTtsVoice ??
+                VoicePresets.defaultVoice.voiceType;
+            await TtsCacheHelper.linkAudioFiles(loadedDoc, voiceType);
+            await _calibratePlaybackSpeeds(loadedDoc);
+            if (enableTts) {
+              await _ensureTtsAndPlay(loadedDoc, item);
+            } else {
+              setState(() {
+                _showSubtitles = true;
+              });
+              unawaited(
+                _persistFeedPlaybackPosition(
+                  item,
+                  positionMs: _currentPos.inMilliseconds,
+                  durationMs: _currentDur.inMilliseconds,
+                  force: true,
+                ),
+              );
+            }
+            return;
+          }
+        }
+      } catch (e) {
+        debugPrint('[HongguoFeed] Lỗi kiểm tra lịch sử: $e');
       }
-    } catch (e) {
-      debugPrint('[HongguoFeed] Lỗi kiểm tra lịch sử: $e');
     }
 
     // 3. Nếu chưa có phụ đề: Tải video/audio tùy theo chế độ OCR hoặc Audio STT
@@ -8768,14 +8898,31 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         throw StateError('Không tìm thấy phụ đề');
       }
 
+      // Khi Sub lại thành công: dọn cache TTS của bản phụ đề cũ trước khi gắn bản mới.
+      if (forceRetranslate && previousDoc != null) {
+        if (_ttsScheduler != null &&
+            identical(_ttsScheduler!.currentDocument, previousDoc)) {
+          await _stopTtsPlayback();
+        }
+        await TtsCacheHelper.deleteDocCache(previousDoc);
+      }
+      if (forceRetranslate && !enableTts && _isTtsActive) {
+        final currentItem =
+            (_currentIndex >= 0 && _currentIndex < _feedItems.length)
+            ? _feedItems[_currentIndex]
+            : null;
+        if (currentItem != null && _getVideoDocKey(currentItem) == docKey) {
+          await _stopTtsPlayback();
+        }
+      }
+
       // Bước E: Nếu người dùng yêu cầu Lồng tiếng
       String? appliedVoice;
+      VoiceItem? manualTtsVoice;
+      bool manualRanTtsBatch = false;
       if (enableTts) {
-        final voiceType = settings.hongguoSelectedTtsVoice;
-        final voice = VoicePresets.vietnameseVoices.firstWhere(
-          (v) => v.voiceType == voiceType,
-          orElse: () => VoicePresets.defaultVoice,
-        );
+        final voice = _resolveSelectedHongguoVoice(settings);
+        manualTtsVoice = voice;
         appliedVoice = voice.displayName;
 
         await TtsCacheHelper.linkAudioFiles(doc, voice.voiceType);
@@ -8788,6 +8935,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             .toList();
 
         if (unlinked.isNotEmpty) {
+          manualRanTtsBatch = true;
           if (mounted) {
             setState(() {
               _translationProgress = 0.85;
@@ -8845,15 +8993,27 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                enableTts
-                    ? 'Đã tạo lồng tiếng & Vietsub tập $epIdx!'
-                    : 'Đã tạo Vietsub tập $epIdx!',
+                forceRetranslate
+                    ? (enableTts
+                          ? 'Đã sub lại & lồng tiếng tập $epIdx!'
+                          : 'Đã sub lại tập $epIdx!')
+                    : (enableTts
+                          ? 'Đã tạo lồng tiếng & Vietsub tập $epIdx!'
+                          : 'Đã tạo Vietsub tập $epIdx!'),
               ),
               backgroundColor: AppTheme.primaryEmerald,
               duration: const Duration(seconds: 2),
             ),
           );
         }
+      }
+      if (manualTtsVoice != null) {
+        _scheduleBackgroundTtsRetry(
+          docKey: docKey,
+          doc: doc,
+          voice: manualTtsVoice,
+          forceRestart: manualRanTtsBatch,
+        );
       }
     } catch (e) {
       debugPrint('[HongguoFeed] Lỗi dịch tập: $e');
