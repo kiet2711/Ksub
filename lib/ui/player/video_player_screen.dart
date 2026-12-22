@@ -18,9 +18,7 @@ import '../../domain/ai/title_translator.dart';
 import '../../domain/media/bilibili_resolver.dart';
 import '../../domain/media/douyin_resolver.dart';
 import '../../domain/media/hongguo/hongguo_cloud_account_service.dart';
-import '../../domain/media/hongguo/hongguo_codec_capabilities.dart';
 import '../../domain/media/hongguo/hongguo_local_engine.dart';
-import '../../domain/media/hongguo/hongguo_playback_routes.dart';
 import '../../domain/media/hongguo_prefetch_manager.dart';
 import '../../domain/media/hongguo_resolver.dart';
 import '../hongguo/hongguo_account_sheet.dart';
@@ -176,9 +174,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   HongguoPrefetchManager? _prefetchManager;
   HongguoVideoInfo? _hongguoVideoInfo;
   String _hongguoQuality = '1080';
-  final Set<String> _hongguoExcludedKeys = <String>{};
-  int _hongguoDowngradeAttempts = 0;
-  bool _isDowngradingHongguo = false;
   bool _autoPlayNextEpisode = true;
   bool _isSwitchingEpisode = false;
   bool _showEpisodeSwitchOverlay = false;
@@ -6256,19 +6251,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }),
       );
     }
-    if (widget.dramaDetail != null && !_isDowngradingHongguo) {
-      final hasErr = controller.value.hasError;
-      final longStall =
-          _isPlaybackStalled &&
-          now.difference(_lastPositionAdvanceAt) >= const Duration(seconds: 20);
-      if ((hasErr || longStall) && _hongguoDowngradeAttempts < 2) {
-        unawaited(
-          _attemptHongguoAutoDowngrade(
-            reason: hasErr ? 'player_error' : 'stall_20s',
-          ),
-        );
-      }
-    }
   }
 
   String _currentHongguoVid() {
@@ -6279,78 +6261,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return detail.episodes[idx].vid;
     }
     return '';
-  }
-
-  Future<void> _attemptHongguoAutoDowngrade({String reason = ''}) async {
-    final detail = widget.dramaDetail;
-    final vid = _currentHongguoVid();
-    if (detail == null ||
-        vid.isEmpty ||
-        _isDowngradingHongguo ||
-        _hongguoDowngradeAttempts >= 2) {
-      return;
-    }
-    _isDowngradingHongguo = true;
-    try {
-      final info =
-          _hongguoVideoInfo ??
-          await HongguoLocalEngine.resolveVideoInfo(
-            vid,
-            preferredQuality: _hongguoQuality,
-            excludedRenditionKeys: _hongguoExcludedKeys,
-          );
-      final curRendition = info.selectedRendition;
-      if (curRendition == null || info.ladder == null) return;
-
-      HongguoPlaybackRoutes.instance.markFailed(info.realMainUrl);
-      await HongguoCodecCapabilities.instance.learnFailure(curRendition);
-      _hongguoExcludedKeys.add(curRendition.uniqueKey);
-
-      final support = await HongguoCodecCapabilities.instance
-          .getHardwareSupport();
-      final next = info.ladder!.selectDowngrade(
-        curRendition,
-        hardwareSupport: support,
-        lessons: HongguoCodecCapabilities.instance.lessons,
-        excludedKeys: _hongguoExcludedKeys,
-      );
-      if (next == null) return;
-
-      _hongguoDowngradeAttempts++;
-      final resumeMs =
-          _controller?.value.position.inMilliseconds ?? _currentPosMs;
-      final newUrl = await HongguoLocalEngine.resolveAndGetPlayableUrl(
-        detail.seriesId,
-        vid,
-        episodeIndex: _currentEpisodeIndex,
-        preferredQuality: next.qualityTier.toString(),
-        forceH264: !next.isBytevc1,
-        forceRedownload: true,
-      );
-      if (!mounted) return;
-      await _switchVideo(
-        newVideoPath: newUrl,
-        newDocument: _currentDocument,
-        newTitle: _currentTitle,
-      );
-      if (resumeMs > 0) {
-        await _controller?.seekTo(Duration(milliseconds: resumeMs));
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Tự động hạ sang ${next.normalizedCodec.toUpperCase()} ${next.qualityLabel} để phát ổn định hơn',
-            ),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
-    } catch (e) {
-      debugPrint('[VideoPlayer] Hongguo auto-downgrade lỗi ($reason): $e');
-    } finally {
-      _isDowngradingHongguo = false;
-    }
   }
 
   Future<void> _showHongguoQualitySheet() async {
@@ -6430,8 +6340,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       if (_hongguoQuality == opt.key) return;
                       setState(() {
                         _hongguoQuality = opt.key;
-                        _hongguoExcludedKeys.clear();
-                        _hongguoDowngradeAttempts = 0;
                       });
                       _settings.hongguoPreferredQuality = opt.key;
                       final resumeMs =

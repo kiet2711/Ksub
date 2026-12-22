@@ -438,7 +438,7 @@ void main() {
   );
 
   testWidgets(
-    'HongguoFeedScreen landscape hides scrubber by default, reveals on tap without pausing, and auto-hides after 3s',
+    'HongguoFeedScreen landscape hides controls by default, reveals scrubber, play/pause and 3 right buttons immediately on tap, and auto-hides after 3s',
     (tester) async {
       tester.view.physicalSize = const Size(915, 412);
       tester.view.devicePixelRatio = 1.0;
@@ -459,39 +459,74 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       await tester.pump(const Duration(milliseconds: 250));
 
-      // Landscape starts with bottom scrubber and overlay controls hidden
+      // Landscape starts with bottom scrubber, play/pause, and right 3 buttons hidden
       expect(find.byKey(const Key('hongguo_feed_scrubber')), findsNothing);
       expect(
         find.byKey(const Key('hongguo_feed_landscape_play_pause')),
         findsNothing,
       );
+      expect(
+        find.byKey(const Key('hongguo_feed_landscape_right_actions')),
+        findsNothing,
+      );
 
-      // Tap video area (off-center) -> reveals scrubber and landscape play/pause control
+      // Tap video area (off-center) -> reveals immediately without 300ms double-tap delay
       await tester.tapAt(const Offset(200, 200));
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
       expect(find.byKey(const Key('hongguo_feed_scrubber')), findsOneWidget);
       expect(
         find.byKey(const Key('hongguo_feed_landscape_play_pause')),
         findsOneWidget,
       );
+      final rightActions = find.byKey(
+        const Key('hongguo_feed_landscape_right_actions'),
+      );
+      expect(rightActions, findsOneWidget);
+      expect(
+        find.descendant(of: rightActions, matching: find.text('Vietsub')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: rightActions, matching: find.text('Lồng tiếng')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: rightActions, matching: find.text('Tự đổi tập')),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(milliseconds: 200));
 
-      // Auto-hides after 3 seconds
+      // Auto-hides smoothly after 3 seconds (+ 120ms reverse fade)
       await tester.pump(const Duration(seconds: 3));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 200));
       expect(find.byKey(const Key('hongguo_feed_scrubber')), findsNothing);
       expect(
         find.byKey(const Key('hongguo_feed_landscape_play_pause')),
         findsNothing,
       );
+      expect(
+        find.byKey(const Key('hongguo_feed_landscape_right_actions')),
+        findsNothing,
+      );
 
-      // Tap to show again, then tap video area immediately -> hides immediately
+      // Tap to show again immediately, then tap video area again -> fades out smoothly
       await tester.tapAt(const Offset(200, 200));
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
       expect(find.byKey(const Key('hongguo_feed_scrubber')), findsOneWidget);
+      expect(
+        find.byKey(const Key('hongguo_feed_landscape_right_actions')),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(milliseconds: 200));
 
       await tester.tapAt(const Offset(200, 200));
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
       expect(find.byKey(const Key('hongguo_feed_scrubber')), findsNothing);
+      expect(
+        find.byKey(const Key('hongguo_feed_landscape_right_actions')),
+        findsNothing,
+      );
     },
   );
 }

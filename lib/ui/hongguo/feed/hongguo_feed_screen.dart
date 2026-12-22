@@ -25,11 +25,9 @@ import '../../../domain/ai/offline_mlkit_translator.dart';
 import '../../../domain/media/audio_extractor.dart';
 import '../../../domain/media/hongguo/feed_byte_cache_server.dart';
 import '../../../domain/media/hongguo/hongguo_cloud_account_service.dart';
-import '../../../domain/media/hongguo/hongguo_codec_capabilities.dart';
 import '../../../domain/media/hongguo/hongguo_discovery_service.dart';
 import '../../../domain/media/hongguo/hongguo_feed_warmup_service.dart';
 import '../../../domain/media/hongguo/hongguo_local_engine.dart';
-import '../../../domain/media/hongguo/hongguo_playback_routes.dart';
 import '../../../domain/media/hongguo/hongguo_remote_video.dart';
 import '../../../domain/media/hongguo/hongguo_similar_engine.dart';
 import '../../../domain/media/hongguo/hongguo_stream_proxy_server.dart';
@@ -207,15 +205,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     });
   }
 
-  // Watchdog giám sát chống đứng hình 1s & hạ cấp tự động
+  // Watchdog giám sát chống đứng hình 1s
   Timer? _stallWatchdog;
   Duration _lastObservedPos = Duration.zero;
   int _stallTickCount = 0;
   String _preferredQuality = '1080';
   HongguoVideoInfo? _activeVideoInfo;
-  final Set<String> _excludedRenditionKeys = <String>{};
-  int _downgradeAttempts = 0;
-  bool _isRecoveringDowngrade = false;
   StreamSubscription<String>? _errorSub;
 
   bool _isLoadingVideo = false;
@@ -247,6 +242,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   bool _isLandscapeFullscreen = false;
   bool _showLandscapeControls = false;
   Timer? _landscapeControlsTimer;
+  late final AnimationController _landscapeControlsAnimController;
+  late final Animation<double> _landscapeControlsOpacity;
+  final ValueNotifier<bool> _landscapeChromeMounted = ValueNotifier<bool>(
+    false,
+  );
+  final ValueNotifier<bool> _landscapeControlsVisible = ValueNotifier<bool>(
+    false,
+  );
   static const Duration _landscapeControlsAutoHideDuration = Duration(
     seconds: 3,
   );
@@ -344,6 +347,16 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _isLandscapeFullscreen = widget.initialLandscapeFullscreen;
+    _landscapeControlsAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 160),
+      reverseDuration: const Duration(milliseconds: 120),
+    )..addStatusListener(_onLandscapeControlsAnimStatus);
+    _landscapeControlsOpacity = CurvedAnimation(
+      parent: _landscapeControlsAnimController,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
     OfflineMlKitTranslator.translationRevision.addListener(
       _onMlKitTranslationRevision,
     );
@@ -898,9 +911,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _errorSub?.cancel();
 
     _errorSub = _activeController?.player.stream.error.listen((errMsg) {
-      if (!mounted || errMsg.trim().isEmpty || _isRecoveringDowngrade) return;
+      if (!mounted || errMsg.trim().isEmpty) return;
       debugPrint('[HongguoFeedScreen] ⚠️ Player stream error: $errMsg');
-      unawaited(_attemptFeedAutoDowngrade(_currentIndex, reason: errMsg));
     });
 
     _posSub = _activeController?.player.stream.position.listen((pos) {
@@ -1019,6 +1031,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _loadingIndicatorTimer?.cancel();
     _liveWarmupTimeoutTimer?.cancel();
     _landscapeControlsTimer?.cancel();
+    _landscapeControlsAnimController.dispose();
+    _landscapeChromeMounted.dispose();
+    _landscapeControlsVisible.dispose();
     _posSub?.cancel();
     _bufferingSub?.cancel();
     _pageController.dispose();
@@ -1082,11 +1097,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             }
             await player.play();
           }());
-        } else if (_stallTickCount >= 55 && !_isRecoveringDowngrade) {
-          _stallTickCount = 0;
-          unawaited(
-            _attemptFeedAutoDowngrade(_currentIndex, reason: 'stall_20s'),
-          );
         }
       } else {
         _stallTickCount = 0;
@@ -1095,104 +1105,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     });
   }
 
-  /// Thử hạ cấp chất lượng / chuyển từ HEVC sang H.264 tối đa 2 lần khi gặp lỗi codec hoặc đơ mạng.
-  Future<void> _attemptFeedAutoDowngrade(
-    int index, {
-    String reason = '',
-  }) async {
-    if (!mounted ||
-        _isRecoveringDowngrade ||
-        _downgradeAttempts >= 2 ||
-        index < 0 ||
-        index >= _feedItems.length) {
-      return;
-    }
-    final info = _activeVideoInfo;
-    final curRendition = info?.selectedRendition;
-    if (info == null || curRendition == null || info.ladder == null) return;
-
-    _isRecoveringDowngrade = true;
-    try {
-      HongguoPlaybackRoutes.instance.markFailed(info.realMainUrl);
-      await HongguoCodecCapabilities.instance.learnFailure(curRendition);
-      _excludedRenditionKeys.add(curRendition.uniqueKey);
-
-      final support = await HongguoCodecCapabilities.instance
-          .getHardwareSupport();
-      final next = info.ladder!.selectDowngrade(
-        curRendition,
-        hardwareSupport: support,
-        lessons: HongguoCodecCapabilities.instance.lessons,
-        excludedKeys: _excludedRenditionKeys,
-      );
-      if (next == null) return;
-
-      _downgradeAttempts++;
-      final resumePos = _activeController?.value.position ?? Duration.zero;
-      final downgradedInfo = info.downgradeWith(
-        next,
-        preferredQuality: _preferredQuality,
-      );
-      if (downgradedInfo == null) return;
-
-      final item = _feedItems[index];
-      final mediaKey = _mediaKey(item);
-      if (_liveTranslator?.isEnabled == true && downgradedInfo.isDrmProtected) {
-        HongguoStreamProxyServer.instance.registerVideoInfo(
-          vid: item.vid,
-          seriesId: item.detail.seriesId,
-          episodeIndex: item.episodeIndex,
-          info: downgradedInfo,
-        );
-      }
-      _activeVideoInfo = downgradedInfo;
-      _preloadedSources[mediaKey] = HongguoFeedPreparedSource(
-        url:
-            (_liveTranslator?.isEnabled == true &&
-                downgradedInfo.isDrmProtected)
-            ? HongguoStreamProxyServer.instance.getStreamUrl(
-                vid: item.vid,
-                seriesId: item.detail.seriesId,
-                episodeIndex: item.episodeIndex,
-              )
-            : downgradedInfo.realMainUrl,
-        decryptionKey: (_liveTranslator?.isEnabled == true)
-            ? null
-            : (downgradedInfo.isDrmProtected
-                  ? downgradedInfo.contentKeyHex
-                  : null),
-        videoInfo: downgradedInfo,
-        vid: item.vid,
-        seriesId: item.detail.seriesId,
-        episodeIndex: item.episodeIndex,
-      );
-      _pendingInitialSeekMs = resumePos.inMilliseconds;
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Tự động chuyển luồng ${next.normalizedCodec.toUpperCase()} ${next.qualityLabel} để phát mượt hơn',
-            ),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
-      await _activatePage(index);
-    } catch (e) {
-      debugPrint('[HongguoFeedScreen] Auto-downgrade lỗi: $e');
-    } finally {
-      _isRecoveringDowngrade = false;
-    }
-  }
-
   Future<void> _selectFeedQuality(String qualityKey) async {
     if (_preferredQuality == qualityKey) return;
     setState(() {
       _preferredQuality = qualityKey;
     });
     _settings?.hongguoPreferredQuality = qualityKey;
-    _excludedRenditionKeys.clear();
-    _downgradeAttempts = 0;
     _disposeStandbyPlayers();
     _preloadedSources.clear();
     if (_currentIndex >= 0 && _currentIndex < _feedItems.length) {
@@ -1287,7 +1205,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   /// Kích hoạt và phát video cho trang được chọn
   void _afterSuccessfulActivation(int index) {
     unawaited(_checkHistoryForEpisode(index));
-    _downgradeAttempts = 0;
 
     if (index >= 0 && index < _feedItems.length) {
       final item = _feedItems[index];
@@ -1988,7 +1905,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       final info = await _resolveVideoInfoByEngine(
         item.vid,
         preferredQuality: _preferredQuality,
-        excludedRenditionKeys: _excludedRenditionKeys,
       );
       if (info.realMainUrl.isNotEmpty) {
         if (info.isDrmProtected) {
@@ -4736,6 +4652,35 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     );
   }
 
+  void _onLandscapeControlsAnimStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed) {
+      if (_landscapeChromeMounted.value) {
+        _landscapeChromeMounted.value = false;
+      }
+    } else if (!_landscapeChromeMounted.value) {
+      _landscapeChromeMounted.value = true;
+    }
+  }
+
+  Widget _buildLandscapeChrome({required Widget child}) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: _landscapeChromeMounted,
+      builder: (_, isMounted, cachedChild) {
+        if (!isMounted) return const SizedBox.shrink();
+        return ValueListenableBuilder<bool>(
+          valueListenable: _landscapeControlsVisible,
+          builder: (_, isVisible, innerChild) =>
+              IgnorePointer(ignoring: !isVisible, child: innerChild),
+          child: FadeTransition(
+            opacity: _landscapeControlsOpacity,
+            child: RepaintBoundary(child: cachedChild),
+          ),
+        );
+      },
+      child: child,
+    );
+  }
+
   void _cancelLandscapeControlsTimer() {
     _landscapeControlsTimer?.cancel();
     _landscapeControlsTimer = null;
@@ -4755,14 +4700,19 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           _showLandscapeControls &&
           !_isScrubbing &&
           !_isManuallyPaused) {
-        setState(() => _showLandscapeControls = false);
+        _showLandscapeControls = false;
+        _landscapeControlsVisible.value = false;
+        _landscapeControlsAnimController.reverse();
       }
     });
   }
 
   void _showAndScheduleLandscapeControls() {
     if (!_showLandscapeControls) {
-      setState(() => _showLandscapeControls = true);
+      _showLandscapeControls = true;
+      _landscapeControlsVisible.value = true;
+      _landscapeChromeMounted.value = true;
+      _landscapeControlsAnimController.forward();
     }
     _startLandscapeControlsAutoHideTimer();
   }
@@ -4770,7 +4720,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   void _hideLandscapeControls() {
     _cancelLandscapeControlsTimer();
     if (_showLandscapeControls) {
-      setState(() => _showLandscapeControls = false);
+      _showLandscapeControls = false;
+      _landscapeControlsVisible.value = false;
+      _landscapeControlsAnimController.reverse();
     }
   }
 
@@ -4789,6 +4741,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   void _toggleLandscapeFullscreen() {
     HapticFeedback.mediumImpact();
     _cancelLandscapeControlsTimer();
+    _landscapeControlsAnimController.value = 0.0;
+    _landscapeChromeMounted.value = false;
+    _landscapeControlsVisible.value = false;
     setState(() {
       _isLandscapeFullscreen = !_isLandscapeFullscreen;
       _showLandscapeControls = false;
@@ -5029,9 +4984,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                 ),
               ),
 
-            // 3. Play / Pause Center Icon Animation
-            if (_showPlayPauseAnim &&
-                !(_isLandscapeFullscreen && _showLandscapeControls))
+            // 3. Play / Pause Center Icon Animation (chỉ dùng ở chế độ dọc)
+            if (_showPlayPauseAnim && !_isLandscapeFullscreen)
               Center(
                 child: Container(
                   padding: const EdgeInsets.all(16),
@@ -5050,37 +5004,71 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               ),
 
             // 3b. Nút Play / Pause giữa màn hình khi đang hiện thanh điều khiển ngang
-            if (_isLandscapeFullscreen &&
-                _showLandscapeControls &&
-                !_isCleanMode)
+            if (_isLandscapeFullscreen && !_isCleanMode)
               Center(
-                child: GestureDetector(
-                  key: const Key('hongguo_feed_landscape_play_pause'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    _togglePlayPause();
-                    if (_isManuallyPaused) {
-                      _cancelLandscapeControlsTimer();
-                    } else {
-                      _startLandscapeControlsAutoHideTimer();
-                    }
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.58),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white24, width: 1),
-                      boxShadow: const [
-                        BoxShadow(color: Colors.black45, blurRadius: 10),
-                      ],
+                child: _buildLandscapeChrome(
+                  child: GestureDetector(
+                    key: const Key('hongguo_feed_landscape_play_pause'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      _togglePlayPause();
+                      if (_isManuallyPaused) {
+                        _cancelLandscapeControlsTimer();
+                      } else {
+                        _startLandscapeControlsAutoHideTimer();
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.58),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white24, width: 1),
+                        boxShadow: const [
+                          BoxShadow(color: Colors.black45, blurRadius: 10),
+                        ],
+                      ),
+                      child: Icon(
+                        _isManuallyPaused
+                            ? Icons.play_arrow_rounded
+                            : Icons.pause_rounded,
+                        color: Colors.white,
+                        size: 44,
+                      ),
                     ),
-                    child: Icon(
-                      _isManuallyPaused
-                          ? Icons.play_arrow_rounded
-                          : Icons.pause_rounded,
-                      color: Colors.white,
-                      size: 44,
+                  ),
+                ),
+              ),
+
+            // 3c. 3 nút tác vụ bên phải khi xoay ngang (Vietsub, Lồng tiếng, Tự đổi tập)
+            if (_isLandscapeFullscreen &&
+                !_isCleanMode &&
+                _currentIndex >= 0 &&
+                _currentIndex < _feedItems.length)
+              Positioned(
+                top: math.max(52.0, MediaQuery.of(context).padding.top + 48.0),
+                bottom: MediaQuery.of(context).padding.bottom + 72.0,
+                right: math.max(
+                  16.0,
+                  MediaQuery.of(context).padding.right + 8.0,
+                ),
+                child: _buildLandscapeChrome(
+                  child: Center(
+                    child: Listener(
+                      key: const Key('hongguo_feed_landscape_right_actions'),
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: (_) =>
+                          _startLandscapeControlsAutoHideTimer(),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: _buildCoreRightActionButtons(
+                            _feedItems[_currentIndex],
+                            spacing: 12,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -5180,61 +5168,69 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               ),
 
             // 6. Thanh tua tiến trình dạng Scrubber (Hongguo Style)
-            if (!_isCleanMode &&
-                (!_isLandscapeFullscreen || _showLandscapeControls))
+            if (!_isCleanMode)
               Positioned(
-                left: _isLandscapeFullscreen ? 20 : 0,
-                right: _isLandscapeFullscreen ? 20 : 0,
+                left: _isLandscapeFullscreen
+                    ? math.max(20.0, MediaQuery.of(context).padding.left + 8.0)
+                    : 0,
+                right: _isLandscapeFullscreen
+                    ? math.max(20.0, MediaQuery.of(context).padding.right + 8.0)
+                    : 0,
                 bottom:
                     MediaQuery.of(context).padding.bottom +
                     (_isLandscapeFullscreen ? 14 : 4),
-                child: ValueListenableBuilder<int>(
-                  valueListenable: _playbackRevision,
-                  builder: (_, _, _) => _isLandscapeFullscreen
-                      ? Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                              ),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 2.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.55,
+                child: _isLandscapeFullscreen
+                    ? _buildLandscapeChrome(
+                        child: ValueListenableBuilder<int>(
+                          valueListenable: _playbackRevision,
+                          builder: (_, _, _) => Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2.5,
                                       ),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      '${_formatFeedDuration(_isScrubbing && _currentDur.inMilliseconds > 0 ? Duration(milliseconds: (_scrubValue * _currentDur.inMilliseconds).toInt()) : _currentPos)} / ${_formatFeedDuration(_currentDur)}',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        shadows: [
-                                          Shadow(
-                                            color: Colors.black87,
-                                            blurRadius: 4,
-                                          ),
-                                        ],
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.55,
+                                        ),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        '${_formatFeedDuration(_isScrubbing && _currentDur.inMilliseconds > 0 ? Duration(milliseconds: (_scrubValue * _currentDur.inMilliseconds).toInt()) : _currentPos)} / ${_formatFeedDuration(_currentDur)}',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          shadows: [
+                                            Shadow(
+                                              color: Colors.black87,
+                                              blurRadius: 4,
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            _buildProgressScrubber(),
-                          ],
-                        )
-                      : _buildProgressScrubber(),
-                ),
+                              const SizedBox(height: 2),
+                              _buildProgressScrubber(),
+                            ],
+                          ),
+                        ),
+                      )
+                    : ValueListenableBuilder<int>(
+                        valueListenable: _playbackRevision,
+                        builder: (_, _, _) => _buildProgressScrubber(),
+                      ),
               ),
 
             // 7. Cử chỉ vuốt mép trái sang phải để Back (khi xem trọn bộ hoặc clean mode)
@@ -5676,8 +5672,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                 _togglePlayPause();
               }
             },
-            onDoubleTapDown: (details) =>
-                _onDoubleTapAt(details.globalPosition),
+            // Tắt DoubleTapGestureRecognizer ở chế độ ngang để tránh trễ 300ms khi chạm hiện/ẩn nút
+            onDoubleTapDown: _isLandscapeFullscreen
+                ? null
+                : (details) => _onDoubleTapAt(details.globalPosition),
             onLongPressStart: _onFeedLongPressStart,
             onLongPressMoveUpdate: _onFeedLongPressMoveUpdate,
             onLongPressEnd: _onFeedLongPressEnd,
@@ -5875,9 +5873,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
     // Top Bar khi xoay ngang toàn màn hình (Landscape Fullscreen Mode)
     if (_isLandscapeFullscreen) {
-      if (!_showLandscapeControls) {
-        return const SizedBox.shrink();
-      }
       final currentEpNum =
           (_currentIndex >= 0 && _currentIndex < _feedItems.length)
           ? _feedItems[_currentIndex].episodeIndex
@@ -5889,77 +5884,90 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       final dramaTitle = currentItem != null
           ? _displayTitleFor(currentItem.detail)
           : '';
+      final pad = MediaQuery.of(context).padding;
 
       return Positioned(
         top: 10,
-        left: 16,
-        right: 16,
-        child: Row(
-          children: [
-            // Nút Back / Thoát toàn màn hình
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _toggleLandscapeFullscreen,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white24, width: 0.8),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.fullscreen_exit_rounded,
-                      color: Colors.white,
-                      size: 18,
+        left: math.max(16.0, pad.left + 8.0),
+        right: math.max(16.0, pad.right + 8.0),
+        child: _buildLandscapeChrome(
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => _startLandscapeControlsAutoHideTimer(),
+            child: Row(
+              children: [
+                // Nút Back / Thoát toàn màn hình
+                Flexible(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _toggleLandscapeFullscreen,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.white24, width: 0.8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.fullscreen_exit_rounded,
+                            color: Colors.white,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              '$dramaTitle - Tập $currentEpNum',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '$dramaTitle - Tập $currentEpNum',
+                  ),
+                ),
+                const SizedBox(width: 12),
+                // Nút điều chỉnh tốc độ phát
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    _startLandscapeControlsAutoHideTimer();
+                    _showFeedSpeedSheet();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: Colors.white24, width: 0.8),
+                    ),
+                    child: Text(
+                      _formatPlaybackSpeed(_playbackSpeed),
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 13,
+                        fontSize: 12,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                  ],
-                ),
-              ),
-            ),
-            const Spacer(),
-            // Nút điều chỉnh tốc độ phát
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                _startLandscapeControlsAutoHideTimer();
-                _showFeedSpeedSheet();
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white24, width: 0.8),
-                ),
-                child: Text(
-                  _formatPlaybackSpeed(_playbackSpeed),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
                   ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       );
     }
@@ -6434,23 +6442,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // 1. Nút Vietsub Trực Tiếp
-                  _buildVietsubButton(item),
-
-                  const SizedBox(height: 14),
-
-                  // 2. Nút Lồng Tiếng AI Trực Tiếp
-                  _buildDubbingButton(item),
-
-                  if (_showLiveBtnOutside) ...[
-                    const SizedBox(height: 14),
-                    _buildOutsideLiveTranslateButton(),
-                  ],
-
-                  const SizedBox(height: 14),
-
-                  // 3. Nút Tự động chuyển tập (kèm Dịch & Lồng tiếng trước trong nền)
-                  _buildAutoNextEpisodeButton(item),
+                  ..._buildCoreRightActionButtons(
+                    item,
+                    includeOptionalLiveButton: true,
+                  ),
 
                   if (_showSaveBtnOutside) ...[
                     const SizedBox(height: 14),
@@ -6549,6 +6544,27 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         ],
       ),
     );
+  }
+
+  List<Widget> _buildCoreRightActionButtons(
+    FeedDramaPageItem item, {
+    double spacing = 14,
+    bool includeOptionalLiveButton = false,
+  }) {
+    return [
+      // 1. Nút Vietsub Trực Tiếp
+      _buildVietsubButton(item),
+      SizedBox(height: spacing),
+      // 2. Nút Lồng Tiếng AI Trực Tiếp
+      _buildDubbingButton(item),
+      if (includeOptionalLiveButton && _showLiveBtnOutside) ...[
+        SizedBox(height: spacing),
+        _buildOutsideLiveTranslateButton(),
+      ],
+      SizedBox(height: spacing),
+      // 3. Nút Tự động chuyển tập (kèm Dịch & Lồng tiếng trước trong nền)
+      _buildAutoNextEpisodeButton(item),
+    ];
   }
 
   Widget _buildOutsideActionButton({
