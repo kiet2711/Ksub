@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'data/repository/settings_repository.dart';
+import 'domain/ai/offline_mlkit_translator.dart';
 import 'domain/font/custom_font_manager.dart';
 import 'domain/media/hongguo/hongguo_feed_warmup_service.dart';
 import 'domain/media/media_storage.dart';
@@ -35,6 +36,7 @@ Future<void> _initializeAppServices() async {
   await AppThemeController.instance.loadFromSettings(settings);
   await CustomFontManager.loadAllSavedFonts(settings);
   await VoiceCatalogService.instance.loadCachedVoices(settings);
+  await OfflineMlKitTranslator.loadPersistentCache();
   unawaited(VoiceCatalogService.instance.refreshVoices(settings: settings));
 }
 
@@ -116,6 +118,16 @@ class _GlobalKeyboardCoordinatorState extends State<_GlobalKeyboardCoordinator>
     final views = WidgetsBinding.instance.platformDispatcher.views;
     if (views.isEmpty) return 0;
     return views.first.viewInsets.bottom;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      unawaited(OfflineMlKitTranslator.flushPersistentCache());
+    }
   }
 
   @override

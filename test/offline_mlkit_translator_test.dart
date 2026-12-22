@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -274,6 +275,90 @@ void main() {
         expect(fallbackOut, 'ML:回退标题');
         expect(appleCalls, 2);
         expect(mlKitCalls, 1);
+      },
+    );
+
+    test(
+      'persists translated titles and intros across restarts with LRU cap and ignores corrupt JSON',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('ksub_tr_cache_');
+        addTearDown(() async {
+          OfflineMlKitTranslator.debugCacheDirectoryOverride = null;
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+
+        OfflineMlKitTranslator.debugCacheDirectoryOverride = tempDir;
+        OfflineMlKitTranslator.debugEnsureZhToViReady = () async {};
+        var calls = 0;
+        OfflineMlKitTranslator.debugZhToViHandler = (text) async {
+          calls++;
+          return 'VI:$text';
+        };
+
+        await OfflineMlKitTranslator.translateHongguoTitle('曙光落于她眼底');
+        await OfflineMlKitTranslator.translateHongguoIntro('这是一段简介内容');
+        expect(calls, 2);
+
+        await OfflineMlKitTranslator.flushPersistentCache();
+        final cacheFile = File(
+          '${tempDir.path}${Platform.pathSeparator}ksub_translation_cache.json',
+        );
+        expect(await cacheFile.exists(), isTrue);
+
+        // Simulate cold restart (clear RAM, keep override dir)
+        OfflineMlKitTranslator.resetForTesting(keepCacheDirOverride: true);
+        await OfflineMlKitTranslator.loadPersistentCache();
+
+        expect(
+          OfflineMlKitTranslator.getCachedTitle('曙光落于她眼底'),
+          'VI:曙光落于她眼底',
+        );
+        expect(
+          OfflineMlKitTranslator.getCachedIntro('这是一段简介内容'),
+          'VI:这是一段简介内容',
+        );
+
+        // Translating again returns cached immediately with 0 handler calls
+        OfflineMlKitTranslator.debugZhToViHandler = (_) async {
+          calls++;
+          return 'SHOULD_NOT_CALL';
+        };
+        expect(
+          await OfflineMlKitTranslator.translateHongguoTitle('曙光落于她眼底'),
+          'VI:曙光落于她眼底',
+        );
+        expect(
+          await OfflineMlKitTranslator.translateHongguoIntro('这是一段简介内容'),
+          'VI:这是一段简介内容',
+        );
+        expect(calls, 2);
+
+        // Verify LRU eviction honors maxTitleCacheEntries
+        OfflineMlKitTranslator.resetForTesting(keepCacheDirOverride: true);
+        OfflineMlKitTranslator.debugEnsureZhToViReady = () async {};
+        OfflineMlKitTranslator.debugZhToViHandler = (text) async => 'T:$text';
+        for (var i = 0; i < OfflineMlKitTranslator.maxTitleCacheEntries + 5; i++) {
+          await OfflineMlKitTranslator.translateHongguoTitle('片名$i');
+        }
+        await OfflineMlKitTranslator.flushPersistentCache();
+        OfflineMlKitTranslator.resetForTesting(keepCacheDirOverride: true);
+        await OfflineMlKitTranslator.loadPersistentCache();
+        expect(OfflineMlKitTranslator.getCachedTitle('片名0'), isNull);
+        expect(OfflineMlKitTranslator.getCachedTitle('片名4'), isNull);
+        expect(
+          OfflineMlKitTranslator.getCachedTitle(
+            '片名${OfflineMlKitTranslator.maxTitleCacheEntries + 4}',
+          ),
+          'T:片名${OfflineMlKitTranslator.maxTitleCacheEntries + 4}',
+        );
+
+        // Corrupt JSON does not throw
+        await cacheFile.writeAsString('{broken json');
+        OfflineMlKitTranslator.resetForTesting(keepCacheDirOverride: true);
+        await OfflineMlKitTranslator.loadPersistentCache();
+        expect(OfflineMlKitTranslator.getCachedTitle('曙光落于她眼底'), isNull);
       },
     );
   });

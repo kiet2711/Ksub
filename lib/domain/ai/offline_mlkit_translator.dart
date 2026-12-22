@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../data/model/subtitle_document.dart';
 import '../../data/model/subtitle_item.dart';
@@ -147,10 +150,24 @@ class OfflineMlKitTranslator {
     }
   }
 
-  // Bộ nhớ đệm dành riêng cho Tab Phim Hồng Quả & Bilibili
-  static final Map<String, String> _hongguoTitleCache = {};
-  static final Map<String, String> _hongguoIntroCache = {};
+  // Bộ nhớ đệm LRU dành riêng cho Tab Phim Hồng Quả & Bilibili (có lưu bền vững xuống đĩa)
+  static const int _persistentCacheVersion = 1;
+  static const int maxTitleCacheEntries = 2000;
+  static const int maxIntroCacheEntries = 500;
+  static const String _persistentCacheFileName = 'ksub_translation_cache.json';
+  static const Duration _diskSaveDebounce = Duration(seconds: 2);
+
+  static final LinkedHashMap<String, String> _hongguoTitleCache =
+      LinkedHashMap<String, String>();
+  static final LinkedHashMap<String, String> _hongguoIntroCache =
+      LinkedHashMap<String, String>();
   static final Map<String, String> _searchQueryCache = {};
+
+  static bool _diskCacheLoaded = false;
+  static Future<void>? _diskCacheLoadFuture;
+  static bool _diskCacheDirty = false;
+  static Timer? _diskSaveTimer;
+  static Future<void>? _diskSaveFuture;
 
   static final ValueNotifier<int> translationRevision = ValueNotifier<int>(0);
   static final ValueNotifier<int> modelReadyRevision = ValueNotifier<int>(0);
@@ -212,7 +229,22 @@ class OfflineMlKitTranslator {
       debugOnlineFallbackHandler;
 
   @visibleForTesting
-  static void resetForTesting() {
+  static Directory? debugCacheDirectoryOverride;
+
+  static bool get _canUsePersistentCache =>
+      debugCacheDirectoryOverride != null ||
+      (debugZhToViHandler == null &&
+          debugEnsureZhToViReady == null &&
+          debugOnlineFallbackHandler == null);
+
+  @visibleForTesting
+  static void resetForTesting({bool keepCacheDirOverride = false}) {
+    _diskSaveTimer?.cancel();
+    _diskSaveTimer = null;
+    _diskCacheLoaded = false;
+    _diskCacheLoadFuture = null;
+    _diskCacheDirty = false;
+    _diskSaveFuture = null;
     _hongguoTitleCache.clear();
     _hongguoIntroCache.clear();
     _searchQueryCache.clear();
@@ -236,9 +268,192 @@ class OfflineMlKitTranslator {
     debugZhToViHandler = null;
     debugEnsureZhToViReady = null;
     debugOnlineFallbackHandler = null;
+    if (!keepCacheDirOverride) {
+      debugCacheDirectoryOverride = null;
+    }
     AppleTranslationBridge.resetState();
     translationRevision.value = 0;
     modelReadyRevision.value = 0;
+  }
+
+  static void _putLru(
+    LinkedHashMap<String, String> map,
+    String key,
+    String value,
+    int maxEntries,
+  ) {
+    map.remove(key);
+    map[key] = value;
+    while (map.length > maxEntries) {
+      map.remove(map.keys.first);
+    }
+  }
+
+  static String? _getLru(LinkedHashMap<String, String> map, String key) {
+    final val = map[key];
+    if (val == null) return null;
+    // Đẩy mục vừa đọc về cuối để LRU giữ lại những phim hay xem gần đây
+    map.remove(key);
+    map[key] = val;
+    return val;
+  }
+
+  static Future<File?> _getPersistentCacheFile() async {
+    try {
+      final dir = debugCacheDirectoryOverride ??
+          await getApplicationSupportDirectory();
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      return File('${dir.path}${Platform.pathSeparator}$_persistentCacheFileName');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Nạp cache tiêu đề & mô tả đã lưu từ ổ đĩa vào RAM (an toàn gọi lặp, single-flight).
+  static Future<void> loadPersistentCache() {
+    if (_diskCacheLoaded || !_canUsePersistentCache) {
+      return Future<void>.value();
+    }
+    final pending = _diskCacheLoadFuture;
+    if (pending != null) return pending;
+
+    final future = _loadPersistentCacheInternal().whenComplete(() {
+      _diskCacheLoadFuture = null;
+    });
+    _diskCacheLoadFuture = future;
+    return future;
+  }
+
+  static Future<void> _loadPersistentCacheInternal() async {
+    try {
+      final file = await _getPersistentCacheFile();
+      if (file == null || !await file.exists()) {
+        _diskCacheLoaded = true;
+        return;
+      }
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) {
+        _diskCacheLoaded = true;
+        return;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded['v'] != _persistentCacheVersion) {
+        _diskCacheLoaded = true;
+        return;
+      }
+
+      var loadedCount = 0;
+
+      void mergeSection(
+        dynamic rawSection,
+        LinkedHashMap<String, String> target,
+        int maxEntries,
+      ) {
+        if (rawSection is! Map) return;
+        final sessionSnapshot = Map<String, String>.from(target);
+        final merged = LinkedHashMap<String, String>();
+        rawSection.forEach((k, v) {
+          if (k is! String || v is! String) return;
+          final key = k.trim();
+          final val = v.trim();
+          if (key.isEmpty || val.isEmpty || val == key) return;
+          _putLru(merged, key, val, maxEntries);
+          if (!sessionSnapshot.containsKey(key)) {
+            loadedCount++;
+          }
+        });
+        // Các bản dịch mới tạo trong phiên hiện tại luôn được ưu tiên và nằm ở cuối LRU
+        sessionSnapshot.forEach((key, val) {
+          _putLru(merged, key, val, maxEntries);
+        });
+        target
+          ..clear()
+          ..addAll(merged);
+      }
+
+      mergeSection(decoded['titles'], _hongguoTitleCache, maxTitleCacheEntries);
+      mergeSection(decoded['intros'], _hongguoIntroCache, maxIntroCacheEntries);
+
+      _diskCacheLoaded = true;
+      if (loadedCount > 0) {
+        translationRevision.value++;
+      }
+    } catch (e) {
+      _diskCacheLoaded = true;
+      debugPrint('[HongguoTranslate] Bỏ qua file cache lỗi: $e');
+    }
+  }
+
+  static void _scheduleDiskSave() {
+    if (!_canUsePersistentCache) return;
+    _diskSaveTimer?.cancel();
+    _diskSaveTimer = Timer(_diskSaveDebounce, () {
+      _diskSaveTimer = null;
+      unawaited(flushPersistentCache());
+    });
+  }
+
+  /// Ghi ngay cache tiêu đề & mô tả xuống đĩa (ghi qua file tạm .tmp rồi đổi tên nguyên tử).
+  static Future<void> flushPersistentCache() async {
+    _diskSaveTimer?.cancel();
+    _diskSaveTimer = null;
+    if (!_canUsePersistentCache || !_diskCacheDirty) return;
+
+    final prev = _diskSaveFuture;
+    Future<void> runSave() async {
+      if (!_diskCacheDirty) return;
+      _diskCacheDirty = false;
+      final payload = jsonEncode(<String, Object>{
+        'v': _persistentCacheVersion,
+        'titles': Map<String, String>.from(_hongguoTitleCache),
+        'intros': Map<String, String>.from(_hongguoIntroCache),
+      });
+      try {
+        final file = await _getPersistentCacheFile();
+        if (file == null) {
+          _diskCacheDirty = true;
+          return;
+        }
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsString(payload, flush: true);
+        await tmp.rename(file.path);
+      } catch (e) {
+        _diskCacheDirty = true;
+        debugPrint('[HongguoTranslate] Không thể lưu cache tiêu đề: $e');
+      }
+    }
+
+    final next = prev == null
+        ? runSave()
+        : prev.catchError((_) {}).then((_) => runSave());
+    _diskSaveFuture = next;
+    try {
+      await next;
+    } finally {
+      if (identical(_diskSaveFuture, next)) {
+        _diskSaveFuture = null;
+      }
+    }
+  }
+
+  static void _recordCachedTitle(String clean, String translated) {
+    final trimmed = translated.trim();
+    if (trimmed.isEmpty || trimmed == clean) return;
+    _putLru(_hongguoTitleCache, clean, trimmed, maxTitleCacheEntries);
+    _diskCacheDirty = true;
+    _scheduleDiskSave();
+    translationRevision.value++;
+  }
+
+  static void _recordCachedIntro(String clean, String translated) {
+    final trimmed = translated.trim();
+    if (trimmed.isEmpty || trimmed == clean) return;
+    _putLru(_hongguoIntroCache, clean, trimmed, maxIntroCacheEntries);
+    _diskCacheDirty = true;
+    _scheduleDiskSave();
+    translationRevision.value++;
   }
 
   /// Tạo OnDeviceTranslator với mốc micro giây tăng đơn điệu để tránh trùng `id`
@@ -655,11 +870,14 @@ class OfflineMlKitTranslator {
 
   /// Dịch tiêu đề phim/video (có lưu cache tức thì, khử trùng in-flight, ưu tiên offline ML Kit)
   static Future<String> translateHongguoTitle(String title) {
+    if (!_diskCacheLoaded && _canUsePersistentCache) {
+      unawaited(loadPersistentCache());
+    }
     final clean = title.trim();
     if (clean.isEmpty || _isNonTranslatable(clean) || !containsChinese(clean)) {
       return Future.value(clean.isEmpty ? title : clean);
     }
-    final cached = _hongguoTitleCache[clean];
+    final cached = _getLru(_hongguoTitleCache, clean);
     if (cached != null) {
       return Future.value(cached);
     }
@@ -725,8 +943,7 @@ class OfflineMlKitTranslator {
         normalizePunctuationOnUnchanged: true,
       );
       if (appleRes != null) {
-        _hongguoTitleCache[clean] = appleRes;
-        translationRevision.value++;
+        _recordCachedTitle(clean, appleRes);
         return appleRes;
       }
     }
@@ -746,8 +963,7 @@ class OfflineMlKitTranslator {
         }
       }
       if (res.isNotEmpty && res != clean) {
-        _hongguoTitleCache[clean] = res;
-        translationRevision.value++;
+        _recordCachedTitle(clean, res);
         return res;
       }
       debugPrint(
@@ -762,8 +978,7 @@ class OfflineMlKitTranslator {
     // 2. Dự phòng trực tuyến MyMemory khi ML Kit lỗi hoặc trả về nguyên bản chưa dịch
     final trans = await _tryMyMemoryFallback(clean, langPair: 'zh|vi');
     if (trans != null && trans.isNotEmpty && trans != clean) {
-      _hongguoTitleCache[clean] = trans;
-      translationRevision.value++;
+      _recordCachedTitle(clean, trans);
       return trans;
     }
 
@@ -772,16 +987,19 @@ class OfflineMlKitTranslator {
 
   /// Lấy bản dịch tiêu đề đã có trong cache (đồng bộ 0ms)
   static String? getCachedTitle(String title) {
-    return _hongguoTitleCache[title.trim()];
+    return _getLru(_hongguoTitleCache, title.trim());
   }
 
   /// Dịch tóm tắt/giới thiệu phim Hồng Quả (có lưu cache tức thì & khử trùng in-flight)
   static Future<String> translateHongguoIntro(String intro) {
+    if (!_diskCacheLoaded && _canUsePersistentCache) {
+      unawaited(loadPersistentCache());
+    }
     final clean = intro.trim();
     if (clean.isEmpty || _isNonTranslatable(clean) || !containsChinese(clean)) {
       return Future.value(clean.isEmpty ? intro : clean);
     }
-    final cached = _hongguoIntroCache[clean];
+    final cached = _getLru(_hongguoIntroCache, clean);
     if (cached != null) {
       return Future.value(cached);
     }
@@ -809,8 +1027,7 @@ class OfflineMlKitTranslator {
         normalizePunctuationOnUnchanged: true,
       );
       if (appleRes != null) {
-        _hongguoIntroCache[clean] = appleRes;
-        translationRevision.value++;
+        _recordCachedIntro(clean, appleRes);
         return appleRes;
       }
     }
@@ -829,8 +1046,7 @@ class OfflineMlKitTranslator {
         }
       }
       if (res.isNotEmpty && res != clean) {
-        _hongguoIntroCache[clean] = res;
-        translationRevision.value++;
+        _recordCachedIntro(clean, res);
         return res;
       }
       debugPrint(
@@ -842,8 +1058,7 @@ class OfflineMlKitTranslator {
 
     final trans = await _tryMyMemoryFallback(clean, langPair: 'zh|vi');
     if (trans != null && trans.isNotEmpty && trans != clean) {
-      _hongguoIntroCache[clean] = trans;
-      translationRevision.value++;
+      _recordCachedIntro(clean, trans);
       return trans;
     }
 
@@ -852,7 +1067,7 @@ class OfflineMlKitTranslator {
 
   /// Lấy bản dịch giới thiệu đã có trong cache (đồng bộ 0ms)
   static String? getCachedIntro(String intro) {
-    return _hongguoIntroCache[intro.trim()];
+    return _getLru(_hongguoIntroCache, intro.trim());
   }
 
   /// Dịch từ khóa tìm kiếm Tiếng Việt sang Tiếng Trung để truy vấn API
