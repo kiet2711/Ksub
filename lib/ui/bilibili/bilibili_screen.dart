@@ -13,6 +13,7 @@ import '../../player/global_player_manager.dart';
 import '../../data/model/watch_later_item.dart';
 import '../../data/repository/watch_later_repository.dart';
 import '../theme/app_theme.dart';
+import '../widgets/mlkit_translated_text.dart';
 import 'bilibili_account_sheet.dart';
 import 'bilibili_assistant_controller.dart';
 import 'bilibili_assistant_sheet.dart';
@@ -992,15 +993,13 @@ class _BilibiliScreenState extends State<BilibiliScreen>
                         borderRadius: BorderRadius.circular(13),
                         border: Border.all(color: palette.border),
                       ),
-                      child: FutureBuilder<String>(
-                        future: OfflineMlKitTranslator.translateHongguoTitle(kw),
-                        initialData: kw,
-                        builder: (context, snapshot) {
-                          return Text(
-                            snapshot.data ?? kw,
-                            style: TextStyle(color: palette.textSecondary, fontSize: 11),
-                          );
-                        },
+                      child: MlKitTranslatedText(
+                        text: kw,
+                        enabled: _isTranslateEnabled,
+                        style: TextStyle(
+                          color: palette.textSecondary,
+                          fontSize: 11,
+                        ),
                       ),
                     ),
                   );
@@ -1665,26 +1664,12 @@ class _BilibiliScreenState extends State<BilibiliScreen>
       );
     }
 
-    if (!_isTranslateEnabled) {
-      return Text(
-        originalTitle,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: style,
-      );
-    }
-
-    return FutureBuilder<String>(
-      future: OfflineMlKitTranslator.translateHongguoTitle(originalTitle),
-      initialData: originalTitle,
-      builder: (context, snapshot) {
-        return Text(
-          snapshot.data ?? originalTitle,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: style,
-        );
-      },
+    return MlKitTranslatedText(
+      text: originalTitle,
+      enabled: _isTranslateEnabled,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: style,
     );
   }
 
@@ -1707,33 +1692,11 @@ class _BilibiliScreenState extends State<BilibiliScreen>
     final palette = AppThemePalette.of(context);
     final style = TextStyle(color: palette.textMuted, fontSize: 11);
     final clean = author.trim();
-    if (clean.isEmpty) {
-      return Text(
-        'Bilibili UP',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: style,
-      );
-    }
-    if (!_isTranslateEnabled) {
-      return Text(
-        clean,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: style,
-      );
-    }
-    return FutureBuilder<String>(
-      future: OfflineMlKitTranslator.translateHongguoTitle(clean),
-      initialData: clean,
-      builder: (context, snapshot) {
-        return Text(
-          snapshot.data ?? clean,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: style,
-        );
-      },
+    return Text(
+      clean.isEmpty ? 'Bilibili UP' : clean,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
     );
   }
 }

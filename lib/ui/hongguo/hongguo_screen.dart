@@ -14,6 +14,7 @@ import '../../domain/media/hongguo/hongguo_similar_engine.dart';
 import '../../domain/media/hongguo_resolver.dart';
 import '../../domain/media/network_header_helper.dart';
 import '../theme/app_theme.dart';
+import '../widgets/mlkit_translated_text.dart';
 import 'feed/hongguo_feed_screen.dart';
 import 'hongguo_account_sheet.dart';
 import 'hongguo_assistant_controller.dart';
@@ -2855,57 +2856,17 @@ class _DramaCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Builder(
-                    builder: (context) {
-                      if (!isTranslationEnabled) {
-                        return Text(
-                          drama.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: palette.textPrimary,
-                            height: 1.25,
-                          ),
-                        );
-                      }
-                      final cached = OfflineMlKitTranslator.getCachedTitle(
-                        drama.title,
-                      );
-                      if (cached != null) {
-                        return Text(
-                          cached,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: palette.textPrimary,
-                            height: 1.25,
-                          ),
-                        );
-                      }
-                      return FutureBuilder<String>(
-                        future: OfflineMlKitTranslator.translateHongguoTitle(
-                          drama.title,
-                        ),
-                        initialData: drama.title,
-                        builder: (context, snapshot) {
-                          return Text(
-                            snapshot.data ?? drama.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: palette.textPrimary,
-                              height: 1.25,
-                            ),
-                          );
-                        },
-                      );
-                    },
+                  MlKitTranslatedText(
+                    text: drama.title,
+                    enabled: isTranslationEnabled,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: palette.textPrimary,
+                      height: 1.25,
+                    ),
                   ),
                   const SizedBox(height: 5),
                   Row(
@@ -3101,17 +3062,10 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
       );
     }
 
-    if (!widget.isTranslationEnabled) {
-      return buildTitleContent(rawTitle);
-    }
-    final cached = OfflineMlKitTranslator.getCachedTitle(rawTitle);
-    if (cached != null) {
-      return buildTitleContent(cached);
-    }
-    return FutureBuilder<String>(
-      future: OfflineMlKitTranslator.translateHongguoTitle(rawTitle),
-      initialData: rawTitle,
-      builder: (ctx, snap) => buildTitleContent(snap.data ?? rawTitle),
+    return MlKitTranslatedText(
+      text: rawTitle,
+      enabled: widget.isTranslationEnabled,
+      builder: (_, displayTitle) => buildTitleContent(displayTitle),
     );
   }
 
@@ -3598,50 +3552,15 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                                         padding: const EdgeInsets.only(
                                           right: 6,
                                         ),
-                                        child: Builder(
-                                          builder: (ctx) {
-                                            if (!widget.isTranslationEnabled) {
-                                              return Text(
-                                                detail.intro,
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  color: palette.textMuted,
-                                                  height: 1.35,
-                                                ),
-                                              );
-                                            }
-                                            final cached =
-                                                OfflineMlKitTranslator.getCachedIntro(
-                                                  detail.intro,
-                                                );
-                                            if (cached != null) {
-                                              return Text(
-                                                cached,
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  color: palette.textMuted,
-                                                  height: 1.35,
-                                                ),
-                                              );
-                                            }
-                                            return FutureBuilder<String>(
-                                              future:
-                                                  OfflineMlKitTranslator.translateHongguoIntro(
-                                                    detail.intro,
-                                                  ),
-                                              initialData: detail.intro,
-                                              builder: (ctx, snap) {
-                                                return Text(
-                                                  snap.data ?? detail.intro,
-                                                  style: TextStyle(
-                                                    fontSize: 11,
-                                                    color: palette.textMuted,
-                                                    height: 1.35,
-                                                  ),
-                                                );
-                                              },
-                                            );
-                                          },
+                                        child: MlKitTranslatedText(
+                                          text: detail.intro,
+                                          enabled: widget.isTranslationEnabled,
+                                          isIntro: true,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: palette.textMuted,
+                                            height: 1.35,
+                                          ),
                                         ),
                                       ),
                                     ),

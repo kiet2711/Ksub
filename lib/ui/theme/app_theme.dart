@@ -798,14 +798,20 @@ class DarkCinemaScope extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final themed = Theme(
-      data: buildDarkCinemaTheme(),
-      child: child,
+    final parentPalette = AppThemePalette.of(context);
+    final parentOverlay = SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness:
+          parentPalette.isDark ? Brightness.light : Brightness.dark,
+      statusBarBrightness:
+          parentPalette.isDark ? Brightness.dark : Brightness.light,
     );
-    if (!applySystemOverlay) return themed;
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: darkCinemaOverlayStyle,
-      child: themed,
+      value: applySystemOverlay ? darkCinemaOverlayStyle : parentOverlay,
+      child: Theme(
+        data: buildDarkCinemaTheme(),
+        child: child,
+      ),
     );
   }
 }

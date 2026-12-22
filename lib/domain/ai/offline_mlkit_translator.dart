@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -115,8 +116,9 @@ class OfflineMlKitTranslator {
     required TranslateLanguage targetLang,
     void Function(double progress, String message)? progressCallback,
   }) async {
+    final isIos = !kIsWeb && Platform.isIOS;
     final isSourceReady = await isModelDownloaded(sourceLang);
-    if (!isSourceReady) {
+    if (!isSourceReady && !isIos) {
       progressCallback?.call(
         0.02,
         'Đang tải gói dịch ngoại tuyến ${sourceLang.name} (~30MB)...',
@@ -130,7 +132,7 @@ class OfflineMlKitTranslator {
     }
 
     final isTargetReady = await isModelDownloaded(targetLang);
-    if (!isTargetReady) {
+    if (!isTargetReady && !isIos) {
       progressCallback?.call(
         0.05,
         'Đang tải gói dịch ngoại tuyến ${targetLang.name} (~30MB)...',
@@ -144,40 +146,230 @@ class OfflineMlKitTranslator {
     }
   }
 
-  // Bộ nhớ đệm dành riêng cho Tab Phim Hồng Quả
+  // Bộ nhớ đệm dành riêng cho Tab Phim Hồng Quả & Bilibili
   static final Map<String, String> _hongguoTitleCache = {};
   static final Map<String, String> _hongguoIntroCache = {};
   static final Map<String, String> _searchQueryCache = {};
 
+  static final ValueNotifier<int> translationRevision = ValueNotifier<int>(0);
+  static final RegExp _chineseRegex = RegExp(r'[\u4e00-\u9fff\u3400-\u4dbf]');
+
   static OnDeviceTranslator? _zhToViTranslator;
   static OnDeviceTranslator? _viToZhTranslator;
+  static bool _zhToViWarmedUp = false;
+  static bool _viToZhWarmedUp = false;
+  static Future<OnDeviceTranslator>? _zhToViInitFuture;
+  static Future<OnDeviceTranslator>? _viToZhInitFuture;
+  static Future<void>? _debugZhToViInitFuture;
+  static Future<void> _nativeQueue = Future<void>.value();
 
-  /// Lấy hoặc tạo translator Trung ➔ Việt dùng chung cho Tab Hồng Quả
-  static Future<OnDeviceTranslator> getZhToViTranslator() async {
-    if (_zhToViTranslator != null) return _zhToViTranslator!;
-    final source = TranslateLanguage.chinese;
-    final target = TranslateLanguage.vietnamese;
-    await downloadModel(source, isWifiRequired: false);
-    await downloadModel(target, isWifiRequired: false);
-    _zhToViTranslator = OnDeviceTranslator(
-      sourceLanguage: source,
-      targetLanguage: target,
-    );
-    return _zhToViTranslator!;
+  static final Map<String, Future<String>> _inFlightTitleFutures = {};
+  static final Map<String, Future<String>> _inFlightIntroFutures = {};
+  static final Map<String, Future<String>> _inFlightQueryFutures = {};
+  static DateTime? _myMemoryCooldownUntil;
+
+  static bool get isZhToViReady =>
+      (_zhToViTranslator != null && _zhToViWarmedUp) ||
+      (debugZhToViHandler != null && _zhToViWarmedUp);
+
+  static bool containsChinese(String text) => _chineseRegex.hasMatch(text);
+
+  @visibleForTesting
+  static Future<String> Function(String text)? debugZhToViHandler;
+
+  @visibleForTesting
+  static Future<void> Function()? debugEnsureZhToViReady;
+
+  @visibleForTesting
+  static Future<String?> Function(String text, String langPair)?
+      debugOnlineFallbackHandler;
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _hongguoTitleCache.clear();
+    _hongguoIntroCache.clear();
+    _searchQueryCache.clear();
+    _inFlightTitleFutures.clear();
+    _inFlightIntroFutures.clear();
+    _inFlightQueryFutures.clear();
+    _zhToViTranslator = null;
+    _viToZhTranslator = null;
+    _zhToViWarmedUp = false;
+    _viToZhWarmedUp = false;
+    _zhToViInitFuture = null;
+    _viToZhInitFuture = null;
+    _debugZhToViInitFuture = null;
+    _nativeQueue = Future<void>.value();
+    _myMemoryCooldownUntil = null;
+    debugZhToViHandler = null;
+    debugEnsureZhToViReady = null;
+    debugOnlineFallbackHandler = null;
+    translationRevision.value = 0;
   }
 
-  /// Lấy hoặc tạo translator Việt ➔ Trung dùng cho tìm kiếm phim
-  static Future<OnDeviceTranslator> getViToZhTranslator() async {
-    if (_viToZhTranslator != null) return _viToZhTranslator!;
-    final source = TranslateLanguage.vietnamese;
-    final target = TranslateLanguage.chinese;
-    await downloadModel(source, isWifiRequired: false);
-    await downloadModel(target, isWifiRequired: false);
-    _viToZhTranslator = OnDeviceTranslator(
+  static Future<T> _enqueueNative<T>(Future<T> Function() task) {
+    final completer = Completer<T>();
+    _nativeQueue = _nativeQueue.catchError((_) {}).then((_) async {
+      try {
+        final result = await task();
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  static Future<OnDeviceTranslator> _initTranslatorSingleFlight({
+    required TranslateLanguage source,
+    required TranslateLanguage target,
+    required String probeText,
+    required void Function(OnDeviceTranslator translator) onReady,
+  }) async {
+    final isIos = !kIsWeb && Platform.isIOS;
+
+    // Kiểm tra tuần tự từng gói ngôn ngữ (tránh ghi đè genericModelManager trên iOS)
+    final sourceReady = await isModelDownloaded(source);
+    if (!sourceReady && !isIos) {
+      final ok = await downloadModel(source, isWifiRequired: false);
+      if (!ok) {
+        throw StateError('Không thể tải model ML Kit ${source.bcpCode}');
+      }
+    }
+    final targetReady = await isModelDownloaded(target);
+    if (!targetReady && !isIos) {
+      final ok = await downloadModel(target, isWifiRequired: false);
+      if (!ok) {
+        throw StateError('Không thể tải model ML Kit ${target.bcpCode}');
+      }
+    }
+
+    final translator = OnDeviceTranslator(
       sourceLanguage: source,
       targetLanguage: target,
     );
-    return _viToZhTranslator!;
+    try {
+      // Trên iOS bỏ qua GenericModelManager.downloadModel() vì bug observer `object: model`
+      // không khớp `object: nil` trong google_mlkit_commons 0.13.0 khiến Future treo vô hạn.
+      // Gọi warm-up translateText() đi thẳng qua translator.downloadModelIfNeeded.
+      if (isIos || !sourceReady || !targetReady) {
+        await translator
+            .translateText(probeText)
+            .timeout(const Duration(seconds: 45));
+      }
+      onReady(translator);
+      return translator;
+    } catch (e) {
+      unawaited(translator.close().catchError((_) {}));
+      rethrow;
+    }
+  }
+
+  /// Lấy hoặc tạo translator Trung ➔ Việt dùng chung (single-flight an toàn đa luồng)
+  static Future<OnDeviceTranslator> getZhToViTranslator() async {
+    if (_zhToViTranslator != null && _zhToViWarmedUp) {
+      return _zhToViTranslator!;
+    }
+    final pending = _zhToViInitFuture;
+    if (pending != null) return pending;
+
+    final future = _initTranslatorSingleFlight(
+      source: TranslateLanguage.chinese,
+      target: TranslateLanguage.vietnamese,
+      probeText: '你好',
+      onReady: (t) {
+        _zhToViTranslator = t;
+        _zhToViWarmedUp = true;
+        translationRevision.value++;
+      },
+    );
+    _zhToViInitFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_zhToViInitFuture, future)) {
+        _zhToViInitFuture = null;
+      }
+    }
+  }
+
+  /// Lấy hoặc tạo translator Việt ➔ Trung dùng cho tìm kiếm phim (single-flight)
+  static Future<OnDeviceTranslator> getViToZhTranslator() async {
+    if (_viToZhTranslator != null && _viToZhWarmedUp) {
+      return _viToZhTranslator!;
+    }
+    final pending = _viToZhInitFuture;
+    if (pending != null) return pending;
+
+    final future = _initTranslatorSingleFlight(
+      source: TranslateLanguage.vietnamese,
+      target: TranslateLanguage.chinese,
+      probeText: 'xin chào',
+      onReady: (t) {
+        _viToZhTranslator = t;
+        _viToZhWarmedUp = true;
+      },
+    );
+    _viToZhInitFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_viToZhInitFuture, future)) {
+        _viToZhInitFuture = null;
+      }
+    }
+  }
+
+  static Future<void> _ensureZhToViReadyForTesting() async {
+    if (_zhToViWarmedUp) return;
+    final pending = _debugZhToViInitFuture;
+    if (pending != null) {
+      await pending;
+      return;
+    }
+    final future = debugEnsureZhToViReady!();
+    _debugZhToViInitFuture = future;
+    try {
+      await future;
+      _zhToViWarmedUp = true;
+      translationRevision.value++;
+    } finally {
+      if (identical(_debugZhToViInitFuture, future)) {
+        _debugZhToViInitFuture = null;
+      }
+    }
+  }
+
+  static Future<String> _translateWithZhToVi(String text) async {
+    if (debugEnsureZhToViReady != null) {
+      await _ensureZhToViReadyForTesting();
+    } else if (debugZhToViHandler == null) {
+      await getZhToViTranslator();
+    }
+    return _enqueueNative(() async {
+      if (debugZhToViHandler != null) {
+        final out = await debugZhToViHandler!(text)
+            .timeout(const Duration(seconds: 12));
+        if (!_zhToViWarmedUp) {
+          _zhToViWarmedUp = true;
+          translationRevision.value++;
+        }
+        return out;
+      }
+      final translator = await getZhToViTranslator();
+      return await translator
+          .translateText(text)
+          .timeout(const Duration(seconds: 12));
+    });
+  }
+
+  static Future<String> _translateWithViToZh(String text) async {
+    final translator = await getViToZhTranslator();
+    return _enqueueNative(() async {
+      return await translator
+          .translateText(text)
+          .timeout(const Duration(seconds: 12));
+    });
   }
 
   static final Dio _fallbackDio = Dio(
@@ -187,44 +379,130 @@ class OfflineMlKitTranslator {
     ),
   );
 
-  /// Dịch tiêu đề phim/video (có lưu cache tức thì, ưu tiên offline ML Kit, dự phòng online)
-  static Future<String> translateHongguoTitle(String title) async {
-    final clean = title.trim();
-    if (clean.isEmpty) return title;
-    if (_hongguoTitleCache.containsKey(clean)) {
-      return _hongguoTitleCache[clean]!;
-    }
-    // 1. Thử dịch Offline bằng ML Kit trên thiết bị (0ms - 50ms)
-    try {
-      final translator = await getZhToViTranslator();
-      final res = await translator.translateText(clean);
-      if (res.trim().isNotEmpty && res.trim() != clean) {
-        final finalStr = res.trim();
-        _hongguoTitleCache[clean] = finalStr;
-        return finalStr;
-      }
-    } catch (e) {
-      debugPrint('[HongguoTranslate] ML Kit chưa sẵn sàng hoặc lỗi: $e. Thử dự phòng online...');
-    }
+  static String _normalizePunctuationForMlKit(String text) {
+    return text
+        .replaceAll('【', '[')
+        .replaceAll('】', '] ')
+        .replaceAll('《', '"')
+        .replaceAll('》', '"')
+        .replaceAll('「', '"')
+        .replaceAll('」', '"')
+        .replaceAll('｜', ' - ')
+        .replaceAll('|', ' - ')
+        .replaceAll('·', ' · ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
 
-    // 2. Dự phòng trực tuyến MyMemory API (miễn phí 100%, không cần key)
+  static Future<String?> _tryMyMemoryFallback(
+    String clean, {
+    required String langPair,
+  }) async {
+    if (debugOnlineFallbackHandler != null) {
+      return await debugOnlineFallbackHandler!(clean, langPair);
+    }
+    if (debugZhToViHandler != null || debugEnsureZhToViReady != null) {
+      return null;
+    }
+    final cooldown = _myMemoryCooldownUntil;
+    if (cooldown != null && DateTime.now().isBefore(cooldown)) {
+      return null;
+    }
     try {
       final res = await _fallbackDio.get(
         'https://api.mymemory.translated.net/get',
         queryParameters: {
           'q': clean,
-          'langpair': 'zh|vi',
+          'langpair': langPair,
         },
       );
-      final trans = res.data?['responseData']?['translatedText']?.toString().trim();
-      if (trans != null &&
-          trans.isNotEmpty &&
-          trans != clean &&
-          !trans.toLowerCase().contains('mymemory')) {
-        _hongguoTitleCache[clean] = trans;
+      final statusCode = res.statusCode ?? 200;
+      final responseStatus = res.data?['responseStatus'];
+      final trans =
+          res.data?['responseData']?['translatedText']?.toString().trim();
+      if (statusCode == 429 ||
+          responseStatus == 429 ||
+          (trans != null && trans.toLowerCase().contains('mymemory'))) {
+        _myMemoryCooldownUntil = DateTime.now().add(
+          const Duration(minutes: 5),
+        );
+        return null;
+      }
+      if (trans != null && trans.isNotEmpty && trans != clean) {
         return trans;
       }
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 429) {
+        _myMemoryCooldownUntil = DateTime.now().add(
+          const Duration(minutes: 5),
+        );
+      }
     } catch (_) {}
+    return null;
+  }
+
+  /// Dịch tiêu đề phim/video (có lưu cache tức thì, khử trùng in-flight, ưu tiên offline ML Kit)
+  static Future<String> translateHongguoTitle(String title) {
+    final clean = title.trim();
+    if (clean.isEmpty || _isNonTranslatable(clean) || !containsChinese(clean)) {
+      return Future.value(clean.isEmpty ? title : clean);
+    }
+    final cached = _hongguoTitleCache[clean];
+    if (cached != null) {
+      return Future.value(cached);
+    }
+    final existing = _inFlightTitleFutures[clean];
+    if (existing != null) {
+      return existing;
+    }
+
+    late final Future<String> future;
+    future = _translateTitleInternal(clean).whenComplete(() {
+      if (identical(_inFlightTitleFutures[clean], future)) {
+        _inFlightTitleFutures.remove(clean);
+      }
+    });
+    _inFlightTitleFutures[clean] = future;
+    return future;
+  }
+
+  static Future<String> _translateTitleInternal(String clean) async {
+    // 1. Thử dịch Offline bằng ML Kit trên thiết bị (đã tuần tự hóa & single-flight)
+    var mlKitThrew = false;
+    try {
+      var res = (await _translateWithZhToVi(clean)).trim();
+      if (res.isEmpty || res == clean) {
+        final normalized = _normalizePunctuationForMlKit(clean);
+        if (normalized.isNotEmpty && normalized != clean) {
+          final retryRes = (await _translateWithZhToVi(normalized)).trim();
+          if (retryRes.isNotEmpty &&
+              retryRes != clean &&
+              retryRes != normalized) {
+            res = retryRes;
+          }
+        }
+      }
+      if (res.isNotEmpty && res != clean) {
+        _hongguoTitleCache[clean] = res;
+        translationRevision.value++;
+        return res;
+      }
+    } catch (e) {
+      mlKitThrew = true;
+      debugPrint(
+        '[HongguoTranslate] ML Kit chưa sẵn sàng hoặc lỗi: $e. Thử dự phòng online...',
+      );
+    }
+
+    // 2. Chỉ dự phòng trực tuyến MyMemory khi ML Kit ném lỗi (chưa tải được model / thiết bị lỗi)
+    if (mlKitThrew) {
+      final trans = await _tryMyMemoryFallback(clean, langPair: 'zh|vi');
+      if (trans != null && trans.isNotEmpty && trans != clean) {
+        _hongguoTitleCache[clean] = trans;
+        translationRevision.value++;
+        return trans;
+      }
+    }
 
     return clean;
   }
@@ -234,43 +512,64 @@ class OfflineMlKitTranslator {
     return _hongguoTitleCache[title.trim()];
   }
 
-  /// Dịch tóm tắt/giới thiệu phim Hồng Quả (có lưu cache tức thì)
-  static Future<String> translateHongguoIntro(String intro) async {
+  /// Dịch tóm tắt/giới thiệu phim Hồng Quả (có lưu cache tức thì & khử trùng in-flight)
+  static Future<String> translateHongguoIntro(String intro) {
     final clean = intro.trim();
-    if (clean.isEmpty) return intro;
-    if (_hongguoIntroCache.containsKey(clean)) {
-      return _hongguoIntroCache[clean]!;
+    if (clean.isEmpty || _isNonTranslatable(clean) || !containsChinese(clean)) {
+      return Future.value(clean.isEmpty ? intro : clean);
     }
+    final cached = _hongguoIntroCache[clean];
+    if (cached != null) {
+      return Future.value(cached);
+    }
+    final existing = _inFlightIntroFutures[clean];
+    if (existing != null) {
+      return existing;
+    }
+
+    late final Future<String> future;
+    future = _translateIntroInternal(clean).whenComplete(() {
+      if (identical(_inFlightIntroFutures[clean], future)) {
+        _inFlightIntroFutures.remove(clean);
+      }
+    });
+    _inFlightIntroFutures[clean] = future;
+    return future;
+  }
+
+  static Future<String> _translateIntroInternal(String clean) async {
+    var mlKitThrew = false;
     try {
-      final translator = await getZhToViTranslator();
-      final res = await translator.translateText(clean);
-      if (res.trim().isNotEmpty && res.trim() != clean) {
-        final finalStr = res.trim();
-        _hongguoIntroCache[clean] = finalStr;
-        return finalStr;
+      var res = (await _translateWithZhToVi(clean)).trim();
+      if (res.isEmpty || res == clean) {
+        final normalized = _normalizePunctuationForMlKit(clean);
+        if (normalized.isNotEmpty && normalized != clean) {
+          final retryRes = (await _translateWithZhToVi(normalized)).trim();
+          if (retryRes.isNotEmpty &&
+              retryRes != clean &&
+              retryRes != normalized) {
+            res = retryRes;
+          }
+        }
+      }
+      if (res.isNotEmpty && res != clean) {
+        _hongguoIntroCache[clean] = res;
+        translationRevision.value++;
+        return res;
       }
     } catch (e) {
+      mlKitThrew = true;
       debugPrint('[HongguoTranslate] Lỗi dịch giới thiệu ML Kit: $e');
     }
 
-    // Dự phòng trực tuyến
-    try {
-      final res = await _fallbackDio.get(
-        'https://api.mymemory.translated.net/get',
-        queryParameters: {
-          'q': clean,
-          'langpair': 'zh|vi',
-        },
-      );
-      final trans = res.data?['responseData']?['translatedText']?.toString().trim();
-      if (trans != null &&
-          trans.isNotEmpty &&
-          trans != clean &&
-          !trans.toLowerCase().contains('mymemory')) {
+    if (mlKitThrew) {
+      final trans = await _tryMyMemoryFallback(clean, langPair: 'zh|vi');
+      if (trans != null && trans.isNotEmpty && trans != clean) {
         _hongguoIntroCache[clean] = trans;
+        translationRevision.value++;
         return trans;
       }
-    } catch (_) {}
+    }
 
     return clean;
   }
@@ -280,47 +579,53 @@ class OfflineMlKitTranslator {
     return _hongguoIntroCache[intro.trim()];
   }
 
-  /// Dịch từ khóa tìm kiếm Tiếng Việt sang Tiếng Trung để truy vấn API Hồng Quả
-  static Future<String> translateSearchQuery(String vietnameseQuery) async {
+  /// Dịch từ khóa tìm kiếm Tiếng Việt sang Tiếng Trung để truy vấn API
+  static Future<String> translateSearchQuery(String vietnameseQuery) {
     final clean = vietnameseQuery.trim();
-    if (clean.isEmpty) return clean;
+    if (clean.isEmpty) return Future.value(clean);
     // Nếu không chứa chữ cái Latin/Việt (đã là chữ Hán hoặc số), giữ nguyên
     if (!RegExp(r'[a-zA-ZÀ-ỹ]').hasMatch(clean)) {
-      return clean;
+      return Future.value(clean);
     }
-    if (_searchQueryCache.containsKey(clean)) {
-      return _searchQueryCache[clean]!;
+    final cached = _searchQueryCache[clean];
+    if (cached != null) {
+      return Future.value(cached);
     }
+    final existing = _inFlightQueryFutures[clean];
+    if (existing != null) {
+      return existing;
+    }
+
+    late final Future<String> future;
+    future = _translateQueryInternal(clean).whenComplete(() {
+      if (identical(_inFlightQueryFutures[clean], future)) {
+        _inFlightQueryFutures.remove(clean);
+      }
+    });
+    _inFlightQueryFutures[clean] = future;
+    return future;
+  }
+
+  static Future<String> _translateQueryInternal(String clean) async {
+    var mlKitThrew = false;
     try {
-      final translator = await getViToZhTranslator();
-      final res = await translator.translateText(clean);
-      if (res.trim().isNotEmpty && res.trim() != clean) {
-        final finalStr = res.trim();
-        _searchQueryCache[clean] = finalStr;
-        return finalStr;
+      final res = (await _translateWithViToZh(clean)).trim();
+      if (res.isNotEmpty && res != clean) {
+        _searchQueryCache[clean] = res;
+        return res;
       }
     } catch (e) {
+      mlKitThrew = true;
       debugPrint('[HongguoTranslate] Lỗi dịch từ khóa ML Kit: $e');
     }
 
-    // Dự phòng trực tuyến
-    try {
-      final res = await _fallbackDio.get(
-        'https://api.mymemory.translated.net/get',
-        queryParameters: {
-          'q': clean,
-          'langpair': 'vi|zh',
-        },
-      );
-      final trans = res.data?['responseData']?['translatedText']?.toString().trim();
-      if (trans != null &&
-          trans.isNotEmpty &&
-          trans != clean &&
-          !trans.toLowerCase().contains('mymemory')) {
+    if (mlKitThrew) {
+      final trans = await _tryMyMemoryFallback(clean, langPair: 'vi|zh');
+      if (trans != null && trans.isNotEmpty && trans != clean) {
         _searchQueryCache[clean] = trans;
         return trans;
       }
-    } catch (_) {}
+    }
 
     return clean;
   }

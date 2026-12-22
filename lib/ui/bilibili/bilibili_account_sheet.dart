@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/repository/settings_repository.dart';
-import '../../domain/ai/offline_mlkit_translator.dart';
 import '../../domain/media/bilibili_resolver.dart';
 import '../theme/app_theme.dart';
+import '../widgets/mlkit_translated_text.dart';
 import 'bilibili_login_sheet.dart';
 
 /// BottomSheet Tài khoản Bilibili & Lịch sử xem đồng bộ từ app Bilibili gốc.
@@ -828,35 +828,18 @@ class _BilibiliAccountSheetState extends State<BilibiliAccountSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  widget.translateTitles
-                      ? FutureBuilder<String>(
-                          future: OfflineMlKitTranslator.translateHongguoTitle(
-                            item.title,
-                          ),
-                          initialData: item.title,
-                          builder: (_, snap) => Text(
-                            snap.data ?? item.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: palette.textPrimary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              height: 1.25,
-                            ),
-                          ),
-                        )
-                      : Text(
-                          item.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: palette.textPrimary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            height: 1.25,
-                          ),
-                        ),
+                  MlKitTranslatedText(
+                    text: item.title,
+                    enabled: widget.translateTitles,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
+                    ),
+                  ),
                   if (entry.showTitle.isNotEmpty) ...[
                     const SizedBox(height: 3),
                     Text(

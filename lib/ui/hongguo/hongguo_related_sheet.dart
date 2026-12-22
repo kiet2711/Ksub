@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../domain/ai/offline_mlkit_translator.dart';
 import '../../domain/media/hongguo/hongguo_cloud_account_service.dart';
 import '../../domain/media/hongguo/hongguo_discovery_service.dart';
 import '../../domain/media/hongguo/hongguo_similar_engine.dart';
 import '../../domain/media/hongguo_resolver.dart';
 import '../../domain/media/network_header_helper.dart';
 import '../theme/app_theme.dart';
+import '../widgets/mlkit_translated_text.dart';
 
 /// BottomSheet "Phim tương tự & Đề xuất liên quan (`相关推荐`)" dùng chung cho cả Shorts Feed và Chi tiết phim.
 /// Gọi trực tiếp API ByteDance `/reading/bookapi/plan/v:version/` (`show_type == 547` + `506`),
@@ -105,10 +105,6 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final curTitle = widget.isTranslationEnabled
-        ? (OfflineMlKitTranslator.getCachedTitle(widget.currentDetail.title) ??
-            widget.currentDetail.title)
-        : widget.currentDetail.title;
     final curTags = HongguoSimilarEngine.instance.extractTagsFromDrama(
       tags: widget.currentDetail.tags,
       title: widget.currentDetail.title,
@@ -205,8 +201,10 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
                         ],
                       ),
                       const SizedBox(height: 2),
-                      Text(
-                        'Cùng thể loại với: $curTitle',
+                      MlKitTranslatedText(
+                        text: widget.currentDetail.title,
+                        enabled: widget.isTranslationEnabled,
+                        prefix: 'Cùng thể loại với: ',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -585,49 +583,17 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
   }
 
   Widget _buildDramaTitle(String title) {
-    if (!widget.isTranslationEnabled) {
-      return Text(
-        title,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 11.8,
-          fontWeight: FontWeight.w600,
-          height: 1.25,
-        ),
-      );
-    }
-    final cached = OfflineMlKitTranslator.getCachedTitle(title);
-    if (cached != null) {
-      return Text(
-        cached,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 11.8,
-          fontWeight: FontWeight.w600,
-          height: 1.25,
-        ),
-      );
-    }
-    return FutureBuilder<String>(
-      future: OfflineMlKitTranslator.translateHongguoTitle(title),
-      initialData: title,
-      builder: (_, snap) {
-        return Text(
-          snap.data ?? title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 11.8,
-            fontWeight: FontWeight.w600,
-            height: 1.25,
-          ),
-        );
-      },
+    return MlKitTranslatedText(
+      text: title,
+      enabled: widget.isTranslationEnabled,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 11.8,
+        fontWeight: FontWeight.w600,
+        height: 1.25,
+      ),
     );
   }
 }

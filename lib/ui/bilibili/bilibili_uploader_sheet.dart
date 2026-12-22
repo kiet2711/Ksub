@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../data/repository/settings_repository.dart';
-import '../../domain/ai/offline_mlkit_translator.dart';
 import '../../domain/media/bilibili_resolver.dart';
+import '../theme/app_theme.dart';
+import '../widgets/mlkit_translated_text.dart';
 
 class BilibiliUploaderSheet extends StatefulWidget {
   final int mid;
   final String authorName;
   final String? initialAvatar;
   final void Function(BilibiliAnimeItem video) onSelectVideo;
+  final bool translateTitles;
 
   const BilibiliUploaderSheet({
     super.key,
@@ -16,6 +18,7 @@ class BilibiliUploaderSheet extends StatefulWidget {
     required this.authorName,
     this.initialAvatar,
     required this.onSelectVideo,
+    this.translateTitles = true,
   });
 
   static Future<void> show({
@@ -24,16 +27,22 @@ class BilibiliUploaderSheet extends StatefulWidget {
     required String authorName,
     String? initialAvatar,
     required void Function(BilibiliAnimeItem video) onSelectVideo,
+    bool translateTitles = true,
   }) {
+    final palette = AppThemeController.instance.palette;
     return showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (ctx) => BilibiliUploaderSheet(
-        mid: mid,
-        authorName: authorName,
-        initialAvatar: initialAvatar,
-        onSelectVideo: onSelectVideo,
+      builder: (ctx) => Theme(
+        data: buildAppTheme(palette),
+        child: BilibiliUploaderSheet(
+          mid: mid,
+          authorName: authorName,
+          initialAvatar: initialAvatar,
+          onSelectVideo: onSelectVideo,
+          translateTitles: translateTitles,
+        ),
       ),
     );
   }
@@ -219,258 +228,308 @@ class _BilibiliUploaderSheetState extends State<BilibiliUploaderSheet> {
     final totalVideos = _profile?.videoCount ?? _videos.length;
     final sign = _profile?.sign ?? '';
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.88,
-      decoration: const BoxDecoration(
-        color: Color(0xFF14161E),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      child: Column(
-        children: [
-          // Drag handle
-          Container(
-            width: 40,
-            height: 4,
-            margin: const EdgeInsets.only(top: 10, bottom: 8),
-            decoration: BoxDecoration(
-              color: Colors.white24,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
+    return ListenableBuilder(
+      listenable: AppThemeController.instance,
+      builder: (context, _) {
+        final palette = AppThemeController.instance.palette;
+        final accent = palette.accentFor(AppTabId.bilibili);
+        final secondary = palette.secondaryFor(AppTabId.bilibili);
+        final readableAccent = palette.readableAccent(accent);
+        final readableSecondary = palette.readableAccent(secondary);
+        final onAccent = palette.onColor(accent);
 
-          // Header Uploader Profile
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Avatar
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(28),
-                  child: avatarUrl.isNotEmpty
-                      ? Image.network(
-                          avatarUrl,
-                          width: 56,
-                          height: 56,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => const CircleAvatar(
-                            radius: 28,
-                            backgroundColor: Color(0xFF282B37),
-                            child: Icon(Icons.person, size: 28, color: Colors.white54),
-                          ),
-                        )
-                      : const CircleAvatar(
-                          radius: 28,
-                          backgroundColor: Color(0xFF282B37),
-                          child: Icon(Icons.person, size: 28, color: Colors.white54),
-                        ),
+        return Container(
+          height: MediaQuery.of(context).size.height * 0.88,
+          decoration: palette.sheetDecorationFor(AppTabId.bilibili, radius: 20),
+          child: Column(
+            children: [
+              // Drag handle
+              Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(top: 10, bottom: 8),
+                decoration: BoxDecoration(
+                  color: palette.textMuted.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(2),
                 ),
-                const SizedBox(width: 14),
+              ),
 
-                // Name & Stats
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              name,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
+              // Header Uploader Profile
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Avatar
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(28),
+                      child: avatarUrl.isNotEmpty
+                          ? Image.network(
+                              avatarUrl,
+                              width: 56,
+                              height: 56,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => CircleAvatar(
+                                radius: 28,
+                                backgroundColor: palette.surfaceAlt,
+                                child: Icon(
+                                  Icons.person,
+                                  size: 28,
+                                  color: palette.textMuted,
+                                ),
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            )
+                          : CircleAvatar(
+                              radius: 28,
+                              backgroundColor: palette.surfaceAlt,
+                              child: Icon(
+                                Icons.person,
+                                size: 28,
+                                color: palette.textMuted,
+                              ),
                             ),
+                    ),
+                    const SizedBox(width: 14),
+
+                    // Name & Stats
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  name,
+                                  style: TextStyle(
+                                    color: palette.textPrimary,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (_profile?.level != null &&
+                                  _profile!.level > 0) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: accent.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(
+                                      color: accent.withValues(alpha: 0.55),
+                                      width: 0.8,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'Lv${_profile!.level}',
+                                    style: TextStyle(
+                                      color: readableAccent,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
-                          if (_profile?.level != null && _profile!.level > 0) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFB7299).withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(
-                                  color: const Color(0xFFFB7299).withValues(alpha: 0.6),
-                                  width: 0.8,
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Text(
+                                '$fansCount người theo dõi',
+                                style: TextStyle(
+                                  color: palette.textSecondary,
+                                  fontSize: 12,
                                 ),
                               ),
-                              child: Text(
-                                'Lv${_profile!.level}',
-                                style: const TextStyle(
-                                  color: Color(0xFFFB7299),
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.bold,
+                              Text(
+                                ' • ',
+                                style: TextStyle(color: palette.textMuted),
+                              ),
+                              Text(
+                                '$totalVideos video',
+                                style: TextStyle(
+                                  color: palette.textSecondary,
+                                  fontSize: 12,
                                 ),
                               ),
+                            ],
+                          ),
+                          if (sign.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              sign,
+                              style: TextStyle(
+                                color: palette.textMuted,
+                                fontSize: 11,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Text(
-                            '$fansCount người theo dõi',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                          const Text(' • ', style: TextStyle(color: Colors.white38)),
-                          Text(
-                            '$totalVideos video',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (sign.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          sign,
-                          style: const TextStyle(
-                            color: Colors.white38,
-                            fontSize: 11,
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+                    ),
 
-                // Nút Đăng ký / Theo dõi (+ 关注)
-                InkWell(
-                  onTap: _toggleFollow,
-                  borderRadius: BorderRadius.circular(20),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: _isFollowing
-                          ? Colors.white12
-                          : const Color(0xFFFB7299),
+                    // Nút Đăng ký / Theo dõi (+ 关注)
+                    InkWell(
+                      onTap: _toggleFollow,
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: _isFollowing
-                            ? Colors.white24
-                            : const Color(0xFFFB7299),
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (!_isFollowing) ...[
-                          const Icon(Icons.add, color: Colors.white, size: 14),
-                          const SizedBox(width: 4),
-                        ],
-                        Text(
-                          _isFollowing ? 'Đã theo dõi' : 'Theo dõi',
-                          style: TextStyle(
-                            color: _isFollowing ? Colors.white70 : Colors.white,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.bold,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _isFollowing ? palette.surfaceAlt : accent,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: _isFollowing ? palette.border : accent,
+                            width: 1,
                           ),
                         ),
-                      ],
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!_isFollowing) ...[
+                              Icon(Icons.add, color: onAccent, size: 14),
+                              const SizedBox(width: 4),
+                            ],
+                            Text(
+                              _isFollowing ? 'Đã theo dõi' : 'Theo dõi',
+                              style: TextStyle(
+                                color: _isFollowing
+                                    ? palette.textSecondary
+                                    : onAccent,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
 
-          const SizedBox(height: 6),
-          const Divider(color: Colors.white12, height: 1),
+              const SizedBox(height: 6),
+              Divider(color: palette.border, height: 1),
 
-          // Bộ lọc thứ tự: Mới nhất / Xem nhiều
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                const Text(
-                  'Tất cả video đã đăng',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                  ),
+              // Bộ lọc thứ tự: Mới nhất / Xem nhiều
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
                 ),
-                const Spacer(),
-                _buildOrderFilterChip(
-                  label: 'Mới nhất',
-                  isSelected: _order == 'pubdate',
-                  onTap: () => _onOrderChanged('pubdate'),
+                child: Row(
+                  children: [
+                    Text(
+                      'Tất cả video đã đăng',
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const Spacer(),
+                    _buildOrderFilterChip(
+                      palette: palette,
+                      secondary: secondary,
+                      readableSecondary: readableSecondary,
+                      label: 'Mới nhất',
+                      isSelected: _order == 'pubdate',
+                      onTap: () => _onOrderChanged('pubdate'),
+                    ),
+                    const SizedBox(width: 8),
+                    _buildOrderFilterChip(
+                      palette: palette,
+                      secondary: secondary,
+                      readableSecondary: readableSecondary,
+                      label: 'Xem nhiều',
+                      isSelected: _order == 'click',
+                      onTap: () => _onOrderChanged('click'),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                _buildOrderFilterChip(
-                  label: 'Xem nhiều',
-                  isSelected: _order == 'click',
-                  onTap: () => _onOrderChanged('click'),
-                ),
-              ],
-            ),
-          ),
+              ),
 
-          // Danh sách video
-          Expanded(
-            child: _isLoadingVideos
-                ? const Center(
-                    child: CircularProgressIndicator(color: Color(0xFF00AEEC)),
-                  )
-                : _videos.isEmpty
+              // Danh sách video
+              Expanded(
+                child: _isLoadingVideos
+                    ? Center(child: CircularProgressIndicator(color: accent))
+                    : _videos.isEmpty
                     ? Center(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
-                          children: const [
-                            Icon(Icons.video_library_outlined, size: 48, color: Colors.white24),
-                            SizedBox(height: 12),
+                          children: [
+                            Icon(
+                              Icons.video_library_outlined,
+                              size: 48,
+                              color: palette.textMuted,
+                            ),
+                            const SizedBox(height: 12),
                             Text(
                               'Chưa có video nào',
-                              style: TextStyle(color: Colors.white54, fontSize: 13),
+                              style: TextStyle(
+                                color: palette.textSecondary,
+                                fontSize: 13,
+                              ),
                             ),
                           ],
                         ),
                       )
                     : ListView.builder(
                         controller: _scrollController,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        padding: EdgeInsets.fromLTRB(
+                          14,
+                          6,
+                          14,
+                          MediaQuery.paddingOf(context).bottom + 12,
+                        ),
                         itemCount: _videos.length + (_hasMore ? 1 : 0),
                         itemBuilder: (ctx, index) {
                           if (index == _videos.length) {
-                            return const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 16),
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
                               child: Center(
                                 child: SizedBox(
                                   width: 22,
                                   height: 22,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    color: Color(0xFF00AEEC),
+                                    color: accent,
                                   ),
                                 ),
                               ),
                             );
                           }
                           final video = _videos[index];
-                          return _buildVideoTile(video);
+                          return _buildVideoTile(video, palette);
                         },
                       ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
   Widget _buildOrderFilterChip({
+    required AppThemePalette palette,
+    required Color secondary,
+    required Color readableSecondary,
     required String label,
     required bool isSelected,
     required VoidCallback onTap,
@@ -482,18 +541,18 @@ class _BilibiliUploaderSheetState extends State<BilibiliUploaderSheet> {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
           color: isSelected
-              ? const Color(0xFF00AEEC).withValues(alpha: 0.2)
-              : Colors.white10,
+              ? secondary.withValues(alpha: palette.isDark ? 0.2 : 0.14)
+              : palette.surfaceAlt,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isSelected ? const Color(0xFF00AEEC) : Colors.white12,
-            width: 0.8,
+            color: isSelected ? secondary : palette.border,
+            width: 0.9,
           ),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: isSelected ? const Color(0xFF00AEEC) : Colors.white60,
+            color: isSelected ? readableSecondary : palette.textSecondary,
             fontSize: 11.5,
             fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
           ),
@@ -502,13 +561,13 @@ class _BilibiliUploaderSheetState extends State<BilibiliUploaderSheet> {
     );
   }
 
-  Widget _buildVideoTile(BilibiliAnimeItem video) {
+  Widget _buildVideoTile(BilibiliAnimeItem video, AppThemePalette palette) {
     return InkWell(
       onTap: () {
         Navigator.pop(context);
         widget.onSelectVideo(video);
       },
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(10),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 7),
         child: Row(
@@ -528,21 +587,30 @@ class _BilibiliUploaderSheetState extends State<BilibiliUploaderSheet> {
                         video.cover,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => Container(
-                          color: const Color(0xFF282B37),
-                          child: const Icon(Icons.movie_rounded, color: Colors.white24),
+                          color: palette.surfaceAlt,
+                          child: Icon(
+                            Icons.movie_rounded,
+                            color: palette.textMuted,
+                          ),
                         ),
                       )
                     else
                       Container(
-                        color: const Color(0xFF282B37),
-                        child: const Icon(Icons.movie_rounded, color: Colors.white24),
+                        color: palette.surfaceAlt,
+                        child: Icon(
+                          Icons.movie_rounded,
+                          color: palette.textMuted,
+                        ),
                       ),
                     if (video.durationText.isNotEmpty)
                       Positioned(
                         right: 4,
                         bottom: 4,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1.5,
+                          ),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.8),
                             borderRadius: BorderRadius.circular(4),
@@ -569,42 +637,55 @@ class _BilibiliUploaderSheetState extends State<BilibiliUploaderSheet> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  FutureBuilder<String>(
-                    future: OfflineMlKitTranslator.translateHongguoTitle(video.title),
-                    initialData: video.title,
-                    builder: (context, snapshot) {
-                      return Text(
-                        snapshot.data ?? video.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          height: 1.25,
-                        ),
-                      );
-                    },
+                  MlKitTranslatedText(
+                    text: video.title,
+                    enabled: widget.translateTitles,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Row(
                     children: [
                       if (video.viewCountText.isNotEmpty) ...[
-                        const Icon(Icons.play_arrow_outlined, size: 13, color: Colors.white38),
+                        Icon(
+                          Icons.play_arrow_outlined,
+                          size: 13,
+                          color: palette.textMuted,
+                        ),
                         const SizedBox(width: 2),
                         Text(
                           video.viewCountText,
-                          style: const TextStyle(color: Colors.white38, fontSize: 10.5),
+                          style: TextStyle(
+                            color: palette.textMuted,
+                            fontSize: 10.5,
+                          ),
                         ),
                       ],
-                      if (video.viewCountText.isNotEmpty && video.danmakuText.isNotEmpty)
-                        const Text(' • ', style: TextStyle(color: Colors.white24)),
+                      if (video.viewCountText.isNotEmpty &&
+                          video.danmakuText.isNotEmpty)
+                        Text(
+                          ' • ',
+                          style: TextStyle(color: palette.textMuted),
+                        ),
                       if (video.danmakuText.isNotEmpty) ...[
-                        const Icon(Icons.subtitles_outlined, size: 12, color: Colors.white38),
+                        Icon(
+                          Icons.subtitles_outlined,
+                          size: 12,
+                          color: palette.textMuted,
+                        ),
                         const SizedBox(width: 2),
                         Text(
                           '${video.danmakuText} đạn mạc',
-                          style: const TextStyle(color: Colors.white38, fontSize: 10.5),
+                          style: TextStyle(
+                            color: palette.textMuted,
+                            fontSize: 10.5,
+                          ),
                         ),
                       ],
                     ],

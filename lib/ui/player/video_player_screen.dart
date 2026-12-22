@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../player/app_player_controller.dart';
 
@@ -42,6 +44,7 @@ import '../../domain/ai/live/live_pcm_stream_extractor.dart';
 import '../../domain/ai/live/live_stream_translator.dart';
 import '../theme/app_theme.dart';
 import '../settings/settings_screen.dart';
+import '../widgets/mlkit_translated_text.dart';
 import 'dual_volume_sheet.dart';
 import 'live_translate_sheet.dart';
 import 'subtitle_control_sheet.dart';
@@ -90,6 +93,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   static const _stallThreshold = Duration(milliseconds: 1800);
   static const _positionSaveInterval = Duration(seconds: 3);
 
+  final GlobalKey _videoViewKey = GlobalKey();
   bool _isSwitchingQuality = false;
   String _currentQualityKey = '64';
   bool _isPlayerFullScreen = false;
@@ -188,6 +192,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _showTranslatedTitle = false;
   bool _isTranslatingTitle = false;
   bool _isBilibiliTitleExpanded = false;
+  bool _bilibiliAutoTranslateTitles = true;
+  bool _userManuallyShowOriginalTitle = false;
+
+  bool get _isBilibiliVideo =>
+      widget.dramaDetail == null &&
+      (_bilibiliDetails != null ||
+          widget.bilibiliItem != null ||
+          BilibiliResolver.isBilibiliUrl(_sourceVideoUrl) ||
+          BilibiliResolver.isBilibiliUrl(_currentVideoPath));
 
   // Bilibili Tab & Interactive State (Giới thiệu / Bình luận)
   int _bilibiliTabIndex = 0; // 0: Giới thiệu, 1: Bình luận
@@ -588,6 +601,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     PipManager.initialize();
     PipManager.isInPipMode.addListener(_onPipModeChanged);
     PipManager.lastPipAction.addListener(_onPipActionReceived);
+    OfflineMlKitTranslator.translationRevision.addListener(
+      _onMlKitTranslationRevision,
+    );
     _currentEpisodeIndex = widget.currentEpisodeIndex ?? 1;
     _sourceVideoUrl = widget.videoPath;
     _currentVideoPath = widget.videoPath;
@@ -858,6 +874,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
 
     try {
+      final sp = await SharedPreferences.getInstance();
+      _bilibiliAutoTranslateTitles =
+          sp.getBool('bilibili_translate_enabled') ?? true;
+    } catch (_) {}
+
+    try {
       final history = await HistoryRepository.getInstance();
       final bvid = RegExp(
         r'BV[a-zA-Z0-9]+',
@@ -873,10 +895,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (item != null) {
         _originalTitle = item.displayOriginalTitle;
         _translatedTitle = item.displayTranslatedTitle;
+        if (_isBilibiliVideo &&
+            _bilibiliAutoTranslateTitles &&
+            !_userManuallyShowOriginalTitle &&
+            _translatedTitle != null &&
+            _translatedTitle!.isNotEmpty) {
+          _currentTitle = _translatedTitle!;
+          _showTranslatedTitle = true;
+          if (mounted) setState(() {});
+        }
       } else {
         _originalTitle = _currentTitle;
       }
     } catch (_) {}
+
+    unawaited(_autoTranslateBilibiliTitleIfNeeded());
 
     // Khởi tạo HongguoPrefetchManager nếu có thông tin phim bộ
     if (widget.dramaDetail != null) {
@@ -1172,6 +1205,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               : details.title;
           if (mounted) setState(() {});
         }
+        unawaited(_autoTranslateBilibiliTitleIfNeeded());
         try {
           final history = await HistoryRepository.getInstance();
           await history.updateTitleForVideo(_sourceVideoUrl, details.title);
@@ -2004,9 +2038,99 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
+  void _onMlKitTranslationRevision() {
+    if (!mounted ||
+        !_isBilibiliVideo ||
+        !_bilibiliAutoTranslateTitles ||
+        _showTranslatedTitle ||
+        _userManuallyShowOriginalTitle) {
+      return;
+    }
+    final raw =
+        (_originalTitle != null && _originalTitle!.trim().isNotEmpty
+                ? _originalTitle!
+                : _currentTitle)
+            .trim();
+    if (OfflineMlKitTranslator.isZhToViReady ||
+        (raw.isNotEmpty && OfflineMlKitTranslator.getCachedTitle(raw) != null)) {
+      unawaited(_autoTranslateBilibiliTitleIfNeeded());
+    }
+  }
+
+  Future<void> _autoTranslateBilibiliTitleIfNeeded() async {
+    if (!_bilibiliAutoTranslateTitles ||
+        _userManuallyShowOriginalTitle ||
+        !_isBilibiliVideo) {
+      return;
+    }
+    final raw =
+        (_originalTitle != null && _originalTitle!.trim().isNotEmpty
+                ? _originalTitle!
+                : _currentTitle)
+            .trim();
+    if (raw.isEmpty ||
+        _isGenericTitle(raw) ||
+        !OfflineMlKitTranslator.containsChinese(raw)) {
+      return;
+    }
+    if (_translatedTitle != null &&
+        _translatedTitle!.trim().isNotEmpty &&
+        _translatedTitle!.trim() != raw) {
+      if (mounted &&
+          (_currentTitle != _translatedTitle || !_showTranslatedTitle)) {
+        setState(() {
+          _currentTitle = _translatedTitle!;
+          _showTranslatedTitle = true;
+        });
+      }
+      return;
+    }
+
+    final cached = OfflineMlKitTranslator.getCachedTitle(raw);
+    if (cached != null && cached.isNotEmpty && cached != raw) {
+      if (mounted) {
+        setState(() {
+          if (_originalTitle == null || _originalTitle!.trim().isEmpty) {
+            _originalTitle = raw;
+          }
+          _translatedTitle = cached;
+          _currentTitle = cached;
+          _showTranslatedTitle = true;
+        });
+      }
+      return;
+    }
+
+    final translated = await OfflineMlKitTranslator.translateHongguoTitle(raw);
+    if (!mounted ||
+        _userManuallyShowOriginalTitle ||
+        !_bilibiliAutoTranslateTitles) {
+      return;
+    }
+    final currentRaw =
+        (_originalTitle != null && _originalTitle!.trim().isNotEmpty
+                ? _originalTitle!
+                : _currentTitle)
+            .trim();
+    if (currentRaw != raw) return;
+
+    final trimmed = translated.trim();
+    if (trimmed.isNotEmpty && trimmed != raw) {
+      setState(() {
+        if (_originalTitle == null || _originalTitle!.trim().isEmpty) {
+          _originalTitle = raw;
+        }
+        _translatedTitle = trimmed;
+        _currentTitle = trimmed;
+        _showTranslatedTitle = true;
+      });
+    }
+  }
+
   Future<void> _togglePlayerTitleTranslation() async {
     if (_showTranslatedTitle) {
       setState(() {
+        _userManuallyShowOriginalTitle = true;
         _showTranslatedTitle = false;
         _currentTitle = (_originalTitle != null && _originalTitle!.isNotEmpty)
             ? _originalTitle!
@@ -2015,6 +2139,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return;
     }
 
+    _userManuallyShowOriginalTitle = false;
     if (_translatedTitle != null && _translatedTitle!.isNotEmpty) {
       setState(() {
         _showTranslatedTitle = true;
@@ -2031,7 +2156,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       final toTranslate = (_originalTitle != null && _originalTitle!.isNotEmpty)
           ? _originalTitle!
           : _currentTitle;
-      final translated = await TitleTranslator.translateTitle(toTranslate);
+      String? translated;
+      if (_isBilibiliVideo &&
+          OfflineMlKitTranslator.containsChinese(toTranslate)) {
+        final localRes =
+            (await OfflineMlKitTranslator.translateHongguoTitle(toTranslate))
+                .trim();
+        if (localRes.isNotEmpty && localRes != toTranslate.trim()) {
+          translated = localRes;
+        }
+      }
+      translated ??= await TitleTranslator.translateTitle(toTranslate);
       if (translated != null && translated.isNotEmpty) {
         if (_originalTitle == null || _originalTitle!.isEmpty) {
           _originalTitle = _currentTitle;
@@ -2710,149 +2845,161 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _showAllBilibiliPagesSheet(BilibiliVideoDetails details) {
+    final palette = AppThemeController.instance.palette;
+    final accent = palette.accentFor(AppTabId.bilibili);
+    final readableAccent = palette.readableAccent(accent);
+
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) {
-        return Container(
-          height: MediaQuery.of(context).size.height * 0.7,
-          decoration: const BoxDecoration(
-            color: Color(0xFF14161E),
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: Column(
-            children: [
-              Container(
-                margin: const EdgeInsets.only(top: 10, bottom: 8),
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Danh sách các phần (${details.pages.length} phần)',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white60,
-                        size: 20,
-                      ),
-                      onPressed: () => Navigator.pop(ctx),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(color: Colors.white12, height: 1),
-              Expanded(
-                child: GridView.builder(
-                  padding: const EdgeInsets.all(14),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 4,
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 10,
-                    childAspectRatio: 1.4,
+        return Theme(
+          data: buildAppTheme(palette),
+          child: Container(
+            height: MediaQuery.of(context).size.height * 0.7,
+            decoration: palette.sheetDecorationFor(
+              AppTabId.bilibili,
+              radius: 20,
+            ),
+            child: Column(
+              children: [
+                Container(
+                  margin: const EdgeInsets.only(top: 10, bottom: 8),
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: palette.textMuted.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                  itemCount: details.pages.length,
-                  itemBuilder: (ctx, i) {
-                    final p = details.pages[i];
-                    final isPlaying = p.page == details.selectedPageIndex;
-
-                    return InkWell(
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        if (!isPlaying) {
-                          _goToBilibiliPage(p.page);
-                        }
-                      },
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: isPlaying
-                              ? const Color(0xFFFB7299).withValues(alpha: 0.2)
-                              : const Color(0xFF1E212B),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: isPlaying
-                                ? const Color(0xFFFB7299)
-                                : Colors.white12,
-                            width: isPlaying ? 1.5 : 1,
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Danh sách các phần (${details.pages.length} phần)',
+                          style: TextStyle(
+                            color: palette.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
                           ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (isPlaying) ...[
-                                  const Icon(
-                                    Icons.graphic_eq_rounded,
-                                    size: 14,
-                                    color: Color(0xFFFB7299),
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          Icons.close_rounded,
+                          color: palette.textMuted,
+                          size: 20,
+                        ),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(color: palette.border, height: 1),
+                Expanded(
+                  child: GridView.builder(
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      14,
+                      14,
+                      MediaQuery.paddingOf(context).bottom + 16,
+                    ),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 4,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 10,
+                          childAspectRatio: 1.4,
+                        ),
+                    itemCount: details.pages.length,
+                    itemBuilder: (ctx, i) {
+                      final p = details.pages[i];
+                      final isPlaying = p.page == details.selectedPageIndex;
+
+                      return InkWell(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          if (!isPlaying) {
+                            _goToBilibiliPage(p.page);
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: isPlaying
+                                ? accent.withValues(
+                                    alpha: palette.isDark ? 0.18 : 0.12,
+                                  )
+                                : palette.surface,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isPlaying ? accent : palette.border,
+                              width: isPlaying ? 1.5 : 1,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (isPlaying) ...[
+                                    Icon(
+                                      Icons.graphic_eq_rounded,
+                                      size: 14,
+                                      color: readableAccent,
+                                    ),
+                                    const SizedBox(width: 4),
+                                  ],
+                                  Text(
+                                    'P${p.page}',
+                                    style: TextStyle(
+                                      color: isPlaying
+                                          ? readableAccent
+                                          : palette.textPrimary,
+                                      fontWeight: isPlaying
+                                          ? FontWeight.bold
+                                          : FontWeight.w600,
+                                      fontSize: 13,
+                                    ),
                                   ),
-                                  const SizedBox(width: 4),
                                 ],
+                              ),
+                              if (p.part.isNotEmpty) ...[
+                                const SizedBox(height: 2),
                                 Text(
-                                  'P${p.page}',
+                                  p.part,
                                   style: TextStyle(
                                     color: isPlaying
-                                        ? const Color(0xFFFB7299)
-                                        : Colors.white,
-                                    fontWeight: isPlaying
-                                        ? FontWeight.bold
-                                        : FontWeight.w600,
-                                    fontSize: 13,
+                                        ? readableAccent.withValues(alpha: 0.85)
+                                        : palette.textMuted,
+                                    fontSize: 9.5,
                                   ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ],
-                            ),
-                            if (p.part.isNotEmpty) ...[
-                              const SizedBox(height: 2),
-                              Text(
-                                p.part,
-                                style: TextStyle(
-                                  color: isPlaying
-                                      ? const Color(0xFFFB7299)
-                                            .withValues(alpha: 0.8)
-                                      : Colors.white54,
-                                  fontSize: 9.5,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
                             ],
-                          ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -3083,70 +3230,111 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ? 'Bình luận $commentCount'
         : 'Bình luận';
 
-    return Container(
-      color: const Color(0xFF14161E),
-      child: Column(
-        children: [
-          // 1. Thanh TabBar: 简介 (Giới thiệu) / 评论 (Bình luận)
-          Container(
-            height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            decoration: const BoxDecoration(
-              border: Border(
-                bottom: BorderSide(color: Colors.white12, width: 0.8),
-              ),
+    return ListenableBuilder(
+      listenable: AppThemeController.instance,
+      builder: (context, _) {
+        final palette = AppThemeController.instance.palette;
+        final accent = palette.accentFor(AppTabId.bilibili);
+        final secondary = palette.secondaryFor(AppTabId.bilibili);
+        final readableAccent = palette.readableAccent(accent);
+        final readableSecondary = palette.readableAccent(secondary);
+        final gradient = palette.backgroundGradientFor(AppTabId.bilibili);
+
+        return Theme(
+          data: buildAppTheme(palette),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: gradient == null
+                  ? palette.backgroundFor(AppTabId.bilibili)
+                  : null,
+              gradient: gradient,
             ),
-            child: Row(
+            child: Column(
               children: [
-                _buildBilibiliTabItem(
-                  index: 0,
-                  label: 'Giới thiệu',
-                  isSelected: _bilibiliTabIndex == 0,
-                ),
-                const SizedBox(width: 24),
-                _buildBilibiliTabItem(
-                  index: 1,
-                  label: commentLabel,
-                  isSelected: _bilibiliTabIndex == 1,
-                ),
-                const Spacer(),
-                if (_bilibiliTabIndex == 0 &&
-                    details != null &&
-                    details.pages.length > 1)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2.5,
+                // 1. Thanh TabBar: 简介 (Giới thiệu) / 评论 (Bình luận)
+                Container(
+                  height: 44,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: palette.surface.withValues(
+                      alpha: palette.isDark ? 0.72 : 0.76,
                     ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFB7299).withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(
-                        color: const Color(0xFFFB7299).withValues(alpha: 0.4),
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Text(
-                      'P${details.selectedPageIndex}/${details.pages.length}',
-                      style: const TextStyle(
-                        color: Color(0xFFFB7299),
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                      ),
+                    border: Border(
+                      bottom: BorderSide(color: palette.border, width: 0.9),
                     ),
                   ),
+                  child: Row(
+                    children: [
+                      _buildBilibiliTabItem(
+                        index: 0,
+                        label: 'Giới thiệu',
+                        isSelected: _bilibiliTabIndex == 0,
+                        palette: palette,
+                        accent: accent,
+                      ),
+                      const SizedBox(width: 24),
+                      _buildBilibiliTabItem(
+                        index: 1,
+                        label: commentLabel,
+                        isSelected: _bilibiliTabIndex == 1,
+                        palette: palette,
+                        accent: accent,
+                      ),
+                      const Spacer(),
+                      if (_bilibiliTabIndex == 0 &&
+                          details != null &&
+                          details.pages.length > 1)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.45),
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Text(
+                            'P${details.selectedPageIndex}/${details.pages.length}',
+                            style: TextStyle(
+                              color: readableAccent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+
+                // 2. Nội dung Tab (Giới thiệu hoặc Bình luận)
+                Expanded(
+                  child: _bilibiliTabIndex == 0
+                      ? _buildBilibiliIntroTab(
+                          details,
+                          palette: palette,
+                          accent: accent,
+                          secondary: secondary,
+                          readableAccent: readableAccent,
+                          readableSecondary: readableSecondary,
+                        )
+                      : _buildBilibiliCommentTab(
+                          details,
+                          palette: palette,
+                          accent: accent,
+                          secondary: secondary,
+                          readableAccent: readableAccent,
+                          readableSecondary: readableSecondary,
+                        ),
+                ),
               ],
             ),
           ),
-
-          // 2. Nội dung Tab (Giới thiệu hoặc Bình luận)
-          Expanded(
-            child: _bilibiliTabIndex == 0
-                ? _buildBilibiliIntroTab(details)
-                : _buildBilibiliCommentTab(details),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -3154,6 +3342,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     required int index,
     required String label,
     required bool isSelected,
+    required AppThemePalette palette,
+    required Color accent,
   }) {
     return InkWell(
       onTap: () {
@@ -3167,7 +3357,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         decoration: BoxDecoration(
           border: Border(
             bottom: BorderSide(
-              color: isSelected ? const Color(0xFFFB7299) : Colors.transparent,
+              color: isSelected ? accent : Colors.transparent,
               width: 2.5,
             ),
           ),
@@ -3175,7 +3365,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         child: Text(
           label,
           style: TextStyle(
-            color: isSelected ? Colors.white : Colors.white60,
+            color: isSelected ? palette.textPrimary : palette.textMuted,
             fontSize: 14,
             fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
           ),
@@ -3184,7 +3374,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  Widget _buildBilibiliIntroTab(BilibiliVideoDetails? details) {
+  Widget _buildBilibiliIntroTab(
+    BilibiliVideoDetails? details, {
+    required AppThemePalette palette,
+    required Color accent,
+    required Color secondary,
+    required Color readableAccent,
+    required Color readableSecondary,
+  }) {
     final displayTitle = _currentTitle.isNotEmpty
         ? _currentTitle
         : (widget.title ?? widget.bilibiliItem?.title ?? '');
@@ -3205,9 +3402,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ? _bilibiliUploaderProfile!.fansText
         : '';
     final videoCount = _bilibiliUploaderProfile?.videoCount ?? 0;
+    final onAccent = palette.onColor(accent);
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 16;
 
     return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: EdgeInsets.fromLTRB(14, 12, 14, bottomPad),
       children: [
         // 1. Thẻ Thông tin UP tác giả (Avatar, Tên, Fans, Video + Nút Đăng ký)
         if (author.isNotEmpty)
@@ -3219,6 +3418,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 mid: mid,
                 authorName: author,
                 initialAvatar: upFace,
+                translateTitles: _bilibiliAutoTranslateTitles,
                 onSelectVideo: (item) {
                   _switchVideo(
                     newVideoPath: item.targetPlayUrl,
@@ -3244,23 +3444,23 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             width: 40,
                             height: 40,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => const CircleAvatar(
+                            errorBuilder: (_, _, _) => CircleAvatar(
                               radius: 20,
-                              backgroundColor: Color(0xFF282B37),
+                              backgroundColor: palette.surfaceAlt,
                               child: Icon(
                                 Icons.person,
                                 size: 22,
-                                color: Colors.white54,
+                                color: palette.textMuted,
                               ),
                             ),
                           )
-                        : const CircleAvatar(
+                        : CircleAvatar(
                             radius: 20,
-                            backgroundColor: Color(0xFF282B37),
+                            backgroundColor: palette.surfaceAlt,
                             child: Icon(
                               Icons.person,
                               size: 22,
-                              color: Colors.white54,
+                              color: palette.textMuted,
                             ),
                           ),
                   ),
@@ -3271,8 +3471,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       children: [
                         Text(
                           author,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.textPrimary,
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
                           ),
@@ -3285,30 +3485,30 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             if (fansText.isNotEmpty) ...[
                               Text(
                                 '$fansText fans',
-                                style: const TextStyle(
-                                  color: Colors.white60,
+                                style: TextStyle(
+                                  color: palette.textSecondary,
                                   fontSize: 11,
                                 ),
                               ),
                               if (videoCount > 0)
-                                const Text(
+                                Text(
                                   ' • ',
-                                  style: TextStyle(color: Colors.white38),
+                                  style: TextStyle(color: palette.textMuted),
                                 ),
                             ],
                             if (videoCount > 0)
                               Text(
                                 '$videoCount video',
-                                style: const TextStyle(
-                                  color: Colors.white60,
+                                style: TextStyle(
+                                  color: palette.textSecondary,
                                   fontSize: 11,
                                 ),
                               )
                             else if (fansText.isEmpty && viewCount.isNotEmpty)
                               Text(
                                 '$viewCount lượt xem',
-                                style: const TextStyle(
-                                  color: Colors.white54,
+                                style: TextStyle(
+                                  color: palette.textSecondary,
                                   fontSize: 11,
                                 ),
                               ),
@@ -3330,13 +3530,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       ),
                       decoration: BoxDecoration(
                         color: _isFollowingBilibiliUploader
-                            ? Colors.white12
-                            : const Color(0xFFFB7299),
+                            ? palette.surfaceAlt
+                            : accent,
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
                           color: _isFollowingBilibiliUploader
-                              ? Colors.white24
-                              : const Color(0xFFFB7299),
+                              ? palette.border
+                              : accent,
                           width: 1,
                         ),
                       ),
@@ -3344,11 +3544,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (!_isFollowingBilibiliUploader) ...[
-                            const Icon(
-                              Icons.add,
-                              color: Colors.white,
-                              size: 13,
-                            ),
+                            Icon(Icons.add, color: onAccent, size: 13),
                             const SizedBox(width: 3),
                           ],
                           Text(
@@ -3357,8 +3553,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                 : 'Theo dõi',
                             style: TextStyle(
                               color: _isFollowingBilibiliUploader
-                                  ? Colors.white70
-                                  : Colors.white,
+                                  ? palette.textSecondary
+                                  : onAccent,
                               fontSize: 11.5,
                               fontWeight: FontWeight.bold,
                             ),
@@ -3393,8 +3589,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     alignment: Alignment.topLeft,
                     child: Text(
                       displayTitle,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: palette.textPrimary,
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
                         height: 1.35,
@@ -3420,16 +3616,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               child: Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
-                  color: Colors.white12,
+                  color: palette.surface,
                   borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.white24),
+                  border: Border.all(color: palette.border),
                 ),
                 child: Icon(
                   _isBilibiliTitleExpanded
                       ? Icons.keyboard_arrow_up_rounded
                       : Icons.keyboard_arrow_down_rounded,
                   size: 16,
-                  color: Colors.white70,
+                  color: palette.textSecondary,
                 ),
               ),
             ),
@@ -3441,22 +3637,24 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: _showTranslatedTitle
-                      ? AppTheme.primaryEmerald.withValues(alpha: 0.25)
-                      : Colors.white12,
+                      ? secondary.withValues(
+                          alpha: palette.isDark ? 0.22 : 0.14,
+                        )
+                      : palette.surface,
                   borderRadius: BorderRadius.circular(6),
                   border: Border.all(
                     color: _showTranslatedTitle
-                        ? AppTheme.primaryEmerald.withValues(alpha: 0.5)
-                        : Colors.white24,
+                        ? secondary.withValues(alpha: 0.55)
+                        : palette.border,
                   ),
                 ),
                 child: _isTranslatingTitle
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 12,
                         height: 12,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: Colors.white,
+                          color: readableSecondary,
                         ),
                       )
                     : Row(
@@ -3466,16 +3664,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             Icons.translate_rounded,
                             size: 13,
                             color: _showTranslatedTitle
-                                ? AppTheme.primaryEmerald
-                                : Colors.white,
+                                ? readableSecondary
+                                : palette.textPrimary,
                           ),
                           const SizedBox(width: 4),
                           Text(
                             _showTranslatedTitle ? 'Gốc' : 'Dịch',
                             style: TextStyle(
                               color: _showTranslatedTitle
-                                  ? AppTheme.primaryEmerald
-                                  : Colors.white,
+                                  ? readableSecondary
+                                  : palette.textPrimary,
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                             ),
@@ -3494,14 +3692,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             if (viewCount.isNotEmpty)
               Text(
                 '$viewCount lượt xem',
-                style: const TextStyle(color: Colors.white54, fontSize: 11),
+                style: TextStyle(color: palette.textMuted, fontSize: 11),
               ),
             if (viewCount.isNotEmpty && danmaku.isNotEmpty)
-              const Text(' • ', style: TextStyle(color: Colors.white38)),
+              Text(' • ', style: TextStyle(color: palette.textMuted)),
             if (danmaku.isNotEmpty)
               Text(
                 '$danmaku đạn mạc',
-                style: const TextStyle(color: Colors.white54, fontSize: 11),
+                style: TextStyle(color: palette.textMuted, fontSize: 11),
               ),
           ],
         ),
@@ -3514,34 +3712,36 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             Expanded(
               child: InkWell(
                 onTap: () => _startOnDemandPipeline(enableTts: false),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(10),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     vertical: 8,
                     horizontal: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF00AEEC).withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(8),
+                    color: secondary.withValues(
+                      alpha: palette.isDark ? 0.16 : 0.12,
+                    ),
+                    borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: const Color(0xFF00AEEC).withValues(alpha: 0.4),
+                      color: secondary.withValues(alpha: 0.45),
                     ),
                   ),
-                  child: const FittedBox(
+                  child: FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(
                           Icons.subtitles_rounded,
-                          color: Color(0xFF00AEEC),
+                          color: readableSecondary,
                           size: 15,
                         ),
-                        SizedBox(width: 4),
+                        const SizedBox(width: 4),
                         Text(
                           'Vietsub AI',
                           style: TextStyle(
-                            color: Color(0xFF00AEEC),
+                            color: readableSecondary,
                             fontSize: 11.5,
                             fontWeight: FontWeight.bold,
                           ),
@@ -3558,34 +3758,36 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             Expanded(
               child: InkWell(
                 onTap: () => _startOnDemandPipeline(enableTts: true),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(10),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     vertical: 8,
                     horizontal: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: AppTheme.primaryEmerald.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(8),
+                    color: accent.withValues(
+                      alpha: palette.isDark ? 0.16 : 0.12,
+                    ),
+                    borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: AppTheme.primaryEmerald.withValues(alpha: 0.4),
+                      color: accent.withValues(alpha: 0.45),
                     ),
                   ),
-                  child: const FittedBox(
+                  child: FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(
                           Icons.record_voice_over_rounded,
-                          color: AppTheme.primaryEmerald,
+                          color: readableAccent,
                           size: 15,
                         ),
-                        SizedBox(width: 4),
+                        const SizedBox(width: 4),
                         Text(
                           'Lồng tiếng AI',
                           style: TextStyle(
-                            color: AppTheme.primaryEmerald,
+                            color: readableAccent,
                             fontSize: 11.5,
                             fontWeight: FontWeight.bold,
                           ),
@@ -3601,30 +3803,30 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             // Nút Chọn chất lượng
             InkWell(
               onTap: _showQualitySelectionSheet,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(10),
               child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 8,
                   vertical: 7.5,
                 ),
                 decoration: BoxDecoration(
-                  color: Colors.white10,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.white24),
+                  color: palette.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: palette.border),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.high_quality_rounded,
-                      color: Colors.white70,
+                      color: palette.textSecondary,
                       size: 15,
                     ),
                     const SizedBox(width: 3),
                     Text(
                       _currentQualityLabel,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: palette.textPrimary,
                         fontSize: 11.5,
                         fontWeight: FontWeight.bold,
                       ),
@@ -3638,19 +3840,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             // Nút Tải về
             InkWell(
               onTap: _showDownloadSelectionSheet,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(10),
               child: Container(
                 width: 35,
                 height: 33,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: Colors.white10,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.white12),
+                  color: palette.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: palette.border),
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.download_for_offline_rounded,
-                  color: Colors.white70,
+                  color: palette.textSecondary,
                   size: 18,
                 ),
               ),
@@ -3660,7 +3862,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             // Nút Xem sau
             InkWell(
               onTap: _toggleWatchLater,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(10),
               child: ValueListenableBuilder<List<WatchLaterItem>>(
                 valueListenable: WatchLaterRepository.watchLaterNotifier,
                 builder: (context, items, _) {
@@ -3684,20 +3886,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: isWl
-                          ? const Color(0xFF00AEEC).withValues(alpha: 0.18)
-                          : Colors.white10,
-                      borderRadius: BorderRadius.circular(8),
+                          ? secondary.withValues(alpha: 0.16)
+                          : palette.surface,
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: isWl
-                            ? const Color(0xFF00AEEC).withValues(alpha: 0.6)
-                            : Colors.white12,
+                            ? secondary.withValues(alpha: 0.55)
+                            : palette.border,
                       ),
                     ),
                     child: Icon(
                       isWl
                           ? Icons.bookmark_added_rounded
                           : Icons.bookmark_add_outlined,
-                      color: isWl ? const Color(0xFF00AEEC) : Colors.white70,
+                      color: isWl ? readableSecondary : palette.textSecondary,
                       size: 18,
                     ),
                   );
@@ -3710,44 +3912,55 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
         // 4. KHỐI CHỌN PHẦN (P1, P2...) - Yêu cầu người dùng
         if (details != null && details.pages.length > 1) ...[
-          _buildBilibiliPagesSelector(details),
+          _buildBilibiliPagesSelector(
+            details,
+            palette: palette,
+            accent: accent,
+            readableAccent: readableAccent,
+          ),
           const SizedBox(height: 14),
         ],
 
         // 5. KHỐI HỢP TẬP (合集 - UGC Season)
         if (details?.ugcSeason != null) ...[
-          _buildBilibiliUgcSeasonCard(details!.ugcSeason!, details.bvid),
+          _buildBilibiliUgcSeasonCard(
+            details!.ugcSeason!,
+            details.bvid,
+            palette: palette,
+            accent: accent,
+            readableAccent: readableAccent,
+          ),
           const SizedBox(height: 14),
         ],
 
-        const Divider(color: Colors.white12, height: 1),
+        Divider(color: palette.border, height: 1),
         const SizedBox(height: 12),
 
         // 6. Header "Video đề xuất" & Nút "Đổi đề xuất"
         Row(
           children: [
-            const Icon(
+            Icon(
               Icons.auto_awesome_rounded,
-              color: Color(0xFF00AEEC),
+              color: readableSecondary,
               size: 18,
             ),
             const SizedBox(width: 7),
-            const Text(
+            Text(
               'Video đề xuất',
               style: TextStyle(
-                color: Colors.white,
+                color: palette.textPrimary,
                 fontSize: 15,
                 fontWeight: FontWeight.bold,
               ),
             ),
             const Spacer(),
             if (_isLoadingRelated)
-              const SizedBox(
+              SizedBox(
                 width: 14,
                 height: 14,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: Color(0xFF00AEEC),
+                  color: readableSecondary,
                 ),
               )
             else
@@ -3762,33 +3975,33 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.08),
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.white12),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (_isRefreshingRelated)
-                        const SizedBox(
+                        SizedBox(
                           width: 11,
                           height: 11,
                           child: CircularProgressIndicator(
                             strokeWidth: 1.6,
-                            color: Color(0xFF00AEEC),
+                            color: readableSecondary,
                           ),
                         )
                       else
-                        const Icon(
+                        Icon(
                           Icons.refresh_rounded,
                           size: 14,
-                          color: Color(0xFF00AEEC),
+                          color: readableSecondary,
                         ),
                       const SizedBox(width: 4),
-                      const Text(
+                      Text(
                         'Đổi đề xuất',
                         style: TextStyle(
-                          color: Color(0xFF00AEEC),
+                          color: readableSecondary,
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
                         ),
@@ -3802,25 +4015,34 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         const SizedBox(height: 10),
 
         // 7. Thanh lọc đề xuất (Đa dạng, Liên quan, Cùng kênh, Khám phá)
-        _buildRelatedFilterBar(),
+        _buildRelatedFilterBar(
+          palette: palette,
+          secondary: secondary,
+          readableSecondary: readableSecondary,
+        ),
         const SizedBox(height: 10),
 
         // 8. Danh sách video đề xuất
         if (_isLoadingRelated && _displayedRelatedVideos.isEmpty)
-          _buildRelatedVideosSkeleton()
+          _buildRelatedVideosSkeleton(palette)
         else if (_displayedRelatedVideos.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 24),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
             child: Center(
               child: Text(
                 'Không có video đề xuất liên quan',
-                style: TextStyle(color: Colors.white54, fontSize: 13),
+                style: TextStyle(color: palette.textMuted, fontSize: 13),
               ),
             ),
           )
         else ...[
           ..._displayedRelatedVideos.map(
-            (item) => _buildRelatedVideoTile(item),
+            (item) => _buildRelatedVideoTile(
+              item,
+              palette: palette,
+              accent: accent,
+              readableAccent: readableAccent,
+            ),
           ),
           if (_selectedRelatedTab == 'blended' ||
               _selectedRelatedTab == 'explore')
@@ -3832,38 +4054,38 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       ? null
                       : () => _loadMoreRecommendations(),
                   icon: _isLoadingMoreRelated
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 14,
                           height: 14,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Color(0xFF00AEEC),
+                            color: readableSecondary,
                           ),
                         )
-                      : const Icon(
+                      : Icon(
                           Icons.expand_more_rounded,
                           size: 18,
-                          color: Color(0xFF00AEEC),
+                          color: readableSecondary,
                         ),
                   label: Text(
                     _isLoadingMoreRelated
                         ? 'Đang nạp thêm...'
                         : 'Tải thêm video đề xuất',
-                    style: const TextStyle(
-                      color: Color(0xFF00AEEC),
+                    style: TextStyle(
+                      color: readableSecondary,
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
                   style: TextButton.styleFrom(
-                    backgroundColor: Colors.white.withValues(alpha: 0.05),
+                    backgroundColor: palette.surface,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 8,
                     ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(20),
-                      side: const BorderSide(color: Colors.white12),
+                      side: BorderSide(color: palette.border),
                     ),
                   ),
                 ),
@@ -3875,7 +4097,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   /// Khối chọn phần P1, P2... như app gốc Bilibili
-  Widget _buildBilibiliPagesSelector(BilibiliVideoDetails details) {
+  Widget _buildBilibiliPagesSelector(
+    BilibiliVideoDetails details, {
+    required AppThemePalette palette,
+    required Color accent,
+    required Color readableAccent,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3884,16 +4111,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           children: [
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.format_list_numbered_rounded,
-                  color: Color(0xFFFB7299),
+                  color: readableAccent,
                   size: 18,
                 ),
                 const SizedBox(width: 6),
                 Text(
                   'Chọn phần (Đang phát P${details.selectedPageIndex}/${details.pages.length})',
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: palette.textPrimary,
                     fontSize: 13.5,
                     fontWeight: FontWeight.bold,
                   ),
@@ -3910,15 +4137,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     vertical: 2,
                   ),
                   child: Row(
-                    children: const [
+                    children: [
                       Text(
                         'Xem tất cả',
-                        style: TextStyle(color: Colors.white60, fontSize: 12),
+                        style: TextStyle(
+                          color: palette.textSecondary,
+                          fontSize: 12,
+                        ),
                       ),
                       Icon(
                         Icons.chevron_right_rounded,
                         size: 16,
-                        color: Colors.white60,
+                        color: palette.textSecondary,
                       ),
                     ],
                   ),
@@ -3943,7 +4173,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     _goToBilibiliPage(pageInfo.page);
                   }
                 },
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(10),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 200),
                   constraints: const BoxConstraints(minWidth: 84),
@@ -3953,13 +4183,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   ),
                   decoration: BoxDecoration(
                     color: isSelected
-                        ? const Color(0xFFFB7299).withValues(alpha: 0.18)
-                        : const Color(0xFF1E212B),
-                    borderRadius: BorderRadius.circular(8),
+                        ? accent.withValues(
+                            alpha: palette.isDark ? 0.18 : 0.12,
+                          )
+                        : palette.surface,
+                    borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: isSelected
-                          ? const Color(0xFFFB7299)
-                          : Colors.white12,
+                      color: isSelected ? accent : palette.border,
                       width: isSelected ? 1.5 : 1,
                     ),
                   ),
@@ -3971,10 +4201,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (isSelected) ...[
-                            const Icon(
+                            Icon(
                               Icons.graphic_eq_rounded,
                               size: 14,
-                              color: Color(0xFFFB7299),
+                              color: readableAccent,
                             ),
                             const SizedBox(width: 4),
                           ],
@@ -3982,8 +4212,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             'P${pageInfo.page}',
                             style: TextStyle(
                               color: isSelected
-                                  ? const Color(0xFFFB7299)
-                                  : Colors.white,
+                                  ? readableAccent
+                                  : palette.textPrimary,
                               fontSize: 13,
                               fontWeight: isSelected
                                   ? FontWeight.bold
@@ -3997,8 +4227,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           pageInfo.part,
                           style: TextStyle(
                             color: isSelected
-                                ? const Color(0xFFFB7299).withValues(alpha: 0.8)
-                                : Colors.white54,
+                                ? readableAccent.withValues(alpha: 0.85)
+                                : palette.textMuted,
                             fontSize: 9.5,
                           ),
                           maxLines: 1,
@@ -4018,8 +4248,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// Thẻ Hợp tập (合集 - UGC Season)
   Widget _buildBilibiliUgcSeasonCard(
     BilibiliUgcSeason season,
-    String currentBvid,
-  ) {
+    String currentBvid, {
+    required AppThemePalette palette,
+    required Color accent,
+    required Color readableAccent,
+  }) {
     int currentIdx = 1;
     for (var i = 0; i < season.episodes.length; i++) {
       if (season.episodes[i].bvid == currentBvid) {
@@ -4034,37 +4267,41 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           context: context,
           season: season,
           currentBvid: currentBvid,
+          translateTitles: _bilibiliAutoTranslateTitles,
           onSelectEpisode: _goToBilibiliUgcEpisode,
         );
       },
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(12),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: const Color(0xFF1E212B),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: Colors.white12),
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: palette.border),
+          boxShadow: palette.cardShadows,
         ),
         child: Row(
           children: [
             Container(
               padding: const EdgeInsets.all(5),
               decoration: BoxDecoration(
-                color: const Color(0xFFFB7299).withValues(alpha: 0.15),
+                color: accent.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(6),
               ),
-              child: const Icon(
+              child: Icon(
                 Icons.video_library_rounded,
-                color: Color(0xFFFB7299),
+                color: readableAccent,
                 size: 16,
               ),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(
-                '合集 · ${season.title}',
-                style: const TextStyle(
-                  color: Colors.white,
+              child: MlKitTranslatedText(
+                text: season.title,
+                enabled: _bilibiliAutoTranslateTitles,
+                prefix: _bilibiliAutoTranslateTitles ? 'Hợp tập · ' : '合集 · ',
+                style: TextStyle(
+                  color: palette.textPrimary,
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
                 ),
@@ -4074,24 +4311,24 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             ),
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.graphic_eq_rounded,
                   size: 13,
-                  color: Color(0xFFFB7299),
+                  color: readableAccent,
                 ),
                 const SizedBox(width: 4),
                 Text(
                   '$currentIdx/${season.episodes.length}',
-                  style: const TextStyle(
-                    color: Colors.white60,
+                  style: TextStyle(
+                    color: palette.textSecondary,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                const Icon(
+                Icon(
                   Icons.chevron_right_rounded,
                   size: 18,
-                  color: Colors.white38,
+                  color: palette.textMuted,
                 ),
               ],
             ),
@@ -4102,14 +4339,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   /// Tab xem bình luận video Bilibili
-  Widget _buildBilibiliCommentTab(BilibiliVideoDetails? details) {
+  Widget _buildBilibiliCommentTab(
+    BilibiliVideoDetails? details, {
+    required AppThemePalette palette,
+    required Color accent,
+    required Color secondary,
+    required Color readableAccent,
+    required Color readableSecondary,
+  }) {
     if (details == null) {
-      return const Center(
-        child: CircularProgressIndicator(color: Color(0xFFFB7299)),
-      );
+      return Center(child: CircularProgressIndicator(color: accent));
     }
 
     final commentCount = _bilibiliCommentResult?.totalCount ?? 0;
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 16;
 
     return Column(
       children: [
@@ -4120,16 +4363,23 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             children: [
               Text(
                 'Bình luận ($commentCount)',
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: palette.textPrimary,
                   fontSize: 13.5,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(width: 8),
-              _buildCommentEngineChip(),
+              _buildCommentEngineChip(
+                palette: palette,
+                secondary: secondary,
+                readableSecondary: readableSecondary,
+              ),
               const Spacer(),
               _buildCommentSortChip(
+                palette: palette,
+                accent: accent,
+                readableAccent: readableAccent,
                 label: 'Mới nhất',
                 isSelected: _bilibiliCommentSort == 2,
                 onTap: () {
@@ -4141,6 +4391,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
               const SizedBox(width: 8),
               _buildCommentSortChip(
+                palette: palette,
+                accent: accent,
+                readableAccent: readableAccent,
                 label: 'Nổi bật',
                 isSelected: _bilibiliCommentSort == 0,
                 onTap: () {
@@ -4153,28 +4406,29 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             ],
           ),
         ),
-        const Divider(color: Colors.white12, height: 1),
+        Divider(color: palette.border, height: 1),
 
         // Danh sách bình luận
         Expanded(
           child: _isLoadingBilibiliComments
-              ? const Center(
-                  child: CircularProgressIndicator(color: Color(0xFFFB7299)),
-                )
+              ? Center(child: CircularProgressIndicator(color: accent))
               : _bilibiliComments.isEmpty
               ? Center(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
-                    children: const [
+                    children: [
                       Icon(
                         Icons.chat_bubble_outline_rounded,
                         size: 48,
-                        color: Colors.white24,
+                        color: palette.textMuted,
                       ),
-                      SizedBox(height: 10),
+                      const SizedBox(height: 10),
                       Text(
                         'Chưa có bình luận nào cho video này',
-                        style: TextStyle(color: Colors.white54, fontSize: 13),
+                        style: TextStyle(
+                          color: palette.textSecondary,
+                          fontSize: 13,
+                        ),
                       ),
                     ],
                   ),
@@ -4191,32 +4445,33 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     return false;
                   },
                   child: ListView.separated(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
+                    padding: EdgeInsets.fromLTRB(14, 10, 14, bottomPad),
                     itemCount:
                         _bilibiliComments.length + (_hasMoreComments ? 1 : 0),
                     separatorBuilder: (_, _) =>
-                        const Divider(color: Colors.white10, height: 16),
+                        Divider(color: palette.border, height: 16),
                     itemBuilder: (ctx, index) {
                       if (index == _bilibiliComments.length) {
-                        return const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 16),
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
                           child: Center(
                             child: SizedBox(
                               width: 20,
                               height: 20,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                color: Color(0xFFFB7299),
+                                color: accent,
                               ),
                             ),
                           ),
                         );
                       }
                       final comment = _bilibiliComments[index];
-                      return _buildBilibiliCommentTile(comment);
+                      return _buildBilibiliCommentTile(
+                        comment,
+                        palette: palette,
+                        readableSecondary: readableSecondary,
+                      );
                     },
                   ),
                 ),
@@ -4225,11 +4480,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  Widget _buildCommentEngineChip() {
+  Widget _buildCommentEngineChip({
+    required AppThemePalette palette,
+    required Color secondary,
+    required Color readableSecondary,
+  }) {
     final isLocal = _commentTranslationEngine == 'local';
-    final activeColor = isLocal
+    final localColor = palette.isDark
         ? const Color(0xFF5AB664)
-        : const Color(0xFF00AEEC);
+        : const Color(0xFF15803D);
+    final activeColor = isLocal ? localColor : readableSecondary;
+    final bgColor = isLocal ? localColor : secondary;
 
     return InkWell(
       onTap: _toggleCommentTranslationEngine,
@@ -4241,10 +4502,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
           decoration: BoxDecoration(
-            color: activeColor.withValues(alpha: 0.16),
+            color: bgColor.withValues(alpha: palette.isDark ? 0.16 : 0.12),
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: activeColor.withValues(alpha: 0.55),
+              color: bgColor.withValues(alpha: 0.55),
               width: 0.8,
             ),
           ),
@@ -4271,7 +4532,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               Icon(
                 Icons.swap_horiz_rounded,
                 size: 12,
-                color: activeColor.withValues(alpha: 0.7),
+                color: activeColor.withValues(alpha: 0.75),
               ),
             ],
           ),
@@ -4281,6 +4542,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Widget _buildCommentSortChip({
+    required AppThemePalette palette,
+    required Color accent,
+    required Color readableAccent,
     required String label,
     required bool isSelected,
     required VoidCallback onTap,
@@ -4292,18 +4556,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
         decoration: BoxDecoration(
           color: isSelected
-              ? const Color(0xFFFB7299).withValues(alpha: 0.18)
-              : Colors.white10,
+              ? accent.withValues(alpha: palette.isDark ? 0.18 : 0.12)
+              : palette.surface,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isSelected ? const Color(0xFFFB7299) : Colors.white12,
-            width: 0.8,
+            color: isSelected ? accent : palette.border,
+            width: 0.9,
           ),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: isSelected ? const Color(0xFFFB7299) : Colors.white60,
+            color: isSelected ? readableAccent : palette.textSecondary,
             fontSize: 11,
             fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
           ),
@@ -4313,12 +4577,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   /// Thẻ hiển thị một bình luận Bilibili (có avatar, tên, level, dịch sang tiếng Việt)
-  Widget _buildBilibiliCommentTile(BilibiliCommentItem comment) {
+  Widget _buildBilibiliCommentTile(
+    BilibiliCommentItem comment, {
+    required AppThemePalette palette,
+    required Color readableSecondary,
+  }) {
     final hasTranslation = _bilibiliCommentTranslations.containsKey(
       comment.rpid,
     );
     final translatedText = _bilibiliCommentTranslations[comment.rpid] ?? '';
     final isTranslating = _bilibiliTranslatingCommentIds.contains(comment.rpid);
+    final translateAccent = palette.isDark
+        ? AppTheme.primaryEmerald
+        : const Color(0xFF15803D);
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -4332,16 +4603,24 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   width: 34,
                   height: 34,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => const CircleAvatar(
+                  errorBuilder: (_, _, _) => CircleAvatar(
                     radius: 17,
-                    backgroundColor: Color(0xFF282B37),
-                    child: Icon(Icons.person, size: 18, color: Colors.white54),
+                    backgroundColor: palette.surfaceAlt,
+                    child: Icon(
+                      Icons.person,
+                      size: 18,
+                      color: palette.textMuted,
+                    ),
                   ),
                 )
-              : const CircleAvatar(
+              : CircleAvatar(
                   radius: 17,
-                  backgroundColor: Color(0xFF282B37),
-                  child: Icon(Icons.person, size: 18, color: Colors.white54),
+                  backgroundColor: palette.surfaceAlt,
+                  child: Icon(
+                    Icons.person,
+                    size: 18,
+                    color: palette.textMuted,
+                  ),
                 ),
         ),
         const SizedBox(width: 10),
@@ -4357,8 +4636,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   Flexible(
                     child: Text(
                       comment.uname,
-                      style: const TextStyle(
-                        color: Colors.white70,
+                      style: TextStyle(
+                        color: palette.textSecondary,
                         fontSize: 12.5,
                         fontWeight: FontWeight.bold,
                       ),
@@ -4375,11 +4654,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       ),
                       decoration: BoxDecoration(
                         color: _getBilibiliLevelColor(comment.level)
-                            .withValues(alpha: 0.18),
+                            .withValues(alpha: 0.16),
                         borderRadius: BorderRadius.circular(3),
                         border: Border.all(
                           color: _getBilibiliLevelColor(comment.level)
-                              .withValues(alpha: 0.5),
+                              .withValues(alpha: 0.55),
                           width: 0.6,
                         ),
                       ),
@@ -4410,12 +4689,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         vertical: 2,
                       ),
                       child: isTranslating
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 11,
                               height: 11,
                               child: CircularProgressIndicator(
                                 strokeWidth: 1.5,
-                                color: AppTheme.primaryEmerald,
+                                color: translateAccent,
                               ),
                             )
                           : Row(
@@ -4424,16 +4703,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                   Icons.translate_rounded,
                                   size: 11.5,
                                   color: hasTranslation
-                                      ? AppTheme.primaryEmerald
-                                      : Colors.white38,
+                                      ? translateAccent
+                                      : palette.textMuted,
                                 ),
                                 const SizedBox(width: 3),
                                 Text(
                                   hasTranslation ? 'Gốc' : 'Dịch',
                                   style: TextStyle(
                                     color: hasTranslation
-                                        ? AppTheme.primaryEmerald
-                                        : Colors.white38,
+                                        ? translateAccent
+                                        : palette.textMuted,
                                     fontSize: 10,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -4449,8 +4728,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               // Nội dung bình luận tiếng Trung gốc
               Text(
                 comment.message,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: palette.textPrimary,
                   fontSize: 13,
                   height: 1.35,
                 ),
@@ -4466,27 +4745,31 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     vertical: 7,
                   ),
                   decoration: BoxDecoration(
-                    color: AppTheme.primaryEmerald.withValues(alpha: 0.12),
+                    color: translateAccent.withValues(
+                      alpha: palette.isDark ? 0.14 : 0.10,
+                    ),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: AppTheme.primaryEmerald.withValues(alpha: 0.35),
+                      color: translateAccent.withValues(alpha: 0.35),
                       width: 0.8,
                     ),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.g_translate_rounded,
                         size: 13,
-                        color: AppTheme.primaryEmerald,
+                        color: translateAccent,
                       ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
                           translatedText,
-                          style: const TextStyle(
-                            color: Color(0xFFD1F2E0),
+                          style: TextStyle(
+                            color: palette.isDark
+                                ? const Color(0xFFD1F2E0)
+                                : palette.textPrimary,
                             fontSize: 12.5,
                             height: 1.35,
                             fontWeight: FontWeight.w500,
@@ -4506,39 +4789,39 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   if (comment.timeText.isNotEmpty)
                     Text(
                       comment.timeText,
-                      style: const TextStyle(
-                        color: Colors.white38,
+                      style: TextStyle(
+                        color: palette.textMuted,
                         fontSize: 10.5,
                       ),
                     ),
                   const Spacer(),
                   if (comment.likeCount > 0) ...[
-                    const Icon(
+                    Icon(
                       Icons.thumb_up_alt_outlined,
                       size: 12,
-                      color: Colors.white38,
+                      color: palette.textMuted,
                     ),
                     const SizedBox(width: 3),
                     Text(
                       '${comment.likeCount}',
-                      style: const TextStyle(
-                        color: Colors.white38,
+                      style: TextStyle(
+                        color: palette.textMuted,
                         fontSize: 10.5,
                       ),
                     ),
                     const SizedBox(width: 12),
                   ],
                   if (comment.replyCount > 0) ...[
-                    const Icon(
+                    Icon(
                       Icons.chat_bubble_outline_rounded,
                       size: 12,
-                      color: Colors.white38,
+                      color: palette.textMuted,
                     ),
                     const SizedBox(width: 3),
                     Text(
                       '${comment.replyCount}',
-                      style: const TextStyle(
-                        color: Colors.white38,
+                      style: TextStyle(
+                        color: palette.textMuted,
                         fontSize: 10.5,
                       ),
                     ),
@@ -4552,8 +4835,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF191B24),
-                    borderRadius: BorderRadius.circular(6),
+                    color: palette.surfaceAlt,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: palette.border, width: 0.7),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -4567,16 +4851,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             children: [
                               TextSpan(
                                 text: '${sub.uname}: ',
-                                style: const TextStyle(
-                                  color: Color(0xFF00AEEC),
+                                style: TextStyle(
+                                  color: readableSecondary,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
                               TextSpan(
                                 text: sub.message,
-                                style: const TextStyle(
-                                  color: Colors.white70,
+                                style: TextStyle(
+                                  color: palette.textSecondary,
                                   fontSize: 11.5,
                                 ),
                               ),
@@ -4595,7 +4879,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  Widget _buildRelatedFilterBar() {
+  Widget _buildRelatedFilterBar({
+    required AppThemePalette palette,
+    required Color secondary,
+    required Color readableSecondary,
+  }) {
     final currentAuthor =
         _authorName ?? _bilibiliDetails?.author ?? _bilibiliItem?.author ?? '';
     final hasSameAuthorVideos =
@@ -4616,25 +4904,52 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             'blended',
             'Đa dạng',
             Icons.auto_awesome_rounded,
+            palette: palette,
+            secondary: secondary,
+            readableSecondary: readableSecondary,
           ),
           const SizedBox(width: 8),
-          _buildRelatedFilterChip('related', 'Liên quan', Icons.tune_rounded),
+          _buildRelatedFilterChip(
+            'related',
+            'Liên quan',
+            Icons.tune_rounded,
+            palette: palette,
+            secondary: secondary,
+            readableSecondary: readableSecondary,
+          ),
           if (hasSameAuthorVideos) ...[
             const SizedBox(width: 8),
             _buildRelatedFilterChip(
               'same_author',
               'Cùng kênh',
               Icons.person_rounded,
+              palette: palette,
+              secondary: secondary,
+              readableSecondary: readableSecondary,
             ),
           ],
           const SizedBox(width: 8),
-          _buildRelatedFilterChip('explore', 'Khám phá', Icons.explore_rounded),
+          _buildRelatedFilterChip(
+            'explore',
+            'Khám phá',
+            Icons.explore_rounded,
+            palette: palette,
+            secondary: secondary,
+            readableSecondary: readableSecondary,
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildRelatedFilterChip(String key, String label, IconData icon) {
+  Widget _buildRelatedFilterChip(
+    String key,
+    String label,
+    IconData icon, {
+    required AppThemePalette palette,
+    required Color secondary,
+    required Color readableSecondary,
+  }) {
     final isSelected = _selectedRelatedTab == key;
     return InkWell(
       onTap: () {
@@ -4650,11 +4965,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
           color: isSelected
-              ? const Color(0xFF00AEEC).withValues(alpha: 0.22)
-              : Colors.white.withValues(alpha: 0.06),
+              ? secondary.withValues(alpha: palette.isDark ? 0.22 : 0.14)
+              : palette.surface.withValues(alpha: palette.isDark ? 0.85 : 0.92),
           borderRadius: BorderRadius.circular(15),
           border: Border.all(
-            color: isSelected ? const Color(0xFF00AEEC) : Colors.white12,
+            color: isSelected ? secondary : palette.border,
             width: 1,
           ),
         ),
@@ -4664,13 +4979,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             Icon(
               icon,
               size: 13,
-              color: isSelected ? const Color(0xFF00AEEC) : Colors.white60,
+              color: isSelected ? readableSecondary : palette.textMuted,
             ),
             const SizedBox(width: 4),
             Text(
               label,
               style: TextStyle(
-                color: isSelected ? Colors.white : Colors.white70,
+                color: isSelected ? readableSecondary : palette.textSecondary,
                 fontSize: 11.5,
                 fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
               ),
@@ -4681,7 +4996,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  Widget _buildRelatedVideosSkeleton() {
+  Widget _buildRelatedVideosSkeleton(AppThemePalette palette) {
     return Column(
       children: List.generate(4, (index) {
         return Padding(
@@ -4693,13 +5008,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 width: 124,
                 height: 70,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1E212B),
+                  color: palette.surfaceAlt,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Center(
+                child: Center(
                   child: Icon(
                     Icons.movie_rounded,
-                    color: Colors.white12,
+                    color: palette.textMuted.withValues(alpha: 0.35),
                     size: 24,
                   ),
                 ),
@@ -4713,7 +5028,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       height: 14,
                       width: double.infinity,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF1E212B),
+                        color: palette.surfaceAlt,
                         borderRadius: BorderRadius.circular(4),
                       ),
                     ),
@@ -4722,7 +5037,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       height: 14,
                       width: 140,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF1E212B),
+                        color: palette.surfaceAlt,
                         borderRadius: BorderRadius.circular(4),
                       ),
                     ),
@@ -4731,7 +5046,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       height: 10,
                       width: 90,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF191B24),
+                        color: palette.surfaceAlt.withValues(alpha: 0.7),
                         borderRadius: BorderRadius.circular(4),
                       ),
                     ),
@@ -4745,7 +5060,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  Widget _buildRelatedVideoTile(BilibiliAnimeItem item) {
+  Widget _buildRelatedVideoTile(
+    BilibiliAnimeItem item, {
+    required AppThemePalette palette,
+    required Color accent,
+    required Color readableAccent,
+  }) {
     final currentAuthor =
         _authorName ?? _bilibiliDetails?.author ?? _bilibiliItem?.author ?? '';
     final isSameAuthor =
@@ -4762,7 +5082,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           newBilibiliItem: item,
         );
       },
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(10),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Row(
@@ -4782,19 +5102,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         item.cover,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => Container(
-                          color: const Color(0xFF282B37),
-                          child: const Icon(
+                          color: palette.surfaceAlt,
+                          child: Icon(
                             Icons.movie_rounded,
-                            color: Colors.white24,
+                            color: palette.textMuted,
                           ),
                         ),
                       )
                     else
                       Container(
-                        color: const Color(0xFF282B37),
-                        child: const Icon(
+                        color: palette.surfaceAlt,
+                        child: Icon(
                           Icons.movie_rounded,
-                          color: Colors.white24,
+                          color: palette.textMuted,
                         ),
                       ),
                     if (item.durationText.isNotEmpty)
@@ -4832,24 +5152,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  FutureBuilder<String>(
-                    future: OfflineMlKitTranslator.translateHongguoTitle(
-                      item.title,
+                  MlKitTranslatedText(
+                    text: item.title,
+                    enabled: _bilibiliAutoTranslateTitles,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
                     ),
-                    initialData: item.title,
-                    builder: (context, snapshot) {
-                      return Text(
-                        snapshot.data ?? item.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          height: 1.25,
-                        ),
-                      );
-                    },
                   ),
                   const SizedBox(height: 5),
                   Row(
@@ -4862,8 +5175,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         decoration: BoxDecoration(
                           border: Border.all(
                             color: isSameAuthor
-                                ? const Color(0xFFFB7299)
-                                : Colors.white30,
+                                ? accent
+                                : palette.textMuted.withValues(alpha: 0.5),
                             width: 0.8,
                           ),
                           borderRadius: BorderRadius.circular(3),
@@ -4872,8 +5185,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           'UP',
                           style: TextStyle(
                             color: isSameAuthor
-                                ? const Color(0xFFFB7299)
-                                : Colors.white60,
+                                ? readableAccent
+                                : palette.textMuted,
                             fontSize: 7.5,
                             fontWeight: FontWeight.bold,
                           ),
@@ -4887,8 +5200,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: isSameAuthor
-                                ? const Color(0xFFFB7299)
-                                : Colors.white54,
+                                ? readableAccent
+                                : palette.textSecondary,
                             fontSize: 11,
                             fontWeight: isSameAuthor
                                 ? FontWeight.w600
@@ -4904,19 +5217,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                             vertical: 1,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFFB7299)
-                                .withValues(alpha: 0.15),
+                            color: accent.withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(3),
                             border: Border.all(
-                              color: const Color(0xFFFB7299)
-                                  .withValues(alpha: 0.5),
+                              color: accent.withValues(alpha: 0.5),
                               width: 0.8,
                             ),
                           ),
-                          child: const Text(
+                          child: Text(
                             'Cùng kênh',
                             style: TextStyle(
-                              color: Color(0xFFFB7299),
+                              color: readableAccent,
                               fontSize: 8,
                               fontWeight: FontWeight.bold,
                             ),
@@ -4929,8 +5240,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                     const SizedBox(height: 2),
                     Text(
                       '${item.viewCountText} lượt xem',
-                      style: const TextStyle(
-                        color: Colors.white38,
+                      style: TextStyle(
+                        color: palette.textMuted,
                         fontSize: 10,
                       ),
                     ),
@@ -4982,6 +5293,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _currentTitle = newTitle;
       _originalTitle = newTitle;
       _translatedTitle = null;
+      _showTranslatedTitle = false;
+      _userManuallyShowOriginalTitle = false;
       _coverUrl = newCoverUrl ?? item?.cover ?? _coverUrl;
       _authorName = newAuthor ?? item?.author ?? _authorName;
       _upFaceUrl = item?.upFace ?? _upFaceUrl;
@@ -5021,6 +5334,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
 
     _ttsScheduler = _createTtsScheduler(newDocument);
+    unawaited(_autoTranslateBilibiliTitleIfNeeded());
     await _initPlayerForPath(newVideoPath, refreshHongguoUrl: false);
   }
 
@@ -5718,6 +6032,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _pipFeedbackTimer?.cancel();
     PipManager.isInPipMode.removeListener(_onPipModeChanged);
     PipManager.lastPipAction.removeListener(_onPipActionReceived);
+    OfflineMlKitTranslator.translationRevision.removeListener(
+      _onMlKitTranslationRevision,
+    );
     _prefetchManager?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _playbackMonitor?.cancel();
@@ -6769,15 +7086,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       );
     }
 
-    final isBilibili =
-        _bilibiliDetails != null ||
-        widget.bilibiliItem != null ||
-        BilibiliResolver.isBilibiliUrl(_sourceVideoUrl) ||
-        BilibiliResolver.isBilibiliUrl(_currentVideoPath);
+    final isBilibili = _isBilibiliVideo;
     final isBilibiliPortrait =
         !isLandscape &&
         !_isPlayerFullScreen &&
-        (isBilibili && widget.dramaDetail == null);
+        isBilibili;
 
     final Widget playerWidget;
     if (_isInitialized &&
@@ -6797,6 +7110,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
+        bottom: !isBilibiliPortrait,
         child: isBilibiliPortrait
             ? Column(
                 children: [
@@ -7057,7 +7371,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           Center(
             child: AspectRatio(
               aspectRatio: controller.value.aspectRatio,
-              child: AppVideoPlayer(controller),
+              child: AppVideoPlayer(controller, key: _videoViewKey),
             ),
           ),
 
@@ -9195,7 +9509,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   scale: _pipZoomScale,
                   child: AspectRatio(
                     aspectRatio: controller.value.aspectRatio,
-                    child: AppVideoPlayer(controller),
+                    child: AppVideoPlayer(controller, key: _videoViewKey),
                   ),
                 ),
               ),
@@ -9609,281 +9923,353 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       durationMs > 0 ? durationMs : 0,
     );
 
-    return Dismissible(
-      key: ValueKey('mini_${widget.videoPath}'),
-      direction: DismissDirection.horizontal,
-      onDismissed: (_) {
-        GlobalPlayerManager.instance.close();
-      },
-      child: GestureDetector(
-        onTap: () {
-          GlobalPlayerManager.instance.expand();
-        },
-        child: Container(
-          height: 64,
-          margin: const EdgeInsets.symmetric(horizontal: 6),
-          decoration: BoxDecoration(
-            color: const Color(0xFF1E222D).withValues(alpha: 0.96),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.12),
-              width: 1,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.45),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: Stack(
-              children: [
-                Row(
-                  children: [
-                    // Mini Video Preview
-                    Container(
-                      width: 90,
-                      height: 52,
-                      margin: const EdgeInsets.only(left: 6, top: 6, bottom: 6),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            if (controller != null &&
-                                controller.value.isInitialized)
-                              FittedBox(
-                                fit: BoxFit.cover,
-                                child: SizedBox(
-                                  width: controller.value.size.width,
-                                  height: controller.value.size.height,
-                                  child: AppVideoPlayer(controller),
-                                ),
-                              )
-                            else if (_coverUrl != null && _coverUrl!.isNotEmpty)
-                              Image.network(
-                                _coverUrl!,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) => Container(
-                                  color: Colors.black54,
-                                  child: const Icon(
-                                    Icons.movie_rounded,
-                                    color: Colors.white24,
-                                  ),
-                                ),
-                              )
-                            else
-                              Container(
-                                color: Colors.black54,
-                                child: const Center(
-                                  child: SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Color(0xFFFB7299),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            // Mini Subtitle text preview
-                            if (_currentDocument.isNotEmpty)
-                              Positioned(
-                                left: 2,
-                                right: 2,
-                                bottom: 2,
-                                child: _buildMiniSubtitleSnippet(),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
+    return ListenableBuilder(
+      listenable: AppThemeController.instance,
+      builder: (context, _) {
+        final palette = AppThemeController.instance.palette;
+        final isDark = palette.isDark;
+        final isFloating = palette.isFloatingNav;
+        final sourceTab = widget.dramaDetail != null
+            ? AppTabId.hongguo
+            : (_isBilibiliVideo ? AppTabId.bilibili : AppTabId.studio);
+        final accent = palette.accentFor(sourceTab);
+        final readableAccent = palette.readableAccent(accent);
+        final radius = isFloating ? 20.0 : 14.0;
 
-                    // Tiêu đề & Thông tin tiến trình
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            displayTitle.isNotEmpty
-                                ? displayTitle
-                                : 'Đang phát video',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
+        final topGlassColor = Color.lerp(
+          palette.navBg,
+          Colors.white,
+          isDark ? 0.14 : 0.48,
+        )!.withValues(alpha: isDark ? 0.78 : 0.86);
+        final midGlassColor = palette.navBg.withValues(
+          alpha: isDark ? 0.66 : 0.74,
+        );
+        final bottomGlassColor = palette.navBg.withValues(
+          alpha: isDark ? 0.74 : 0.82,
+        );
+
+        final Widget cardContent = Stack(
+          children: [
+            Row(
+              children: [
+                // Mini Video Preview
+                Container(
+                  width: 88,
+                  height: 50,
+                  margin: const EdgeInsets.only(left: 7, top: 7, bottom: 7),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (controller != null &&
+                            controller.value.isInitialized)
+                          FittedBox(
+                            fit: BoxFit.cover,
+                            child: SizedBox(
+                              width: controller.value.size.width,
+                              height: controller.value.size.height,
+                              child: AppVideoPlayer(
+                                controller,
+                                key: _videoViewKey,
+                              ),
+                            ),
+                          )
+                        else if (_coverUrl != null && _coverUrl!.isNotEmpty)
+                          Image.network(
+                            _coverUrl!,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Container(
+                              color: palette.surfaceAlt,
+                              child: Icon(
+                                Icons.movie_rounded,
+                                color: palette.textMuted,
+                              ),
+                            ),
+                          )
+                        else
+                          Container(
+                            color: palette.surfaceAlt,
+                            child: Center(
+                              child: SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 3),
-                          Row(
-                            children: [
-                              if (widget.dramaDetail != null) ...[
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 5,
-                                    vertical: 1,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.primaryEmerald.withValues(
-                                      alpha: 0.25,
-                                    ),
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(
-                                      color: AppTheme.primaryEmerald.withValues(
-                                        alpha: 0.4,
-                                      ),
-                                      width: 0.8,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'Tập $_currentEpisodeIndex',
-                                    style: const TextStyle(
-                                      color: AppTheme.primaryEmerald,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                              ],
-                              Flexible(
-                                child: Text(
-                                  '${_formatDuration(Duration(milliseconds: currentPosMs))} / ${_formatDuration(Duration(milliseconds: durationMs))}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.65),
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ),
-                              if (_settings.isTtsPlaybackEnabled) ...[
-                                const SizedBox(width: 4),
-                                const Icon(
-                                  Icons.record_voice_over,
-                                  size: 11,
-                                  color: Colors.lightGreenAccent,
-                                ),
-                              ],
-                            ],
+                        // Mini Subtitle text preview
+                        if (_currentDocument.isNotEmpty)
+                          Positioned(
+                            left: 2,
+                            right: 2,
+                            bottom: 2,
+                            child: _buildMiniSubtitleSnippet(),
                           ),
-                        ],
-                      ),
+                      ],
                     ),
-
-                    // Nút Tua lùi 10s
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                      icon: const Icon(
-                        Icons.replay_10,
-                        color: Colors.white70,
-                        size: 20,
-                      ),
-                      tooltip: 'Lùi 10 giây',
-                      onPressed: () => _skipBy(-10000),
-                    ),
-
-                    // Nút Play / Pause
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 36,
-                        minHeight: 36,
-                      ),
-                      icon: Icon(
-                        isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        color: AppTheme.primaryEmerald,
-                        size: 26,
-                      ),
-                      tooltip: isPlaying ? 'Tạm dừng' : 'Phát tiếp',
-                      onPressed: () async {
-                        if (controller == null) return;
-                        if (isPlaying) {
-                          await controller.pause();
-                          _ttsScheduler.onSeek(_currentPosMs);
-                        } else {
-                          await controller.play();
-                          _syncTtsWithVideo();
-                        }
-                        if (mounted) setState(() {});
-                      },
-                    ),
-
-                    // Nút Tua tới 10s
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                      icon: const Icon(
-                        Icons.forward_10,
-                        color: Colors.white70,
-                        size: 20,
-                      ),
-                      tooltip: 'Tới 10 giây',
-                      onPressed: () => _skipBy(10000),
-                    ),
-
-                    // Nút Đóng mini-player (X)
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white70,
-                        size: 20,
-                      ),
-                      tooltip: 'Đóng trình phát',
-                      onPressed: () {
-                        GlobalPlayerManager.instance.close();
-                      },
-                    ),
-                    const SizedBox(width: 4),
-                  ],
-                ),
-
-                // Thanh tiến trình chạy dưới đáy thẻ
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: LinearProgressIndicator(
-                    value: durationMs > 0
-                        ? (currentPosMs / durationMs).clamp(0.0, 1.0)
-                        : 0.0,
-                    backgroundColor: Colors.white12,
-                    valueColor: const AlwaysStoppedAnimation<Color>(
-                      AppTheme.primaryEmerald,
-                    ),
-                    minHeight: 2.5,
                   ),
                 ),
+                const SizedBox(width: 8),
+
+                // Tiêu đề & Thông tin tiến trình
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        displayTitle.isNotEmpty
+                            ? displayTitle
+                            : 'Đang phát video',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          if (widget.dramaDetail != null) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: accent.withValues(
+                                  alpha: isDark ? 0.22 : 0.14,
+                                ),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color: accent.withValues(alpha: 0.45),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Text(
+                                'Tập $_currentEpisodeIndex',
+                                style: TextStyle(
+                                  color: readableAccent,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          Flexible(
+                            child: Text(
+                              '${_formatDuration(Duration(milliseconds: currentPosMs))} / ${_formatDuration(Duration(milliseconds: durationMs))}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.textSecondary,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                          if (_settings.isTtsPlaybackEnabled) ...[
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.record_voice_over,
+                              size: 11,
+                              color: readableAccent,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Nút Tua lùi 10s
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
+                  icon: Icon(
+                    Icons.replay_10,
+                    color: palette.textSecondary,
+                    size: 20,
+                  ),
+                  tooltip: 'Lùi 10 giây',
+                  onPressed: () => _skipBy(-10000),
+                ),
+
+                // Nút Play / Pause
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  icon: Container(
+                    width: 30,
+                    height: 30,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: isDark ? 0.20 : 0.14),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      isPlaying
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      color: readableAccent,
+                      size: 22,
+                    ),
+                  ),
+                  tooltip: isPlaying ? 'Tạm dừng' : 'Phát tiếp',
+                  onPressed: () async {
+                    if (controller == null) return;
+                    if (isPlaying) {
+                      await controller.pause();
+                      _ttsScheduler.onSeek(_currentPosMs);
+                    } else {
+                      await controller.play();
+                      _syncTtsWithVideo();
+                    }
+                    if (mounted) setState(() {});
+                  },
+                ),
+
+                // Nút Tua tới 10s
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
+                  icon: Icon(
+                    Icons.forward_10,
+                    color: palette.textSecondary,
+                    size: 20,
+                  ),
+                  tooltip: 'Tới 10 giây',
+                  onPressed: () => _skipBy(10000),
+                ),
+
+                // Nút Đóng mini-player (X)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    color: palette.textSecondary,
+                    size: 20,
+                  ),
+                  tooltip: 'Đóng trình phát',
+                  onPressed: () {
+                    GlobalPlayerManager.instance.close();
+                  },
+                ),
+                const SizedBox(width: 4),
               ],
             ),
+
+            // Thanh tiến trình chạy dưới đáy thẻ
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: LinearProgressIndicator(
+                value: durationMs > 0
+                    ? (currentPosMs / durationMs).clamp(0.0, 1.0)
+                    : 0.0,
+                backgroundColor: palette.border.withValues(alpha: 0.45),
+                valueColor: AlwaysStoppedAnimation<Color>(accent),
+                minHeight: 2.5,
+              ),
+            ),
+          ],
+        );
+
+        return Dismissible(
+          key: ValueKey('mini_${widget.videoPath}'),
+          direction: DismissDirection.horizontal,
+          onDismissed: (_) {
+            GlobalPlayerManager.instance.close();
+          },
+          child: GestureDetector(
+            onTap: () {
+              GlobalPlayerManager.instance.expand();
+            },
+            child: Container(
+              height: 66,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: isDark ? 0.45 : 0.11,
+                    ),
+                    blurRadius: isFloating ? 20 : 12,
+                    offset: const Offset(0, 6),
+                  ),
+                  BoxShadow(
+                    color: accent.withValues(alpha: isDark ? 0.12 : 0.08),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(radius),
+                child: isFloating
+                    ? BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                topGlassColor,
+                                midGlassColor,
+                                bottomGlassColor,
+                              ],
+                              stops: const [0.0, 0.48, 1.0],
+                            ),
+                            borderRadius: BorderRadius.circular(radius),
+                            border: Border.all(
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.18)
+                                  : Colors.white.withValues(alpha: 0.88),
+                              width: 1.05,
+                            ),
+                          ),
+                          child: cardContent,
+                        ),
+                      )
+                    : DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: palette.surface,
+                          borderRadius: BorderRadius.circular(radius),
+                          border: Border.all(color: palette.border, width: 1),
+                        ),
+                        child: cardContent,
+                      ),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 

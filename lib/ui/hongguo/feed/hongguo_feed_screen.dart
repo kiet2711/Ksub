@@ -55,6 +55,7 @@ import '../../settings/settings_screen.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/custom_prompt_editor_sheet.dart';
 import '../../widgets/interactive_ocr_roi_editor.dart';
+import '../../widgets/mlkit_translated_text.dart';
 
 export '../../../domain/media/hongguo/hongguo_feed_warmup_service.dart'
     show FeedDramaPageItem;
@@ -334,6 +335,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    OfflineMlKitTranslator.translationRevision.addListener(
+      _onMlKitTranslationRevision,
+    );
     _pendingInitialSeekMs =
         (widget.initialPositionMs != null && widget.initialPositionMs! > 0)
         ? widget.initialPositionMs
@@ -701,6 +705,16 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     return OfflineMlKitTranslator.getCachedIntro(detail.intro) ?? detail.intro;
   }
 
+  void _onMlKitTranslationRevision() {
+    if (!mounted || !_isTranslationEnabled) return;
+    _prefetchAdjacentTranslations(_currentIndex);
+    if (_feedItems.isNotEmpty &&
+        _currentIndex >= 0 &&
+        _currentIndex < _feedItems.length) {
+      setState(() {});
+    }
+  }
+
   void _ensureMetadataTranslated(FeedDramaPageItem item) {
     if (!_isTranslationEnabled || !mounted) return;
     final rawTitle = item.detail.title.trim();
@@ -979,6 +993,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   @override
   void dispose() {
+    OfflineMlKitTranslator.translationRevision.removeListener(
+      _onMlKitTranslationRevision,
+    );
     WidgetsBinding.instance.removeObserver(this);
     _pageActivateDebounce?.cancel();
     _flushCurrentFeedPlaybackPosition();
@@ -4710,6 +4727,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       _isLandscapeFullscreen = !_isLandscapeFullscreen;
     });
     if (_isLandscapeFullscreen) {
+      _prefetchAdjacentTranslations(_currentIndex);
       SystemChrome.setPreferredOrientations([
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
@@ -9293,8 +9311,9 @@ class _ByteDanceEpisodePickerSheetState
                               child: SingleChildScrollView(
                                 scrollDirection: Axis.horizontal,
                                 physics: const BouncingScrollPhysics(),
-                                child: Text(
-                                  title,
+                                child: MlKitTranslatedText(
+                                  text: _currentDetail.title,
+                                  enabled: widget.isTranslationEnabled,
                                   maxLines: 1,
                                   style: const TextStyle(
                                     color: Colors.white,
@@ -9500,21 +9519,25 @@ class _ByteDanceEpisodePickerSheetState
             ),
           ),
           const SizedBox(height: 8),
-          Text(
-            _currentDetail.intro.isNotEmpty
-                ? (widget.isTranslationEnabled
-                      ? (OfflineMlKitTranslator.getCachedIntro(
-                              _currentDetail.intro,
-                            ) ??
-                            _currentDetail.intro)
-                      : _currentDetail.intro)
-                : 'Hiện chưa có phần giới thiệu chi tiết cho bộ phim này.',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              height: 1.5,
-            ),
-          ),
+          _currentDetail.intro.isNotEmpty
+              ? MlKitTranslatedText(
+                  text: _currentDetail.intro,
+                  enabled: widget.isTranslationEnabled,
+                  isIntro: true,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                )
+              : const Text(
+                  'Hiện chưa có phần giới thiệu chi tiết cho bộ phim này.',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                ),
         ],
       ),
     );

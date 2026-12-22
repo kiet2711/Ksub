@@ -1,8 +1,11 @@
 import 'package:ksub/data/repository/settings_repository.dart';
+import 'package:ksub/domain/ai/offline_mlkit_translator.dart';
 import 'package:ksub/domain/media/bilibili_resolver.dart';
 import 'package:ksub/ui/bilibili/bilibili_account_sheet.dart';
 import 'package:ksub/ui/bilibili/bilibili_screen.dart';
+import 'package:ksub/ui/bilibili/bilibili_season_sheet.dart';
 import 'package:ksub/ui/bilibili/bilibili_settings_sheet.dart';
+import 'package:ksub/ui/theme/app_theme.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -118,9 +121,16 @@ void main() {
 
   setUp(() async {
     _mockSecureStorage.clear();
+    OfflineMlKitTranslator.resetForTesting();
+    AppThemeController.instance.resetForTesting();
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final settings = await SettingsRepository.getInstance();
     settings.bilibiliSessData = '';
+  });
+
+  tearDown(() {
+    OfflineMlKitTranslator.resetForTesting();
+    AppThemeController.instance.resetForTesting();
   });
 
   testWidgets('BilibiliSettingsSheet separates settings from account login',
@@ -229,5 +239,63 @@ void main() {
     // Top bar AI Assistant button was removed; FAB remains at the bottom.
     expect(find.byTooltip('Trợ lý AI tìm video Bilibili'), findsNothing);
     expect(find.text('Trợ lý AI'), findsOneWidget);
+  });
+
+  testWidgets(
+      'BilibiliSeasonSheet syncs with light AppThemePalette and auto-translates season & episode titles',
+      (tester) async {
+    OfflineMlKitTranslator.debugEnsureZhToViReady = () async {};
+    OfflineMlKitTranslator.debugZhToViHandler = (text) async {
+      if (text == '偏执发小') return 'Bạn thanh mai cố chấp';
+      if (text == '第9集') return 'Tập 9';
+      return text;
+    };
+
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final season = BilibiliUgcSeason(
+      id: 1,
+      title: '偏执发小',
+      episodes: [
+        BilibiliUgcEpisode(
+          id: 9,
+          aid: 100,
+          cid: 200,
+          bvid: 'BV1TEST0009',
+          title: '第9集',
+          cover: '',
+          durationSeconds: 268,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: BilibiliSeasonSheet(
+            season: season,
+            currentBvid: 'BV1TEST0009',
+            onSelectEpisode: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hợp tập: Bạn thanh mai cố chấp'), findsOneWidget);
+    expect(find.text('Tập 9'), findsOneWidget);
+
+    final palette = AppThemeController.instance.palette;
+    final titleWidget = tester.widget<Text>(
+      find.text('Hợp tập: Bạn thanh mai cố chấp'),
+    );
+    expect(titleWidget.style?.color, palette.textPrimary);
+    expect(tester.takeException(), isNull);
   });
 }

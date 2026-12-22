@@ -343,5 +343,128 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'DarkCinemaScope preserves descendant StatefulWidget State across applySystemOverlay toggles',
+      (tester) async {
+        var initCount = 0;
+        var disposeCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: _OverlayToggleHarness(
+              onInit: () => initCount++,
+              onDispose: () => disposeCount++,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(initCount, 1);
+        expect(disposeCount, 0);
+        expect(find.text('state:0:true'), findsOneWidget);
+
+        // Increment descendant state, then toggle applySystemOverlay true -> false -> true
+        await tester.tap(find.text('inc'));
+        await tester.pump();
+        expect(find.text('state:1:true'), findsOneWidget);
+
+        await tester.tap(find.text('toggle'));
+        await tester.pump();
+        expect(initCount, 1);
+        expect(disposeCount, 0);
+        expect(find.text('state:1:false'), findsOneWidget);
+
+        await tester.tap(find.text('toggle'));
+        await tester.pump();
+        expect(initCount, 1);
+        expect(disposeCount, 0);
+        expect(find.text('state:1:true'), findsOneWidget);
+      },
+    );
   });
+}
+
+class _OverlayToggleHarness extends StatefulWidget {
+  final VoidCallback onInit;
+  final VoidCallback onDispose;
+
+  const _OverlayToggleHarness({
+    required this.onInit,
+    required this.onDispose,
+  });
+
+  @override
+  State<_OverlayToggleHarness> createState() => _OverlayToggleHarnessState();
+}
+
+class _OverlayToggleHarnessState extends State<_OverlayToggleHarness> {
+  bool _applyOverlay = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return DarkCinemaScope(
+      applySystemOverlay: _applyOverlay,
+      child: Material(
+        child: Column(
+          children: [
+            TextButton(
+              onPressed: () => setState(() => _applyOverlay = !_applyOverlay),
+              child: const Text('toggle'),
+            ),
+            _StatefulPlayerProbe(
+              applyOverlay: _applyOverlay,
+              onInit: widget.onInit,
+              onDispose: widget.onDispose,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatefulPlayerProbe extends StatefulWidget {
+  final bool applyOverlay;
+  final VoidCallback onInit;
+  final VoidCallback onDispose;
+
+  const _StatefulPlayerProbe({
+    required this.applyOverlay,
+    required this.onInit,
+    required this.onDispose,
+  });
+
+  @override
+  State<_StatefulPlayerProbe> createState() => _StatefulPlayerProbeState();
+}
+
+class _StatefulPlayerProbeState extends State<_StatefulPlayerProbe> {
+  int _counter = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('state:$_counter:${widget.applyOverlay}'),
+        TextButton(
+          onPressed: () => setState(() => _counter++),
+          child: const Text('inc'),
+        ),
+      ],
+    );
+  }
 }

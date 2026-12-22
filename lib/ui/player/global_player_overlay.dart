@@ -40,7 +40,7 @@ class GlobalPlayerOverlay extends StatelessWidget {
           right: isMini ? 10 : 0,
           bottom: isMini ? miniBottomOffset : 0,
           top: isMini ? null : 0,
-          height: isMini ? 68 : null,
+          height: isMini ? 70 : null,
           child: PopScope(
             canPop: !manager.isFullScreen || isPip,
             onPopInvokedWithResult: (didPop, _) {
