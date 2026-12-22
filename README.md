@@ -36,16 +36,40 @@
 
 ---
 
-## 🚀 Cài Đặt Nhanh
+## 🚀 Build & Cài Đặt
 
-### Cài đặt lên thiết bị qua ADB
+### 1. Build từ máy cá nhân
+
+#### Android APK (Release ARM64)
 ```bash
-# Build bản Release tối ưu cho thiết bị ARM64
+# Cách nhanh (tạo file ./Ksub-APK-Release.apk ngay ở thư mục gốc)
+make apk
+
+# Hoặc chạy trực tiếp bằng Flutter (dùng được cả trên Windows)
 flutter build apk --release --target-platform android-arm64
 
-# Cài đặt trực tiếp lên điện thoại
-adb install -r build/app/outputs/flutter-apk/app-release.apk
+# Cài đặt trực tiếp lên điện thoại qua ADB
+adb install -r Ksub-APK-Release.apk
+# (nếu build trực tiếp bằng Flutter thì dùng: build/app/outputs/flutter-apk/app-release.apk)
 ```
+
+#### iOS IPA không ký (Unsigned — cần macOS + Xcode)
+```bash
+# Tạo file ./Ksub-iOS-Release-Unsigned.ipa ngay ở thư mục gốc
+make ipa
+```
+File `.ipa` không ký dùng để sideload qua Sideloadly, AltStore, TrollStore, ESign...
+
+> Nếu cần build IPA **có chữ ký Apple Developer**, sau khi cấu hình Signing trong `ios/Runner.xcworkspace`, chạy `flutter build ipa --release` (file nằm trong `build/ios/ipa/`).
+
+### 2. Build qua GitHub Actions
+Workflow được cấu hình tại [.github/workflows/build_mobile.yml](.github/workflows/build_mobile.yml) và sẽ chạy `flutter test` trước khi build:
+
+- **Tự động build** khi `push` lên các nhánh `main`, `master`, `feat/**` hoặc `feature/**`.
+- **Chạy thủ công:** vào tab **Actions** trên GitHub → chọn **Build Mobile (Android APK & iOS IPA)** → bấm **Run workflow**.
+- **Tải file:** mở lần chạy workflow đã hoàn tất, cuộn xuống mục **Artifacts**:
+  - Android: `Ksub-Android-Arm64-Release-APK` (chứa `Ksub-APK-Release.apk`)
+  - iOS không ký: `Ksub-iOS-Release-IPA` (chứa `Ksub-iOS-Release.ipa`)
 
 ---
 
