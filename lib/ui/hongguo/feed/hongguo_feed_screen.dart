@@ -92,6 +92,8 @@ class HongguoFeedScreen extends StatefulWidget {
   @visibleForTesting
   final bool enablePlayer;
   @visibleForTesting
+  final bool initialLandscapeFullscreen;
+  @visibleForTesting
   static bool? testOverrideEnablePlayer;
 
   const HongguoFeedScreen({
@@ -102,6 +104,7 @@ class HongguoFeedScreen extends StatefulWidget {
     this.initialTranslationAction = HongguoFeedInitialAction.none,
     this.discoverDramas,
     this.enablePlayer = true,
+    this.initialLandscapeFullscreen = false,
   });
 
   @override
@@ -242,6 +245,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   // Chế độ xoay màn hình ngang
   bool _isLandscapeFullscreen = false;
+  bool _showLandscapeControls = false;
+  Timer? _landscapeControlsTimer;
+  static const Duration _landscapeControlsAutoHideDuration = Duration(
+    seconds: 3,
+  );
 
   // Chế độ ẩn toàn bộ giao diện để xem không bị che (Clean View Mode)
   bool _isCleanMode = false;
@@ -335,6 +343,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _isLandscapeFullscreen = widget.initialLandscapeFullscreen;
     OfflineMlKitTranslator.translationRevision.addListener(
       _onMlKitTranslationRevision,
     );
@@ -1009,6 +1018,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     unawaited(HongguoCloudAccountService.instance.flushPendingProgress());
     _loadingIndicatorTimer?.cancel();
     _liveWarmupTimeoutTimer?.cancel();
+    _landscapeControlsTimer?.cancel();
     _posSub?.cancel();
     _bufferingSub?.cancel();
     _pageController.dispose();
@@ -3026,6 +3036,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         _isManuallyPaused = true;
         _showPlayPauseAnim = true;
       });
+      if (_isLandscapeFullscreen && _showLandscapeControls) {
+        _cancelLandscapeControlsTimer();
+      }
     } else {
       _cancelLiveWarmupPause(finishTranslatorWarmup: true);
       _activeController!.player.play();
@@ -3041,6 +3054,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         _isManuallyPaused = false;
         _showPlayPauseAnim = true;
       });
+      if (_isLandscapeFullscreen && _showLandscapeControls) {
+        _startLandscapeControlsAutoHideTimer();
+      }
     }
     Timer(const Duration(milliseconds: 600), () {
       if (mounted) setState(() => _showPlayPauseAnim = false);
@@ -4720,11 +4736,62 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     );
   }
 
+  void _cancelLandscapeControlsTimer() {
+    _landscapeControlsTimer?.cancel();
+    _landscapeControlsTimer = null;
+  }
+
+  void _startLandscapeControlsAutoHideTimer() {
+    _cancelLandscapeControlsTimer();
+    if (!_isLandscapeFullscreen ||
+        !_showLandscapeControls ||
+        _isScrubbing ||
+        _isManuallyPaused) {
+      return;
+    }
+    _landscapeControlsTimer = Timer(_landscapeControlsAutoHideDuration, () {
+      if (!mounted) return;
+      if (_isLandscapeFullscreen &&
+          _showLandscapeControls &&
+          !_isScrubbing &&
+          !_isManuallyPaused) {
+        setState(() => _showLandscapeControls = false);
+      }
+    });
+  }
+
+  void _showAndScheduleLandscapeControls() {
+    if (!_showLandscapeControls) {
+      setState(() => _showLandscapeControls = true);
+    }
+    _startLandscapeControlsAutoHideTimer();
+  }
+
+  void _hideLandscapeControls() {
+    _cancelLandscapeControlsTimer();
+    if (_showLandscapeControls) {
+      setState(() => _showLandscapeControls = false);
+    }
+  }
+
+  String _formatFeedDuration(Duration d) {
+    final totalSeconds = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+    if (hours > 0) {
+      return '$hours:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+    }
+    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+  }
+
   /// Xoay toàn màn hình ngang (Landscape Fullscreen)
   void _toggleLandscapeFullscreen() {
     HapticFeedback.mediumImpact();
+    _cancelLandscapeControlsTimer();
     setState(() {
       _isLandscapeFullscreen = !_isLandscapeFullscreen;
+      _showLandscapeControls = false;
     });
     if (_isLandscapeFullscreen) {
       _prefetchAdjacentTranslations(_currentIndex);
@@ -4963,7 +5030,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               ),
 
             // 3. Play / Pause Center Icon Animation
-            if (_showPlayPauseAnim)
+            if (_showPlayPauseAnim &&
+                !(_isLandscapeFullscreen && _showLandscapeControls))
               Center(
                 child: Container(
                   padding: const EdgeInsets.all(16),
@@ -4977,6 +5045,43 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                         : Icons.pause_rounded,
                     color: Colors.white,
                     size: 48,
+                  ),
+                ),
+              ),
+
+            // 3b. Nút Play / Pause giữa màn hình khi đang hiện thanh điều khiển ngang
+            if (_isLandscapeFullscreen &&
+                _showLandscapeControls &&
+                !_isCleanMode)
+              Center(
+                child: GestureDetector(
+                  key: const Key('hongguo_feed_landscape_play_pause'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    _togglePlayPause();
+                    if (_isManuallyPaused) {
+                      _cancelLandscapeControlsTimer();
+                    } else {
+                      _startLandscapeControlsAutoHideTimer();
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.58),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white24, width: 1),
+                      boxShadow: const [
+                        BoxShadow(color: Colors.black45, blurRadius: 10),
+                      ],
+                    ),
+                    child: Icon(
+                      _isManuallyPaused
+                          ? Icons.play_arrow_rounded
+                          : Icons.pause_rounded,
+                      color: Colors.white,
+                      size: 44,
+                    ),
                   ),
                 ),
               ),
@@ -5075,14 +5180,60 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               ),
 
             // 6. Thanh tua tiến trình dạng Scrubber (Hongguo Style)
-            if (!_isCleanMode)
+            if (!_isCleanMode &&
+                (!_isLandscapeFullscreen || _showLandscapeControls))
               Positioned(
-                left: 0,
-                right: 0,
-                bottom: MediaQuery.of(context).padding.bottom + 4,
+                left: _isLandscapeFullscreen ? 20 : 0,
+                right: _isLandscapeFullscreen ? 20 : 0,
+                bottom:
+                    MediaQuery.of(context).padding.bottom +
+                    (_isLandscapeFullscreen ? 14 : 4),
                 child: ValueListenableBuilder<int>(
                   valueListenable: _playbackRevision,
-                  builder: (_, _, _) => _buildProgressScrubber(),
+                  builder: (_, _, _) => _isLandscapeFullscreen
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 2.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.55,
+                                      ),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      '${_formatFeedDuration(_isScrubbing && _currentDur.inMilliseconds > 0 ? Duration(milliseconds: (_scrubValue * _currentDur.inMilliseconds).toInt()) : _currentPos)} / ${_formatFeedDuration(_currentDur)}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        shadows: [
+                                          Shadow(
+                                            color: Colors.black87,
+                                            blurRadius: 4,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            _buildProgressScrubber(),
+                          ],
+                        )
+                      : _buildProgressScrubber(),
                 ),
               ),
 
@@ -5514,6 +5665,13 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               if (_isCleanMode) {
                 HapticFeedback.lightImpact();
                 setState(() => _isCleanMode = false);
+              } else if (_isLandscapeFullscreen) {
+                HapticFeedback.selectionClick();
+                if (_showLandscapeControls) {
+                  _hideLandscapeControls();
+                } else {
+                  _showAndScheduleLandscapeControls();
+                }
               } else {
                 _togglePlayPause();
               }
@@ -5717,6 +5875,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
     // Top Bar khi xoay ngang toàn màn hình (Landscape Fullscreen Mode)
     if (_isLandscapeFullscreen) {
+      if (!_showLandscapeControls) {
+        return const SizedBox.shrink();
+      }
       final currentEpNum =
           (_currentIndex >= 0 && _currentIndex < _feedItems.length)
           ? _feedItems[_currentIndex].episodeIndex
@@ -5774,7 +5935,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             // Nút điều chỉnh tốc độ phát
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: _showFeedSpeedSheet,
+              onTap: () {
+                _startLandscapeControlsAutoHideTimer();
+                _showFeedSpeedSheet();
+              },
               child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
@@ -6490,8 +6654,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         final totalWidth = constraints.maxWidth;
 
         return GestureDetector(
+          key: const Key('hongguo_feed_scrubber'),
           behavior: HitTestBehavior.opaque,
           onHorizontalDragStart: (details) {
+            _cancelLandscapeControlsTimer();
             _ttsScheduler?.pause();
             _liveTranslator?.onVideoStateUpdate(
               positionMs: _currentPos.inMilliseconds,
@@ -6537,6 +6703,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             setState(() {
               _isScrubbing = false;
             });
+            _startLandscapeControlsAutoHideTimer();
           },
           child: Container(
             height: 18,

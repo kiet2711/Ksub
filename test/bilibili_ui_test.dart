@@ -286,6 +286,7 @@ void main() {
         ),
       ),
     );
+    await tester.pump();
     await tester.pumpAndSettle();
 
     expect(find.text('Hợp tập: Bạn thanh mai cố chấp'), findsOneWidget);

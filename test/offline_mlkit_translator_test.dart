@@ -162,8 +162,10 @@ void main() {
 
         // Now model becomes ready via another translation call -> bumps revision
         shouldFailFirst = false;
-        await OfflineMlKitTranslator.translateHongguoTitle('预热');
+        final warmupFuture = OfflineMlKitTranslator.translateHongguoTitle('预热');
+        await tester.pump();
         await tester.pumpAndSettle();
+        await warmupFuture;
 
         expect(find.text('Tập 9 | Bạn thanh mai'), findsOneWidget);
         expect(handlerCalls, 2); // 1 for '预热' + 1 auto-retry for '第9集 | 偏执发小'

@@ -161,7 +161,7 @@ class OfflineMlKitTranslator {
   static Future<OnDeviceTranslator>? _zhToViInitFuture;
   static Future<OnDeviceTranslator>? _viToZhInitFuture;
   static Future<void>? _debugZhToViInitFuture;
-  static Future<void> _nativeQueue = Future<void>.value();
+  static Future<void>? _nativeQueue;
 
   static final Map<String, Future<String>> _inFlightTitleFutures = {};
   static final Map<String, Future<String>> _inFlightIntroFutures = {};
@@ -199,7 +199,7 @@ class OfflineMlKitTranslator {
     _zhToViInitFuture = null;
     _viToZhInitFuture = null;
     _debugZhToViInitFuture = null;
-    _nativeQueue = Future<void>.value();
+    _nativeQueue = null;
     _myMemoryCooldownUntil = null;
     debugZhToViHandler = null;
     debugEnsureZhToViReady = null;
@@ -209,12 +209,23 @@ class OfflineMlKitTranslator {
 
   static Future<T> _enqueueNative<T>(Future<T> Function() task) {
     final completer = Completer<T>();
-    _nativeQueue = _nativeQueue.catchError((_) {}).then((_) async {
+    final prev = _nativeQueue;
+    Future<void> run() async {
       try {
         final result = await task();
         completer.complete(result);
       } catch (e, st) {
         completer.completeError(e, st);
+      }
+    }
+
+    final next = prev == null
+        ? run()
+        : prev.catchError((_) {}).then((_) => run());
+    _nativeQueue = next;
+    next.whenComplete(() {
+      if (identical(_nativeQueue, next)) {
+        _nativeQueue = null;
       }
     });
     return completer.future;

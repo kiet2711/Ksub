@@ -436,4 +436,62 @@ void main() {
       expect(settings.ttsSyncOffsetMs, -300);
     },
   );
+
+  testWidgets(
+    'HongguoFeedScreen landscape hides scrubber by default, reveals on tap without pausing, and auto-hides after 3s',
+    (tester) async {
+      tester.view.physicalSize = const Size(915, 412);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HongguoFeedScreen(
+            discoverDramas: <HongguoDramaItem>[_sampleDrama()],
+            enablePlayer: false,
+            initialLandscapeFullscreen: true,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // Landscape starts with bottom scrubber and overlay controls hidden
+      expect(find.byKey(const Key('hongguo_feed_scrubber')), findsNothing);
+      expect(
+        find.byKey(const Key('hongguo_feed_landscape_play_pause')),
+        findsNothing,
+      );
+
+      // Tap video area (off-center) -> reveals scrubber and landscape play/pause control
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const Key('hongguo_feed_scrubber')), findsOneWidget);
+      expect(
+        find.byKey(const Key('hongguo_feed_landscape_play_pause')),
+        findsOneWidget,
+      );
+
+      // Auto-hides after 3 seconds
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('hongguo_feed_scrubber')), findsNothing);
+      expect(
+        find.byKey(const Key('hongguo_feed_landscape_play_pause')),
+        findsNothing,
+      );
+
+      // Tap to show again, then tap video area immediately -> hides immediately
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const Key('hongguo_feed_scrubber')), findsOneWidget);
+
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const Key('hongguo_feed_scrubber')), findsNothing);
+    },
+  );
 }

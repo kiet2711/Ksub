@@ -136,6 +136,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   late SettingsRepository _settings;
   bool _isInitialized = false;
   bool _showControls = true;
+  Timer? _controlsHideTimer;
+  bool _wasPlayingLastTick = false;
+  static const Duration _controlsAutoHideDuration = Duration(seconds: 3);
   String? _playerError;
   int _currentPosMs = 0;
   DateTime _lastUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
@@ -701,6 +704,40 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _triggerDoubleTapFeedback(isLeft: false);
       _startPipControlsTimer();
     }
+  }
+
+  void _cancelControlsHideTimer() {
+    _controlsHideTimer?.cancel();
+    _controlsHideTimer = null;
+  }
+
+  void _scheduleControlsAutoHide() {
+    _cancelControlsHideTimer();
+    final isPlaying = _controller?.value.isPlaying ?? false;
+    if (!_showControls || !isPlaying || _isScrubbing || _isSwitchingQuality) {
+      return;
+    }
+    _controlsHideTimer = Timer(_controlsAutoHideDuration, () {
+      if (!mounted) return;
+      final stillPlaying = _controller?.value.isPlaying ?? false;
+      if (_showControls &&
+          stillPlaying &&
+          !_isScrubbing &&
+          !_isSwitchingQuality) {
+        setState(() {
+          _showControls = false;
+        });
+      }
+    });
+  }
+
+  void _showControlsTemporarily() {
+    if (!_showControls) {
+      setState(() {
+        _showControls = true;
+      });
+    }
+    _scheduleControlsAutoHide();
   }
 
   void _startPipControlsTimer() {
@@ -1514,8 +1551,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       if (!shouldWaitHongguoTranslation) {
         await _controller!.play();
+        if (_showControls) {
+          _scheduleControlsAutoHide();
+        }
       } else {
         await _controller!.pause();
+        _cancelControlsHideTimer();
       }
 
       // Củng cố lại tốc độ phát sau khi phát video
@@ -5321,6 +5362,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _isScrubbing = false;
       _isPlaybackStalled = false;
       _userChosePlayRaw = false;
+      _wasPlayingLastTick = false;
+      _cancelControlsHideTimer();
     });
 
     final newBvid =
@@ -6030,6 +6073,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     unawaited(HongguoCloudAccountService.instance.flushPendingProgress());
     _pipControlsTimer?.cancel();
     _pipFeedbackTimer?.cancel();
+    _cancelControlsHideTimer();
     PipManager.isInPipMode.removeListener(_onPipModeChanged);
     PipManager.lastPipAction.removeListener(_onPipActionReceived);
     OfflineMlKitTranslator.translationRevision.removeListener(
@@ -6092,6 +6136,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final positionMs = controller.value.position.inMilliseconds;
     final durationMs = controller.value.duration.inMilliseconds;
     final now = DateTime.now();
+
+    final isPlayingNow = controller.value.isPlaying;
+    if (isPlayingNow != _wasPlayingLastTick) {
+      _wasPlayingLastTick = isPlayingNow;
+      if (isPlayingNow) {
+        if (_showControls) {
+          _scheduleControlsAutoHide();
+        }
+      } else {
+        _cancelControlsHideTimer();
+      }
+    }
 
     // Chỉ tự động chuyển tập nếu video đã nạp và phát ổn định ít nhất 2.5 giây
     // Tránh tình trạng video vừa mở lên ở vị trí cũ bị trigger chuyển tập ngay lập tức
@@ -6951,10 +7007,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (controller == null || !controller.value.isInitialized) return;
     final nextMs = controller.value.position.inMilliseconds + deltaMs;
     _seekTo(nextMs);
+    if (_showControls) {
+      _scheduleControlsAutoHide();
+    }
   }
 
   Future<void> _setPlaybackSpeed(double speed) async {
     setState(() => _playbackSpeed = speed);
+    if (_showControls) {
+      _scheduleControlsAutoHide();
+    }
     if (widget.dramaDetail != null) {
       _settings.hongguoPlaybackSpeed = speed;
     }
@@ -7360,9 +7422,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return GestureDetector(
       onTap: () {
         if (isHongguoWaitingTranslation) return;
-        setState(() {
-          _showControls = !_showControls;
-        });
+        if (_showControls) {
+          _cancelControlsHideTimer();
+          setState(() {
+            _showControls = false;
+          });
+        } else {
+          _showControlsTemporarily();
+        }
       },
       child: Stack(
         fit: StackFit.expand,
@@ -8675,10 +8742,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       color: Colors.white,
                     ),
                     onPressed: () {
+                      final wasPlaying = controller.value.isPlaying;
                       setState(() {
-                        controller.value.isPlaying
-                            ? controller.pause()
-                            : controller.play();
+                        if (wasPlaying) {
+                          controller.pause();
+                          _cancelControlsHideTimer();
+                        } else {
+                          controller.play();
+                          _scheduleControlsAutoHide();
+                        }
                       });
                     },
                   ),
@@ -8853,6 +8925,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                               setState(() {
                                 _isPlayerFullScreen = !_isPlayerFullScreen;
                               });
+                              if (_showControls) {
+                                _scheduleControlsAutoHide();
+                              }
                             },
                           ),
                         ],
@@ -8887,6 +8962,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       min: 0.0,
                       max: controller.value.duration.inMilliseconds.toDouble(),
                       onChangeStart: (val) {
+                        _cancelControlsHideTimer();
                         setState(() {
                           _isScrubbing = true;
                           _scrubMs = val.toInt();
@@ -8928,6 +9004,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           }
                         }
                         _syncTtsWithVideo();
+                        if (_showControls) {
+                          _scheduleControlsAutoHide();
+                        }
                       },
                     ),
                   ),
