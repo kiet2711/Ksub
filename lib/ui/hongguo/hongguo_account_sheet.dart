@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../data/repository/settings_repository.dart';
 import '../../domain/media/hongguo/hongguo_auth_service.dart';
 import '../../domain/media/hongguo/hongguo_cloud_account_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/mlkit_translated_text.dart';
 
 /// Cửa sổ Quản lý & Đăng nhập Tài khoản Đám mây Hồng Quả (QR chính thức, SMS App Passport,
 /// Lịch sử Cloud, Yêu thích 2 chiều & Đặt trước).
@@ -58,11 +60,19 @@ class _HongguoAccountSheetState extends State<HongguoAccountSheet>
   bool _smsIsError = false;
 
   int _dashboardTabIndex = 0;
+  bool _isTranslateEnabled = true;
 
   @override
   void initState() {
     super.initState();
     _loginTabController = TabController(length: 2, vsync: this);
+    unawaited(
+      SettingsRepository.getInstance().then((s) {
+        if (mounted && s.hongguoTranslateEnabled != _isTranslateEnabled) {
+          setState(() => _isTranslateEnabled = s.hongguoTranslateEnabled);
+        }
+      }),
+    );
     final cloud = HongguoCloudAccountService.instance;
     if (cloud.state.value.isLoggedIn) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -789,12 +799,20 @@ class _HongguoAccountSheetState extends State<HongguoAccountSheet>
               side: BorderSide(color: palette.border),
             ),
             leading: _coverThumb(palette, item.cover),
-            title: Text(
-              item.title.isNotEmpty ? item.title : 'Phim #${item.seriesId}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: palette.textPrimary, fontSize: 14),
-            ),
+            title: item.title.isNotEmpty
+                ? MlKitTranslatedText(
+                    text: item.title,
+                    enabled: _isTranslateEnabled,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: palette.textPrimary, fontSize: 14),
+                  )
+                : Text(
+                    'Phim #${item.seriesId}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: palette.textPrimary, fontSize: 14),
+                  ),
             subtitle: Text(
               'Tập ${item.episodeIndex} • ${_formatSec(posSec)}${durSec > 0 ? ' / ${_formatSec(durSec)}' : ''}',
               style: TextStyle(color: palette.textSecondary, fontSize: 12),
@@ -839,12 +857,20 @@ class _HongguoAccountSheetState extends State<HongguoAccountSheet>
               side: BorderSide(color: palette.border),
             ),
             leading: _coverThumb(palette, fav.cover),
-            title: Text(
-              fav.title.isNotEmpty ? fav.title : 'Phim #${fav.seriesId}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: palette.textPrimary, fontSize: 14),
-            ),
+            title: fav.title.isNotEmpty
+                ? MlKitTranslatedText(
+                    text: fav.title,
+                    enabled: _isTranslateEnabled,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: palette.textPrimary, fontSize: 14),
+                  )
+                : Text(
+                    'Phim #${fav.seriesId}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: palette.textPrimary, fontSize: 14),
+                  ),
             subtitle: fav.badge.isNotEmpty
                 ? Text(
                     fav.badge,
@@ -904,12 +930,20 @@ class _HongguoAccountSheetState extends State<HongguoAccountSheet>
             side: BorderSide(color: palette.border),
           ),
           leading: _coverThumb(palette, r.cover),
-          title: Text(
-            r.title.isNotEmpty ? r.title : 'Phim #${r.seriesId}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: palette.textPrimary, fontSize: 14),
-          ),
+          title: r.title.isNotEmpty
+              ? MlKitTranslatedText(
+                  text: r.title,
+                  enabled: _isTranslateEnabled,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: palette.textPrimary, fontSize: 14),
+                )
+              : Text(
+                  'Phim #${r.seriesId}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: palette.textPrimary, fontSize: 14),
+                ),
           subtitle: Text(
             r.isOnline
                 ? 'Đã lên sóng ${r.badge}'

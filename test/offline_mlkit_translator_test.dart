@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ksub/domain/ai/apple_translation_bridge.dart';
 import 'package:ksub/domain/ai/offline_mlkit_translator.dart';
 import 'package:ksub/ui/widgets/mlkit_translated_text.dart';
 
@@ -180,6 +181,99 @@ void main() {
         );
         expect(find.text('Tập 9 | Bạn thanh mai'), findsOneWidget);
         expect(handlerCalls, 2);
+      },
+    );
+
+    test(
+      'falls back to online translation and decodes HTML entities when ML Kit returns unchanged Chinese',
+      () async {
+        var fallbackCalls = 0;
+        OfflineMlKitTranslator.debugEnsureZhToViReady = () async {};
+        OfflineMlKitTranslator.debugZhToViHandler = (text) async => text;
+        OfflineMlKitTranslator.debugOnlineFallbackHandler =
+            (text, langPair) async {
+          fallbackCalls++;
+          expect(langPair, 'zh|vi');
+          return 'Ánh bình minh &amp; cô ấy &#39;Tập 2&#39;';
+        };
+
+        final result = await OfflineMlKitTranslator.translateHongguoTitle(
+          '曙光落于她眼底',
+        );
+        expect(result, "Ánh bình minh & cô ấy 'Tập 2'");
+        expect(fallbackCalls, 1);
+        expect(
+          OfflineMlKitTranslator.getCachedTitle('曙光落于她眼底'),
+          "Ánh bình minh & cô ấy 'Tập 2'",
+        );
+      },
+    );
+
+    testWidgets(
+      'MlKitTranslatedText does not infinitely retry unchanged titles after model is ready',
+      (tester) async {
+        final callsByText = <String, int>{};
+        OfflineMlKitTranslator.debugEnsureZhToViReady = () async {};
+        OfflineMlKitTranslator.debugZhToViHandler = (text) async {
+          callsByText[text] = (callsByText[text] ?? 0) + 1;
+          if (text == '无法翻译') return text;
+          return 'VI:$text';
+        };
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MlKitTranslatedText(text: '无法翻译'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(callsByText['无法翻译'], 1);
+        expect(OfflineMlKitTranslator.isZhToViReady, isTrue);
+
+        // Translating unrelated titles bumps translationRevision repeatedly
+        await OfflineMlKitTranslator.translateHongguoTitle('标题甲');
+        await OfflineMlKitTranslator.translateHongguoTitle('标题乙');
+        await tester.pumpAndSettle();
+
+        expect(callsByText['无法翻译'], 1);
+      },
+    );
+
+    test(
+      'prefers Apple Translation when available and falls back to ML Kit when Apple returns null',
+      () async {
+        var appleCalls = 0;
+        var mlKitCalls = 0;
+        AppleTranslationBridge.debugTranslateHandler =
+            (text, source, target) async {
+          appleCalls++;
+          expect(source, 'zh');
+          expect(target, 'vi');
+          if (text == '苹果翻译标题') return 'Tiêu đề Apple';
+          return null;
+        };
+        OfflineMlKitTranslator.debugEnsureZhToViReady = () async {};
+        OfflineMlKitTranslator.debugZhToViHandler = (text) async {
+          mlKitCalls++;
+          return 'ML:$text';
+        };
+
+        final appleOut = await OfflineMlKitTranslator.translateHongguoTitle(
+          '苹果翻译标题',
+        );
+        expect(appleOut, 'Tiêu đề Apple');
+        expect(appleCalls, 1);
+        expect(mlKitCalls, 0);
+        expect(OfflineMlKitTranslator.isZhToViReady, isTrue);
+
+        final fallbackOut = await OfflineMlKitTranslator.translateHongguoTitle(
+          '回退标题',
+        );
+        expect(fallbackOut, 'ML:回退标题');
+        expect(appleCalls, 2);
+        expect(mlKitCalls, 1);
       },
     );
   });

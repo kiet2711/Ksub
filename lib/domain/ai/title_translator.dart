@@ -74,31 +74,12 @@ class TitleTranslator {
       }
     } catch (_) {}
 
-    // 2. Dự phòng: Dịch offline bằng Google ML Kit (không cần mạng, không cần key)
+    // 2. Dự phòng: Dịch offline bằng Google ML Kit (đã gồm dự phòng online MyMemory có kiểm soát 429)
     try {
       final offlineResult =
           await OfflineMlKitTranslator.translateHongguoTitle(clean);
       if (offlineResult.isNotEmpty && offlineResult != clean) {
         final sanitized = _sanitize(offlineResult);
-        if (sanitized.isNotEmpty) {
-          _cache[clean] = sanitized;
-          return sanitized;
-        }
-      }
-    } catch (_) {}
-
-    // 3. Dự phòng trực tuyến: MyMemory Translation API (miễn phí 100%, không cần API Key)
-    try {
-      final res = await _dio.get(
-        'https://api.mymemory.translated.net/get',
-        queryParameters: {
-          'q': clean,
-          'langpair': 'zh|vi',
-        },
-      );
-      final trans = res.data?['responseData']?['translatedText']?.toString().trim();
-      if (trans != null && trans.isNotEmpty && !trans.toLowerCase().contains('mymemory')) {
-        final sanitized = _sanitize(trans);
         if (sanitized.isNotEmpty) {
           _cache[clean] = sanitized;
           return sanitized;
@@ -124,35 +105,13 @@ class TitleTranslator {
       return _cache[cacheKey];
     }
 
-    // 1. Chế độ Local: Luôn chạy ML Kit ngoại tuyến trên máy
+    // 1. Chế độ Local: ML Kit ngoại tuyến (đã kèm dự phòng online MyMemory có chống 429)
     if (engine == 'local') {
       try {
         final localResult =
             await OfflineMlKitTranslator.translateHongguoTitle(clean);
         if (localResult.isNotEmpty && localResult != clean) {
           final sanitized = _sanitize(localResult);
-          if (sanitized.isNotEmpty) {
-            _cache[cacheKey] = sanitized;
-            return sanitized;
-          }
-        }
-      } catch (_) {}
-
-      // Dự phòng miễn phí online (MyMemory) nếu ML Kit máy chưa có model
-      try {
-        final res = await _dio.get(
-          'https://api.mymemory.translated.net/get',
-          queryParameters: {
-            'q': clean,
-            'langpair': 'zh|vi',
-          },
-        );
-        final trans =
-            res.data?['responseData']?['translatedText']?.toString().trim();
-        if (trans != null &&
-            trans.isNotEmpty &&
-            !trans.toLowerCase().contains('mymemory')) {
-          final sanitized = _sanitize(trans);
           if (sanitized.isNotEmpty) {
             _cache[cacheKey] = sanitized;
             return sanitized;

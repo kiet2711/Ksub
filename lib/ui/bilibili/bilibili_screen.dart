@@ -1679,8 +1679,9 @@ class _BilibiliScreenState extends State<BilibiliScreen>
         _manualTranslationCache.remove(title);
       });
     } else {
-      final trans = await OfflineMlKitTranslator.translateHongguoTitle(title);
-      if (mounted) {
+      final trans = (await OfflineMlKitTranslator.translateHongguoTitle(title))
+          .trim();
+      if (mounted && trans.isNotEmpty && trans != title.trim()) {
         setState(() {
           _manualTranslationCache[title] = trans;
         });

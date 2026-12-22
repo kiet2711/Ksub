@@ -297,6 +297,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   bool _showHideBtnOutside = false;
   final Set<String> _translatingTitles = <String>{};
   final Set<String> _translatingIntros = <String>{};
+  final Set<String> _failedTitlesWhileReady = <String>{};
+  final Set<String> _failedIntrosWhileReady = <String>{};
+  int _lastObservedModelReadyRev = 0;
+  String? _lastNotifiedCurrentTitle;
+  String? _lastNotifiedCurrentIntro;
   bool _showSubtitles = true;
   bool _isTtsActive = false;
   TtsAudioScheduler? _ttsScheduler;
@@ -729,11 +734,29 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   void _onMlKitTranslationRevision() {
     if (!mounted || !_isTranslationEnabled) return;
-    _prefetchAdjacentTranslations(_currentIndex);
+    final modelRev = OfflineMlKitTranslator.modelReadyRevision.value;
+    if (modelRev != _lastObservedModelReadyRev) {
+      _lastObservedModelReadyRev = modelRev;
+      _failedTitlesWhileReady.clear();
+      _failedIntrosWhileReady.clear();
+      _prefetchAdjacentTranslations(_currentIndex);
+    }
     if (_feedItems.isNotEmpty &&
         _currentIndex >= 0 &&
         _currentIndex < _feedItems.length) {
-      setState(() {});
+      final current = _feedItems[_currentIndex];
+      final cachedTitle = OfflineMlKitTranslator.getCachedTitle(
+        current.detail.title,
+      );
+      final cachedIntro = current.detail.intro.isNotEmpty
+          ? OfflineMlKitTranslator.getCachedIntro(current.detail.intro)
+          : null;
+      if (cachedTitle != _lastNotifiedCurrentTitle ||
+          cachedIntro != _lastNotifiedCurrentIntro) {
+        _lastNotifiedCurrentTitle = cachedTitle;
+        _lastNotifiedCurrentIntro = cachedIntro;
+        setState(() {});
+      }
     }
   }
 
@@ -742,32 +765,52 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     final rawTitle = item.detail.title.trim();
     if (rawTitle.isNotEmpty &&
         OfflineMlKitTranslator.getCachedTitle(rawTitle) == null &&
+        !_failedTitlesWhileReady.contains(rawTitle) &&
         _translatingTitles.add(rawTitle)) {
       OfflineMlKitTranslator.translateHongguoTitle(rawTitle)
-          .then((_) {
+          .then((res) {
             _translatingTitles.remove(rawTitle);
-            if (mounted && _isTranslationEnabled) {
-              setState(() {});
+            final trimmed = res.trim();
+            if (trimmed.isNotEmpty && trimmed != rawTitle) {
+              _failedTitlesWhileReady.remove(rawTitle);
+              if (mounted && _isTranslationEnabled) {
+                setState(() {});
+              }
+            } else if (OfflineMlKitTranslator.isZhToViReady) {
+              _failedTitlesWhileReady.add(rawTitle);
             }
           })
           .catchError((_) {
             _translatingTitles.remove(rawTitle);
+            if (OfflineMlKitTranslator.isZhToViReady) {
+              _failedTitlesWhileReady.add(rawTitle);
+            }
           });
     }
 
     final rawIntro = item.detail.intro.trim();
     if (rawIntro.isNotEmpty &&
         OfflineMlKitTranslator.getCachedIntro(rawIntro) == null &&
+        !_failedIntrosWhileReady.contains(rawIntro) &&
         _translatingIntros.add(rawIntro)) {
       OfflineMlKitTranslator.translateHongguoIntro(rawIntro)
-          .then((_) {
+          .then((res) {
             _translatingIntros.remove(rawIntro);
-            if (mounted && _isTranslationEnabled) {
-              setState(() {});
+            final trimmed = res.trim();
+            if (trimmed.isNotEmpty && trimmed != rawIntro) {
+              _failedIntrosWhileReady.remove(rawIntro);
+              if (mounted && _isTranslationEnabled) {
+                setState(() {});
+              }
+            } else if (OfflineMlKitTranslator.isZhToViReady) {
+              _failedIntrosWhileReady.add(rawIntro);
             }
           })
           .catchError((_) {
             _translatingIntros.remove(rawIntro);
+            if (OfflineMlKitTranslator.isZhToViReady) {
+              _failedIntrosWhileReady.add(rawIntro);
+            }
           });
     }
   }
@@ -790,6 +833,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     });
     _settings?.hongguoTranslateEnabled = nextVal;
     if (nextVal) {
+      _failedTitlesWhileReady.clear();
+      _failedIntrosWhileReady.clear();
       _prefetchAdjacentTranslations(_currentIndex);
     }
     if (!showSnackBar) return;

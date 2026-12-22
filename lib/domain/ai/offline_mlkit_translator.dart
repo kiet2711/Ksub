@@ -7,6 +7,7 @@ import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 
 import '../../data/model/subtitle_document.dart';
 import '../../data/model/subtitle_item.dart';
+import 'apple_translation_bridge.dart';
 import 'translation_checkpoint_manager.dart';
 
 /// Bộ dịch phụ đề Ngoại Tuyến (Offline On-Device) sử dụng Google ML Kit.
@@ -152,16 +153,22 @@ class OfflineMlKitTranslator {
   static final Map<String, String> _searchQueryCache = {};
 
   static final ValueNotifier<int> translationRevision = ValueNotifier<int>(0);
+  static final ValueNotifier<int> modelReadyRevision = ValueNotifier<int>(0);
   static final RegExp _chineseRegex = RegExp(r'[\u4e00-\u9fff\u3400-\u4dbf]');
 
   static OnDeviceTranslator? _zhToViTranslator;
   static OnDeviceTranslator? _viToZhTranslator;
   static bool _zhToViWarmedUp = false;
   static bool _viToZhWarmedUp = false;
+  static bool _appleZhToViReady = false;
   static Future<OnDeviceTranslator>? _zhToViInitFuture;
   static Future<OnDeviceTranslator>? _viToZhInitFuture;
   static Future<void>? _debugZhToViInitFuture;
+  static DateTime? _zhToViInitCooldownUntil;
+  static DateTime? _viToZhInitCooldownUntil;
+  static int _lastTranslatorIdUs = 0;
   static Future<void>? _nativeQueue;
+  static Future<void>? _myMemoryQueue;
 
   static final Map<String, Future<String>> _inFlightTitleFutures = {};
   static final Map<String, Future<String>> _inFlightIntroFutures = {};
@@ -170,7 +177,27 @@ class OfflineMlKitTranslator {
 
   static bool get isZhToViReady =>
       (_zhToViTranslator != null && _zhToViWarmedUp) ||
+      _appleZhToViReady ||
       (debugZhToViHandler != null && _zhToViWarmedUp);
+
+  static bool get _shouldTryAppleTranslation =>
+      AppleTranslationBridge.hasTestHandler ||
+      (AppleTranslationBridge.isSupportedPlatform &&
+          debugZhToViHandler == null &&
+          debugEnsureZhToViReady == null);
+
+  static bool get _shouldTryAppleBatch =>
+      AppleTranslationBridge.hasTestBatchHandler ||
+      (AppleTranslationBridge.isSupportedPlatform &&
+          debugZhToViHandler == null &&
+          debugEnsureZhToViReady == null);
+
+  static void _markAppleZhToViReady() {
+    if (!_appleZhToViReady) {
+      _appleZhToViReady = true;
+      modelReadyRevision.value++;
+    }
+  }
 
   static bool containsChinese(String text) => _chineseRegex.hasMatch(text);
 
@@ -196,15 +223,64 @@ class OfflineMlKitTranslator {
     _viToZhTranslator = null;
     _zhToViWarmedUp = false;
     _viToZhWarmedUp = false;
+    _appleZhToViReady = false;
     _zhToViInitFuture = null;
     _viToZhInitFuture = null;
     _debugZhToViInitFuture = null;
+    _zhToViInitCooldownUntil = null;
+    _viToZhInitCooldownUntil = null;
+    _lastTranslatorIdUs = 0;
     _nativeQueue = null;
+    _myMemoryQueue = null;
     _myMemoryCooldownUntil = null;
     debugZhToViHandler = null;
     debugEnsureZhToViReady = null;
     debugOnlineFallbackHandler = null;
+    AppleTranslationBridge.resetState();
     translationRevision.value = 0;
+    modelReadyRevision.value = 0;
+  }
+
+  /// Tạo OnDeviceTranslator với mốc micro giây tăng đơn điệu để tránh trùng `id`
+  /// trong bảng `instances` native khi khởi tạo nhiều translator cùng lúc.
+  static Future<OnDeviceTranslator> _createUniqueTranslator({
+    required TranslateLanguage source,
+    required TranslateLanguage target,
+  }) async {
+    var nowUs = DateTime.now().microsecondsSinceEpoch;
+    while (nowUs <= _lastTranslatorIdUs) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+      nowUs = DateTime.now().microsecondsSinceEpoch;
+    }
+    final translator = OnDeviceTranslator(
+      sourceLanguage: source,
+      targetLanguage: target,
+    );
+    _lastTranslatorIdUs =
+        int.tryParse(translator.id) ?? DateTime.now().microsecondsSinceEpoch;
+    return translator;
+  }
+
+  static void _resetZhToViTranslator(OnDeviceTranslator? failedInstance) {
+    if (failedInstance == null || identical(_zhToViTranslator, failedInstance)) {
+      final old = _zhToViTranslator;
+      _zhToViTranslator = null;
+      _zhToViWarmedUp = false;
+      if (old != null) {
+        unawaited(old.close().catchError((_) {}));
+      }
+    }
+  }
+
+  static void _resetViToZhTranslator(OnDeviceTranslator? failedInstance) {
+    if (failedInstance == null || identical(_viToZhTranslator, failedInstance)) {
+      final old = _viToZhTranslator;
+      _viToZhTranslator = null;
+      _viToZhWarmedUp = false;
+      if (old != null) {
+        unawaited(old.close().catchError((_) {}));
+      }
+    }
   }
 
   static Future<T> _enqueueNative<T>(Future<T> Function() task) {
@@ -255,18 +331,29 @@ class OfflineMlKitTranslator {
       }
     }
 
-    final translator = OnDeviceTranslator(
-      sourceLanguage: source,
-      targetLanguage: target,
+    final translator = await _createUniqueTranslator(
+      source: source,
+      target: target,
     );
     try {
       // Trên iOS bỏ qua GenericModelManager.downloadModel() vì bug observer `object: model`
       // không khớp `object: nil` trong google_mlkit_commons 0.13.0 khiến Future treo vô hạn.
       // Gọi warm-up translateText() đi thẳng qua translator.downloadModelIfNeeded.
       if (isIos || !sourceReady || !targetReady) {
-        await translator
-            .translateText(probeText)
-            .timeout(const Duration(seconds: 45));
+        final needsDownload = !sourceReady || !targetReady;
+        final warmupTimeout = needsDownload
+            ? const Duration(seconds: 90)
+            : const Duration(seconds: 20);
+        final probeOut = (await translator
+                .translateText(probeText)
+                .timeout(warmupTimeout))
+            .trim();
+        if (probeOut.isEmpty ||
+            (source == TranslateLanguage.chinese && probeOut == probeText)) {
+          throw StateError(
+            'ML Kit warm-up trả về văn bản chưa được dịch ($source -> $target)',
+          );
+        }
       }
       onReady(translator);
       return translator;
@@ -284,6 +371,11 @@ class OfflineMlKitTranslator {
     final pending = _zhToViInitFuture;
     if (pending != null) return pending;
 
+    final cooldown = _zhToViInitCooldownUntil;
+    if (cooldown != null && DateTime.now().isBefore(cooldown)) {
+      throw StateError('ML Kit Trung -> Việt đang tạm nghỉ sau lỗi khởi tạo');
+    }
+
     final future = _initTranslatorSingleFlight(
       source: TranslateLanguage.chinese,
       target: TranslateLanguage.vietnamese,
@@ -291,12 +383,19 @@ class OfflineMlKitTranslator {
       onReady: (t) {
         _zhToViTranslator = t;
         _zhToViWarmedUp = true;
+        _zhToViInitCooldownUntil = null;
+        modelReadyRevision.value++;
         translationRevision.value++;
       },
     );
     _zhToViInitFuture = future;
     try {
       return await future;
+    } catch (_) {
+      _zhToViInitCooldownUntil = DateTime.now().add(
+        const Duration(seconds: 20),
+      );
+      rethrow;
     } finally {
       if (identical(_zhToViInitFuture, future)) {
         _zhToViInitFuture = null;
@@ -312,6 +411,11 @@ class OfflineMlKitTranslator {
     final pending = _viToZhInitFuture;
     if (pending != null) return pending;
 
+    final cooldown = _viToZhInitCooldownUntil;
+    if (cooldown != null && DateTime.now().isBefore(cooldown)) {
+      throw StateError('ML Kit Việt -> Trung đang tạm nghỉ sau lỗi khởi tạo');
+    }
+
     final future = _initTranslatorSingleFlight(
       source: TranslateLanguage.vietnamese,
       target: TranslateLanguage.chinese,
@@ -319,11 +423,17 @@ class OfflineMlKitTranslator {
       onReady: (t) {
         _viToZhTranslator = t;
         _viToZhWarmedUp = true;
+        _viToZhInitCooldownUntil = null;
       },
     );
     _viToZhInitFuture = future;
     try {
       return await future;
+    } catch (_) {
+      _viToZhInitCooldownUntil = DateTime.now().add(
+        const Duration(seconds: 20),
+      );
+      rethrow;
     } finally {
       if (identical(_viToZhInitFuture, future)) {
         _viToZhInitFuture = null;
@@ -343,6 +453,7 @@ class OfflineMlKitTranslator {
     try {
       await future;
       _zhToViWarmedUp = true;
+      modelReadyRevision.value++;
       translationRevision.value++;
     } finally {
       if (identical(_debugZhToViInitFuture, future)) {
@@ -363,23 +474,35 @@ class OfflineMlKitTranslator {
             .timeout(const Duration(seconds: 12));
         if (!_zhToViWarmedUp) {
           _zhToViWarmedUp = true;
+          modelReadyRevision.value++;
           translationRevision.value++;
         }
         return out;
       }
       final translator = await getZhToViTranslator();
-      return await translator
-          .translateText(text)
-          .timeout(const Duration(seconds: 12));
+      try {
+        return await translator
+            .translateText(text)
+            .timeout(const Duration(seconds: 12));
+      } catch (_) {
+        // Tự làm mới instance nếu native translator bị hỏng / model bị hệ điều hành dọn / timeout
+        _resetZhToViTranslator(translator);
+        rethrow;
+      }
     });
   }
 
   static Future<String> _translateWithViToZh(String text) async {
     final translator = await getViToZhTranslator();
     return _enqueueNative(() async {
-      return await translator
-          .translateText(text)
-          .timeout(const Duration(seconds: 12));
+      try {
+        return await translator
+            .translateText(text)
+            .timeout(const Duration(seconds: 12));
+      } catch (_) {
+        _resetViToZhTranslator(translator);
+        rethrow;
+      }
     });
   }
 
@@ -405,52 +528,130 @@ class OfflineMlKitTranslator {
         .trim();
   }
 
-  static Future<String?> _tryMyMemoryFallback(
-    String clean, {
+  static Future<T> _enqueueMyMemory<T>(Future<T> Function() task) {
+    final completer = Completer<T>();
+    final prev = _myMemoryQueue;
+    Future<void> run() async {
+      try {
+        completer.complete(await task());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    }
+
+    final next = prev == null
+        ? run()
+        : prev.catchError((_) {}).then((_) => run());
+    _myMemoryQueue = next;
+    next.whenComplete(() {
+      if (identical(_myMemoryQueue, next)) {
+        _myMemoryQueue = null;
+      }
+    });
+    return completer.future;
+  }
+
+  @visibleForTesting
+  static String decodeHtmlEntities(String input) {
+    if (!input.contains('&')) return input;
+    var out = input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'")
+        .replaceAll('&nbsp;', ' ');
+    out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+      final code = int.tryParse(m.group(1)!, radix: 16);
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    });
+    out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final code = int.tryParse(m.group(1)!);
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    });
+    return out;
+  }
+
+  /// Dự phòng dịch online qua MyMemory (có tuần tự hóa để tránh bão 429,
+  /// kiểm tra responseStatus chặt chẽ và giải mã HTML entities).
+  static Future<String?> tryOnlineFallback(
+    String text, {
     required String langPair,
   }) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return null;
     if (debugOnlineFallbackHandler != null) {
-      return await debugOnlineFallbackHandler!(clean, langPair);
+      final raw = await debugOnlineFallbackHandler!(clean, langPair);
+      if (raw == null) return null;
+      final decoded = decodeHtmlEntities(raw).trim();
+      return (decoded.isNotEmpty && decoded != clean) ? decoded : null;
     }
     if (debugZhToViHandler != null || debugEnsureZhToViReady != null) {
       return null;
     }
-    final cooldown = _myMemoryCooldownUntil;
-    if (cooldown != null && DateTime.now().isBefore(cooldown)) {
-      return null;
-    }
-    try {
-      final res = await _fallbackDio.get(
-        'https://api.mymemory.translated.net/get',
-        queryParameters: {
-          'q': clean,
-          'langpair': langPair,
-        },
-      );
-      final statusCode = res.statusCode ?? 200;
-      final responseStatus = res.data?['responseStatus'];
-      final trans =
-          res.data?['responseData']?['translatedText']?.toString().trim();
-      if (statusCode == 429 ||
-          responseStatus == 429 ||
-          (trans != null && trans.toLowerCase().contains('mymemory'))) {
-        _myMemoryCooldownUntil = DateTime.now().add(
-          const Duration(minutes: 5),
-        );
+    return _enqueueMyMemory(() async {
+      final cooldown = _myMemoryCooldownUntil;
+      if (cooldown != null && DateTime.now().isBefore(cooldown)) {
         return null;
       }
-      if (trans != null && trans.isNotEmpty && trans != clean) {
-        return trans;
-      }
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 429) {
-        _myMemoryCooldownUntil = DateTime.now().add(
-          const Duration(minutes: 5),
+      try {
+        final res = await _fallbackDio.get(
+          'https://api.mymemory.translated.net/get',
+          queryParameters: {
+            'q': clean,
+            'langpair': langPair,
+          },
         );
-      }
-    } catch (_) {}
-    return null;
+        final statusCode = res.statusCode ?? 200;
+        final rawRespStatus = res.data is Map ? res.data['responseStatus'] : null;
+        final respStatus = rawRespStatus is int
+            ? rawRespStatus
+            : int.tryParse(rawRespStatus?.toString() ?? '');
+        final responseData = res.data is Map ? res.data['responseData'] : null;
+        final rawTrans = responseData is Map
+            ? responseData['translatedText']?.toString().trim()
+            : null;
+        final lowerTrans = rawTrans?.toLowerCase() ?? '';
+        final isWarning = lowerTrans.contains('mymemory') ||
+            lowerTrans.contains('query length limit') ||
+            lowerTrans.contains('quota');
+        if (statusCode == 429 ||
+            statusCode == 403 ||
+            respStatus == 429 ||
+            respStatus == 403 ||
+            isWarning) {
+          _myMemoryCooldownUntil = DateTime.now().add(
+            const Duration(minutes: 5),
+          );
+          return null;
+        }
+        if (respStatus != null && respStatus != 200) {
+          return null;
+        }
+        if (rawTrans != null && rawTrans.isNotEmpty) {
+          final decoded = decodeHtmlEntities(rawTrans).trim();
+          if (decoded.isNotEmpty && decoded != clean) {
+            return decoded;
+          }
+        }
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        if (code == 429 || code == 403) {
+          _myMemoryCooldownUntil = DateTime.now().add(
+            const Duration(minutes: 5),
+          );
+        }
+      } catch (_) {}
+      return null;
+    });
   }
+
+  static Future<String?> _tryMyMemoryFallback(
+    String clean, {
+    required String langPair,
+  }) =>
+      tryOnlineFallback(clean, langPair: langPair);
 
   /// Dịch tiêu đề phim/video (có lưu cache tức thì, khử trùng in-flight, ưu tiên offline ML Kit)
   static Future<String> translateHongguoTitle(String title) {
@@ -477,9 +678,60 @@ class OfflineMlKitTranslator {
     return future;
   }
 
+  static Future<String?> _tryAppleTranslateSingle(
+    String clean, {
+    required String source,
+    required String target,
+    bool normalizePunctuationOnUnchanged = false,
+  }) async {
+    var res = (await AppleTranslationBridge.translate(
+          text: clean,
+          source: source,
+          target: target,
+        ))
+            ?.trim() ??
+        '';
+    if (normalizePunctuationOnUnchanged && (res.isEmpty || res == clean)) {
+      final normalized = _normalizePunctuationForMlKit(clean);
+      if (normalized.isNotEmpty && normalized != clean) {
+        final retryRes = (await AppleTranslationBridge.translate(
+              text: normalized,
+              source: source,
+              target: target,
+            ))
+                ?.trim() ??
+            '';
+        if (retryRes.isNotEmpty && retryRes != clean && retryRes != normalized) {
+          res = retryRes;
+        }
+      }
+    }
+    if (res.isNotEmpty && res != clean) {
+      if (source == 'zh' && target == 'vi') {
+        _markAppleZhToViReady();
+      }
+      return res;
+    }
+    return null;
+  }
+
   static Future<String> _translateTitleInternal(String clean) async {
+    // 0. Trên iOS 18+, ưu tiên Apple Translation Framework (Neural Engine, không bắc cầu EN)
+    if (_shouldTryAppleTranslation) {
+      final appleRes = await _tryAppleTranslateSingle(
+        clean,
+        source: 'zh',
+        target: 'vi',
+        normalizePunctuationOnUnchanged: true,
+      );
+      if (appleRes != null) {
+        _hongguoTitleCache[clean] = appleRes;
+        translationRevision.value++;
+        return appleRes;
+      }
+    }
+
     // 1. Thử dịch Offline bằng ML Kit trên thiết bị (đã tuần tự hóa & single-flight)
-    var mlKitThrew = false;
     try {
       var res = (await _translateWithZhToVi(clean)).trim();
       if (res.isEmpty || res == clean) {
@@ -498,21 +750,21 @@ class OfflineMlKitTranslator {
         translationRevision.value++;
         return res;
       }
+      debugPrint(
+        '[HongguoTranslate] ML Kit trả về tiêu đề rỗng/không đổi cho "$clean". Thử dự phòng online...',
+      );
     } catch (e) {
-      mlKitThrew = true;
       debugPrint(
         '[HongguoTranslate] ML Kit chưa sẵn sàng hoặc lỗi: $e. Thử dự phòng online...',
       );
     }
 
-    // 2. Chỉ dự phòng trực tuyến MyMemory khi ML Kit ném lỗi (chưa tải được model / thiết bị lỗi)
-    if (mlKitThrew) {
-      final trans = await _tryMyMemoryFallback(clean, langPair: 'zh|vi');
-      if (trans != null && trans.isNotEmpty && trans != clean) {
-        _hongguoTitleCache[clean] = trans;
-        translationRevision.value++;
-        return trans;
-      }
+    // 2. Dự phòng trực tuyến MyMemory khi ML Kit lỗi hoặc trả về nguyên bản chưa dịch
+    final trans = await _tryMyMemoryFallback(clean, langPair: 'zh|vi');
+    if (trans != null && trans.isNotEmpty && trans != clean) {
+      _hongguoTitleCache[clean] = trans;
+      translationRevision.value++;
+      return trans;
     }
 
     return clean;
@@ -549,7 +801,20 @@ class OfflineMlKitTranslator {
   }
 
   static Future<String> _translateIntroInternal(String clean) async {
-    var mlKitThrew = false;
+    if (_shouldTryAppleTranslation) {
+      final appleRes = await _tryAppleTranslateSingle(
+        clean,
+        source: 'zh',
+        target: 'vi',
+        normalizePunctuationOnUnchanged: true,
+      );
+      if (appleRes != null) {
+        _hongguoIntroCache[clean] = appleRes;
+        translationRevision.value++;
+        return appleRes;
+      }
+    }
+
     try {
       var res = (await _translateWithZhToVi(clean)).trim();
       if (res.isEmpty || res == clean) {
@@ -568,18 +833,18 @@ class OfflineMlKitTranslator {
         translationRevision.value++;
         return res;
       }
+      debugPrint(
+        '[HongguoTranslate] ML Kit trả về mô tả rỗng/không đổi. Thử dự phòng online...',
+      );
     } catch (e) {
-      mlKitThrew = true;
       debugPrint('[HongguoTranslate] Lỗi dịch giới thiệu ML Kit: $e');
     }
 
-    if (mlKitThrew) {
-      final trans = await _tryMyMemoryFallback(clean, langPair: 'zh|vi');
-      if (trans != null && trans.isNotEmpty && trans != clean) {
-        _hongguoIntroCache[clean] = trans;
-        translationRevision.value++;
-        return trans;
-      }
+    final trans = await _tryMyMemoryFallback(clean, langPair: 'zh|vi');
+    if (trans != null && trans.isNotEmpty && trans != clean) {
+      _hongguoIntroCache[clean] = trans;
+      translationRevision.value++;
+      return trans;
     }
 
     return clean;
@@ -618,7 +883,18 @@ class OfflineMlKitTranslator {
   }
 
   static Future<String> _translateQueryInternal(String clean) async {
-    var mlKitThrew = false;
+    if (_shouldTryAppleTranslation) {
+      final appleRes = await _tryAppleTranslateSingle(
+        clean,
+        source: 'vi',
+        target: 'zh',
+      );
+      if (appleRes != null) {
+        _searchQueryCache[clean] = appleRes;
+        return appleRes;
+      }
+    }
+
     try {
       final res = (await _translateWithViToZh(clean)).trim();
       if (res.isNotEmpty && res != clean) {
@@ -626,16 +902,13 @@ class OfflineMlKitTranslator {
         return res;
       }
     } catch (e) {
-      mlKitThrew = true;
       debugPrint('[HongguoTranslate] Lỗi dịch từ khóa ML Kit: $e');
     }
 
-    if (mlKitThrew) {
-      final trans = await _tryMyMemoryFallback(clean, langPair: 'vi|zh');
-      if (trans != null && trans.isNotEmpty && trans != clean) {
-        _searchQueryCache[clean] = trans;
-        return trans;
-      }
+    final trans = await _tryMyMemoryFallback(clean, langPair: 'vi|zh');
+    if (trans != null && trans.isNotEmpty && trans != clean) {
+      _searchQueryCache[clean] = trans;
+      return trans;
     }
 
     return clean;
@@ -655,11 +928,22 @@ class OfflineMlKitTranslator {
     final target = resolveLanguage(targetLanguage);
     if (source == target) return text;
 
+    if (_shouldTryAppleTranslation) {
+      final appleRes = await AppleTranslationBridge.translate(
+        text: clean,
+        source: source.bcpCode,
+        target: target.bcpCode,
+      );
+      if (appleRes != null && appleRes.trim().isNotEmpty) {
+        return appleRes.trim();
+      }
+    }
+
     await _ensureModelsReady(sourceLang: source, targetLang: target);
 
-    final translator = OnDeviceTranslator(
-      sourceLanguage: source,
-      targetLanguage: target,
+    final translator = await _createUniqueTranslator(
+      source: source,
+      target: target,
     );
 
     try {
@@ -733,22 +1017,28 @@ class OfflineMlKitTranslator {
       }
     }
 
-    // 2. Đảm bảo gói ngôn ngữ đã sẵn sàng
-    await _ensureModelsReady(
-      sourceLang: source,
-      targetLang: target,
-      progressCallback: progressCallback,
-    );
-
-    if (isCancelled?.call() == true) {
-      throw StateError('Đã huỷ tác vụ');
+    // 2. Trên iOS 18+, chỉ khởi tạo/tải ML Kit nếu Apple Translation không khả dụng hoặc fallback.
+    OnDeviceTranslator? translator;
+    Future<OnDeviceTranslator> ensureMlKitTranslator() async {
+      final existing = translator;
+      if (existing != null) return existing;
+      await _ensureModelsReady(
+        sourceLang: source,
+        targetLang: target,
+        progressCallback: progressCallback,
+      );
+      if (isCancelled?.call() == true) {
+        throw StateError('Đã huỷ tác vụ');
+      }
+      final created = await _createUniqueTranslator(
+        source: source,
+        target: target,
+      );
+      translator = created;
+      return created;
     }
 
-    // 3. Khởi tạo một instance translator duy nhất cho toàn bộ quá trình
-    final translator = OnDeviceTranslator(
-      sourceLanguage: source,
-      targetLanguage: target,
-    );
+    var tryAppleForSubtitles = _shouldTryAppleBatch;
 
     try {
       final safeBatchSize = batchSize.clamp(10, 60);
@@ -806,19 +1096,21 @@ class OfflineMlKitTranslator {
         }
 
         if (pendingInChunk.isNotEmpty) {
-          // Gộp batch bằng Delimiter
-          final combinedText =
-              pendingInChunk.map((it) => it.originalText.trim()).join(delimiter);
-
           bool batchSucceeded = false;
-          try {
-            final translatedCombined =
-                await translator.translateText(combinedText);
-            final parts = translatedCombined.split(delimiterRegex);
 
-            if (parts.length == pendingInChunk.length) {
+          // Ưu tiên dịch batch qua Apple Translation Framework trên iOS 18+ (không lỗi delimiter)
+          if (tryAppleForSubtitles) {
+            final appleOutputs = await AppleTranslationBridge.translateBatch(
+              texts: pendingInChunk
+                  .map((it) => it.originalText.trim())
+                  .toList(growable: false),
+              source: source.bcpCode,
+              target: target.bcpCode,
+            );
+            if (appleOutputs != null &&
+                appleOutputs.length == pendingInChunk.length) {
               for (var i = 0; i < pendingInChunk.length; i++) {
-                final trans = parts[i].trim();
+                final trans = appleOutputs[i].trim();
                 final originalItem = pendingInChunk[i];
                 final finalTrans =
                     trans.isNotEmpty ? trans : originalItem.originalText;
@@ -827,33 +1119,62 @@ class OfflineMlKitTranslator {
                 _memoryCache[originalItem.originalText.trim()] = finalTrans;
               }
               batchSucceeded = true;
+            } else {
+              tryAppleForSubtitles = false;
             }
-          } catch (e) {
-            debugPrint('[OfflineMlKit] Lỗi dịch batch khối $chunkIdx: $e');
-            batchSucceeded = false;
           }
 
-          // Nếu delimiter mismatch hoặc lỗi thì fallback dịch từng câu an toàn
+          // Fallback sang ML Kit batch bằng Delimiter
           if (!batchSucceeded) {
-            for (final originalItem in pendingInChunk) {
-              if (isCancelled?.call() == true) {
-                throw StateError('Đã huỷ tác vụ');
-              }
-              final orig = originalItem.originalText.trim();
-              if (_memoryCache.containsKey(orig)) {
-                originalItem.translatedText = _memoryCache[orig]!;
-              } else {
-                try {
-                  final trans = await translator.translateText(orig);
+            final mlKit = await ensureMlKitTranslator();
+            final combinedText = pendingInChunk
+                .map((it) => it.originalText.trim())
+                .join(delimiter);
+
+            try {
+              final translatedCombined =
+                  await mlKit.translateText(combinedText);
+              final parts = translatedCombined.split(delimiterRegex);
+
+              if (parts.length == pendingInChunk.length) {
+                for (var i = 0; i < pendingInChunk.length; i++) {
+                  final trans = parts[i].trim();
+                  final originalItem = pendingInChunk[i];
                   final finalTrans =
-                      trans.trim().isNotEmpty ? trans.trim() : orig;
+                      trans.isNotEmpty ? trans : originalItem.originalText;
                   originalItem.translatedText = finalTrans;
-                  _memoryCache[orig] = finalTrans;
-                } catch (_) {
-                  originalItem.translatedText = orig;
+                  originalItem.normalizeTranslation();
+                  _memoryCache[originalItem.originalText.trim()] = finalTrans;
                 }
+                batchSucceeded = true;
               }
-              originalItem.normalizeTranslation();
+            } catch (e) {
+              debugPrint('[OfflineMlKit] Lỗi dịch batch khối $chunkIdx: $e');
+              batchSucceeded = false;
+            }
+
+            // Nếu delimiter mismatch hoặc lỗi thì fallback dịch từng câu an toàn
+            if (!batchSucceeded) {
+              for (final originalItem in pendingInChunk) {
+                if (isCancelled?.call() == true) {
+                  throw StateError('Đã huỷ tác vụ');
+                }
+                final orig = originalItem.originalText.trim();
+                if (_memoryCache.containsKey(orig)) {
+                  originalItem.translatedText = _memoryCache[orig]!;
+                } else {
+                  try {
+                    final trans = await mlKit.translateText(orig);
+                    final finalTrans =
+                        trans.trim().isNotEmpty ? trans.trim() : orig;
+                    originalItem.translatedText = finalTrans;
+                    _memoryCache[orig] = finalTrans;
+                  } catch (_) {
+                    originalItem.translatedText = orig;
+                  }
+                }
+                originalItem.normalizeTranslation();
+              }
             }
           }
 
@@ -883,7 +1204,7 @@ class OfflineMlKitTranslator {
         final pct = (completedItemsCount / items.length).clamp(0.0, 1.0);
         progressCallback?.call(
           pct,
-          'Dịch ngoại tuyến (ML Kit): $completedItemsCount/${items.length} câu (${(pct * 100).toInt()}%)...',
+          'Dịch ngoại tuyến (${tryAppleForSubtitles ? 'Apple' : 'ML Kit'}): $completedItemsCount/${items.length} câu (${(pct * 100).toInt()}%)...',
         );
       }
 
@@ -895,7 +1216,9 @@ class OfflineMlKitTranslator {
       progressCallback?.call(1.0, 'Đã dịch ngoại tuyến thành công 100%!');
       return document;
     } finally {
-      await translator.close();
+      if (translator != null) {
+        await translator!.close();
+      }
     }
   }
 

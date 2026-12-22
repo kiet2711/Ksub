@@ -1148,8 +1148,9 @@ class _HongguoScreenState extends State<HongguoScreen>
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text(
-                drama.title,
+              child: MlKitTranslatedText(
+                text: drama.title,
+                enabled: _isTranslationEnabled,
                 style: TextStyle(
                   color: palette.textPrimary,
                   fontWeight: FontWeight.bold,

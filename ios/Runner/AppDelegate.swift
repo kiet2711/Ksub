@@ -11,6 +11,7 @@ import VideoToolbox
   private var livePcmPlayer: IosLivePcmPlayer?
   private var iosTtsPool: IosTtsAudioPool?
   private var ocrChannelHandler: KsubOcrChannelHandler?
+  private var appleTranslationHandler: KsubAppleTranslationHandler?
 
   override func application(
     _ application: UIApplication,
@@ -229,6 +230,7 @@ import VideoToolbox
     }
 
     self.ocrChannelHandler = KsubOcrChannelHandler(messenger: registrar.messenger())
+    self.appleTranslationHandler = KsubAppleTranslationHandler(messenger: registrar.messenger())
   }
 
   private func showOrUpdateNotification(title: String, body: String) {

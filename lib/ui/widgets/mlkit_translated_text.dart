@@ -40,6 +40,7 @@ class _MlKitTranslatedTextState extends State<MlKitTranslatedText> {
   String? _translated;
   bool _isTranslating = false;
   bool _attemptedFailed = false;
+  bool _failedWhileModelReady = false;
   int _requestSeq = 0;
 
   @override
@@ -60,6 +61,7 @@ class _MlKitTranslatedTextState extends State<MlKitTranslatedText> {
       _requestSeq++;
       _isTranslating = false;
       _attemptedFailed = false;
+      _failedWhileModelReady = false;
       _translated = null;
       _syncCacheAndRequestIfNeeded();
     }
@@ -115,6 +117,7 @@ class _MlKitTranslatedTextState extends State<MlKitTranslatedText> {
       final trimmed = result.trim();
       if (trimmed.isNotEmpty && trimmed != clean) {
         _attemptedFailed = false;
+        _failedWhileModelReady = false;
         if (_translated != trimmed) {
           setState(() {
             _translated = trimmed;
@@ -122,11 +125,13 @@ class _MlKitTranslatedTextState extends State<MlKitTranslatedText> {
         }
       } else {
         _attemptedFailed = true;
+        _failedWhileModelReady = OfflineMlKitTranslator.isZhToViReady;
       }
     }).catchError((_) {
       if (!mounted || seq != _requestSeq) return;
       _isTranslating = false;
       _attemptedFailed = true;
+      _failedWhileModelReady = OfflineMlKitTranslator.isZhToViReady;
     });
   }
 
@@ -138,6 +143,7 @@ class _MlKitTranslatedTextState extends State<MlKitTranslatedText> {
     final cached = _lookupCache(clean);
     if (cached != null && cached.isNotEmpty && cached != clean) {
       _attemptedFailed = false;
+      _failedWhileModelReady = false;
       if (_translated != cached) {
         setState(() {
           _translated = cached;
@@ -147,6 +153,7 @@ class _MlKitTranslatedTextState extends State<MlKitTranslatedText> {
     }
 
     if (_attemptedFailed &&
+        !_failedWhileModelReady &&
         !_isTranslating &&
         OfflineMlKitTranslator.isZhToViReady &&
         OfflineMlKitTranslator.containsChinese(clean)) {
