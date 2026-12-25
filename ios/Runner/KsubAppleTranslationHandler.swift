@@ -309,13 +309,7 @@ private final class KsubAppleTranslationCoordinator {
             throw KsubAppleTranslationError.unsupported
         }
 
-        // Fast path trên iOS 26+: nếu gói đã cài sẵn thì gọi trực tiếp, không cần SwiftUI host view.
-        if #available(iOS 26.0, *), status == .installed {
-            let session = TranslationSession(installedSource: source, target: target)
-            return try await runTranslation(texts: texts, on: session)
-        }
-
-        // Với iOS 18–25 hoặc khi cần tải gói ngôn ngữ (.supported): chạy qua SwiftUI .translationTask ẩn.
+        // Chạy qua SwiftUI .translationTask ẩn (tương thích biên dịch Xcode 16 / iOS 18+ lẫn iOS 26+).
         return try await enqueueHostJob(
             texts: texts,
             source: source,
