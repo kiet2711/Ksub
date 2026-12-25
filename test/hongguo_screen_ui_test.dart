@@ -13,6 +13,23 @@ class _FakeTheaterDiscoveryService extends HongguoDiscoveryService {
 
   int officialCalls = 0;
   final Map<HongguoGenreKind, int> discoveryCallsByKind = {};
+  final List<
+    ({
+      HongguoGenreKind kind,
+      HongguoDiscoveryCursor? cursor,
+      Set<String>? seenIds,
+    })
+  >
+  recordedDiscoveryCalls = [];
+  final List<
+    ({
+      String query,
+      HongguoGenreKind? genreFilter,
+      int page,
+      HongguoSearchCursor? cursor,
+    })
+  >
+  recordedSearches = [];
 
   @override
   Future<HongguoOfficialFeedPage> fetchOfficialRecommendations({
@@ -41,6 +58,11 @@ class _FakeTheaterDiscoveryService extends HongguoDiscoveryService {
     bool useDefaultFeedSort = false,
   }) async {
     final kind = selection.genreKind;
+    recordedDiscoveryCalls.add((
+      kind: kind,
+      cursor: cursor,
+      seenIds: seenIds == null ? null : Set<String>.from(seenIds),
+    ));
     final count = (discoveryCallsByKind[kind] ?? 0) + 1;
     discoveryCallsByKind[kind] = count;
     return HongguoDiscoveryPage(
@@ -61,6 +83,46 @@ class _FakeTheaterDiscoveryService extends HongguoDiscoveryService {
         page: (cursor?.page ?? 1) + 1,
       ),
       hasMore: true,
+    );
+  }
+
+  @override
+  Future<HongguoBrowseResult> searchByType(
+    String keyword, {
+    HongguoGenreKind? genreFilter,
+    int page = 1,
+    HongguoSearchCursor? cursor,
+  }) async {
+    recordedSearches.add((
+      query: keyword,
+      genreFilter: genreFilter,
+      page: page,
+      cursor: cursor,
+    ));
+    final scopeLabel = genreFilter?.shortLabel ?? 'Tất cả';
+    final count = page == 1 ? 10 : 4;
+    return HongguoBrowseResult(
+      items: List.generate(
+        count,
+        (i) => HongguoDramaItem(
+          seriesId: 'search_${genreFilter?.id ?? 'all'}_${page}_$i',
+          title: 'KQ Tìm: $keyword ($scopeLabel) p$page #$i',
+          cover: '',
+          episodeCount: 50,
+          sourceCategory: genreFilter?.categorySlug ?? 'category/real-drama',
+        ),
+      ),
+      currentPage: page,
+      totalPages: page < 2 ? 2 : page,
+      totalItems: 14,
+      nextCursor: page < 2
+          ? HongguoSearchCursor(
+              offset: page * 20,
+              passback: 'pb-$page',
+              searchId: 'sid-1',
+              page: page + 1,
+            )
+          : null,
     );
   }
 }
@@ -294,6 +356,157 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(fakeDiscovery.officialCalls, 2);
       expect(find.text('Tìm phim #0 (lần 2)'), findsOneWidget);
+
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Pressing Đổi loạt mới on Hoạt hình keeps Hoạt hình tab active and loads next batch',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'hongguo_translate_enabled': false,
+      });
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final fakeDiscovery = _FakeTheaterDiscoveryService();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HongguoScreen(discoveryService: fakeDiscovery),
+        ),
+      );
+      for (var i = 0; i < 8 && fakeDiscovery.officialCalls == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Tìm phim #0 (lần 1)'), findsOneWidget);
+
+      // Chuyển sang tab Hoạt hình
+      await tester.tap(find.text('Hoạt hình'));
+      for (var i = 0;
+          i < 8 &&
+              (fakeDiscovery.discoveryCallsByKind[HongguoGenreKind.comicSeries] ??
+                      0) ==
+                  0;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Hoạt hình #0 (lần 1)'), findsOneWidget);
+      expect(find.text('Đổi loạt mới'), findsOneWidget);
+
+      // Nhấn Đổi loạt mới -> PHẢI ở lại tab Hoạt hình và tải loạt thứ 2 của Hoạt hình
+      await tester.tap(find.text('Đổi loạt mới'));
+      for (var i = 0;
+          i < 8 &&
+              (fakeDiscovery.discoveryCallsByKind[HongguoGenreKind.comicSeries] ??
+                      0) <
+                  2;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fakeDiscovery.officialCalls, 1);
+      expect(
+        fakeDiscovery.discoveryCallsByKind[HongguoGenreKind.comicSeries],
+        2,
+      );
+      expect(find.text('Hoạt hình #0 (lần 2)'), findsOneWidget);
+      expect(find.text('Tìm phim #0 (lần 1)'), findsNothing);
+      expect(find.text('Đề xuất Hoạt hình theo tài khoản (16)'), findsOneWidget);
+
+      final secondCall = fakeDiscovery.recordedDiscoveryCalls
+          .where((c) => c.kind == HongguoGenreKind.comicSeries)
+          .last;
+      expect(secondCall.cursor?.offset, 16);
+      expect(secondCall.seenIds, contains('comic_series_1_0'));
+
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Submitting search query calls searchByType and supports ecosystem scope filtering',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'hongguo_translate_enabled': false,
+      });
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final fakeDiscovery = _FakeTheaterDiscoveryService();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HongguoScreen(discoveryService: fakeDiscovery),
+        ),
+      );
+      for (var i = 0; i < 8 && fakeDiscovery.officialCalls == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      // Nhập từ khóa tiếng Trung và nhấn Tìm
+      await tester.enterText(find.byType(TextField), '霍少');
+      await tester.pump();
+      await tester.tap(find.text('Tìm'));
+      for (var i = 0; i < 8 && fakeDiscovery.recordedSearches.isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fakeDiscovery.recordedSearches, hasLength(1));
+      expect(fakeDiscovery.recordedSearches.first.query, '霍少');
+      expect(fakeDiscovery.recordedSearches.first.genreFilter, isNull);
+      expect(fakeDiscovery.recordedSearches.first.cursor, isNull);
+      expect(find.text('KQ Tìm: 霍少 (Tất cả) p1 #0'), findsOneWidget);
+      expect(find.text('Kết quả tìm kiếm (10)'), findsOneWidget);
+
+      // Cuộn xuống cuối để nạp trang 2 với passback/cursor
+      final gridScrollable = find.descendant(
+        of: find.byType(CustomScrollView),
+        matching: find.byType(Scrollable),
+      );
+      await tester.drag(gridScrollable, const Offset(0, -1400));
+      for (var i = 0; i < 8 && fakeDiscovery.recordedSearches.length < 2; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fakeDiscovery.recordedSearches, hasLength(2));
+      expect(fakeDiscovery.recordedSearches[1].page, 2);
+      expect(fakeDiscovery.recordedSearches[1].cursor?.passback, 'pb-1');
+      expect(fakeDiscovery.recordedSearches[1].cursor?.searchId, 'sid-1');
+      expect(find.text('Kết quả tìm kiếm (14)'), findsOneWidget);
+
+      // Lọc kết quả tìm kiếm sang Hoạt hình (reset cursor về null)
+      final comicChip = find.text('🎨 Hoạt hình');
+      await tester.ensureVisible(comicChip);
+      await tester.pump();
+      await tester.tap(comicChip);
+      for (var i = 0; i < 8 && fakeDiscovery.recordedSearches.length < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fakeDiscovery.recordedSearches, hasLength(3));
+      expect(fakeDiscovery.recordedSearches.last.query, '霍少');
+      expect(
+        fakeDiscovery.recordedSearches.last.genreFilter,
+        HongguoGenreKind.comicSeries,
+      );
+      expect(fakeDiscovery.recordedSearches.last.cursor, isNull);
+      expect(find.text('KQ Tìm: 霍少 (Hoạt hình) p1 #0'), findsOneWidget);
 
       expect(tester.takeException(), isNull);
     },

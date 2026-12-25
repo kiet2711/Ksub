@@ -213,7 +213,7 @@ class _HongguoDiscoveryFilterSheetState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Bộ lọc (筛选)',
+                        'Bộ lọc phim',
                         style: TextStyle(
                           color: palette.textPrimary,
                           fontSize: 16,

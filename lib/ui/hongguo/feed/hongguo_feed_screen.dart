@@ -6375,6 +6375,13 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                         runSpacing: 4,
                         children: item.detail.tags.take(4).map((tag) {
                           final viLabel = HongguoSimilarEngine.getTagLabel(tag);
+                          final needsFallback = _isTranslationEnabled &&
+                              OfflineMlKitTranslator.containsChinese(viLabel);
+                          const tagStyle = TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          );
                           return GestureDetector(
                             onTap: () => _filterByTag(tag, detail: item.detail),
                             child: Container(
@@ -6390,14 +6397,17 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                                   width: 0.6,
                                 ),
                               ),
-                              child: Text(
-                                '#$viLabel',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
+                              child: needsFallback
+                                  ? MlKitTranslatedText(
+                                      text: viLabel,
+                                      enabled: true,
+                                      prefix: '#',
+                                      style: tagStyle,
+                                    )
+                                  : Text(
+                                      '#$viLabel',
+                                      style: tagStyle,
+                                    ),
                             ),
                           );
                         }).toList(),

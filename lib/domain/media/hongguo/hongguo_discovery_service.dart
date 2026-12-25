@@ -273,13 +273,279 @@ const Map<String, String> kHongguoTagLabels = <String, String>{
   '新剧': 'Phim mới',
   '今日上新': 'Mới hôm nay',
   '红果首发': 'Độc quyền Hồng Quả',
+
+  // --- Nhãn phần/mùa, trạng thái & tag bổ sung từ ByteDance App API ---
+  '同IP': 'Cùng IP',
+  '同系列': 'Cùng series',
+  '续集': 'Phần tiếp theo',
+  '前传': 'Tiền truyện',
+  '番外': 'Ngoại truyện',
+  '剧场版': 'Bản điện ảnh',
+  '合集': 'Tuyển tập',
+  '独播': 'Độc quyền',
+  '热播中': 'Đang hot',
+  '热播': 'Đang hot',
+  '即将上线': 'Sắp ra mắt',
+  '未上映': 'Chưa phát sóng',
+  '敬请期待': 'Sắp ra mắt',
+  '更新中': 'Đang cập nhật',
+  '大结局': 'Tập cuối',
+  '完结': 'Hoàn thành',
+  '精编版': 'Bản tinh giản',
+  '完整版': 'Bản đầy đủ',
+  '全集': 'Trọn bộ',
+  '商界精英': 'Tinh anh thương giới',
+  '高糖甜蜜': 'Siêu ngọt ngào',
+  '高糖甜宠': 'Siêu ngọt sủng',
+  '高糖': 'Siêu ngọt',
+  '人生转折': 'Bước ngoặt cuộc đời',
+  '不羁少年': 'Thiếu niên bất kham',
+  '主播': 'Streamer',
+  '乖乖女': 'Gái ngoan',
+  '书生': 'Thư sinh',
+  '乱世': 'Loạn thế',
+  '亲缘纠葛': 'Ân oán gia đình',
+  '仵作': 'Ngỗ tác / Pháp y cổ đại',
+  '传奇身份': 'Thân phận truyền kỳ',
+  '作精': 'Đỏng đảnh',
+  '侠客': 'Hiệp khách',
+  '公路': 'Hành trình',
+  '冒险求生': 'Phiêu lưu sinh tồn',
+  '刑侦破案': 'Hình sự phá án',
+  '创业成长': 'Khởi nghiệp trưởng thành',
+  '利益斗争': 'Tranh giành lợi ích',
+  '刺客杀手': 'Sát thủ / Thích khách',
+  '剑客': 'Kiếm khách',
+  '励志自强': 'Nghị lực vươn lên',
+  '包租公': 'Chủ nhà trọ',
+  '医疗': 'Y khoa',
+  '厨娘': 'Đầu bếp nữ',
+  '厨师': 'Đầu bếp',
+  '反套路主角': 'Nhân vật phá khuôn mẫu',
+  '反差强': 'Tương phản mạnh',
+  '反差萌': 'Tương phản đáng yêu',
+  '发家致富': 'Làm giàu',
+  '变异体': 'Biến dị',
+  '古灵精怪': 'Lém lỉnh tinh quái',
+  '召唤抽卡': 'Triệu hồi rút thẻ',
+  '后悔流': 'Hối hận muộn màng',
+  '命运翻盘': 'Đảo ngược vận mệnh',
+  '咎由自取': 'Tự chuốc quả báo',
+  '商界女王': 'Nữ vương thương giới',
+  '嘴硬心软': 'Miệng cứng lòng mềm',
+  '囤物资': 'Tích trữ vật tư',
+  '困境突破': 'Vượt qua nghịch cảnh',
+  '外冷内热': 'Ngoài lạnh trong nóng',
+  '多重身份': 'Đa thân phận',
+  '大叔': 'Chú lớn tuổi',
+  '天之骄子': 'Con cưng của trời',
+  '天才': 'Thiên tài',
+  '天灾求生': 'Sinh tồn thiên tai',
+  '天生灵骨': 'Linh cốt thiên sinh',
+  '天赋成长': 'Thiên phú trưởng thành',
+  '宅院风波': 'Sóng gió gia tộc',
+  '将军': 'Tướng quân',
+  '小语种': 'Ngoại ngữ hiếm',
+  '少帅': 'Thiếu soái',
+  '市井英雄': 'Anh hùng đời thường',
+  '常胜': 'Bất bại',
+  '常胜归来': 'Bất bại trở về',
+  '平行世界': 'Thế giới song song',
+  '年上': 'Lớn tuổi hơn',
+  '年下': 'Nhỏ tuổi hơn',
+  '年代亲情': 'Tình thân niên đại',
+  '年代创业': 'Khởi nghiệp niên đại',
+  '年代枭雄': 'Hào kiệt niên đại',
+  '年龄差': 'Chênh lệch tuổi tác',
+  '废土': 'Phế thổ / Hậu tận thế',
+  '废柴': 'Phế vật nghịch tập',
+  '异变危机': 'Khủng hoảng dị biến',
+  '异族': 'Dị tộc',
+  '异界经商': 'Kinh doanh dị giới',
+  '强强联合': 'Cường cường liên thủ',
+  '律师': 'Luật sư',
+  '御敌反击': 'Phản công địch thủ',
+  '德语': 'Tiếng Đức',
+  '心思缜密': 'Tâm cơ thâm sâu',
+  '忠诚男主': 'Nam chính chung tình',
+  '怪兽': 'Quái thú',
+  '恩怨谋略': 'Ân oán mưu lược',
+  '惊悚奇幻': 'Giật gân kỳ ảo',
+  '戏精': 'Thánh diễn sâu',
+  '扭转旧局': 'Xoay chuyển cục diện',
+  '拳击手': 'Võ sĩ quyền Anh',
+  '新生成长': 'Tái sinh trưởng thành',
+  '无敌强者': 'Cường giả vô địch',
+  '日语': 'Tiếng Nhật',
+  '时空穿梭': 'Xuyên không thời gian',
+  '星光': 'Ánh sao / Showbiz',
+  '替嫁': 'Gả thay',
+  '朝堂计谋': 'Mưu lược triều đình',
+  '朝堂谋略': 'Mưu lược triều đình',
+  '杀伐果断': 'Sát phạt quyết đoán',
+  '极寒': 'Cực hàn',
+  '极限生存': 'Sinh tồn cực hạn',
+  '校园焦点': 'Tâm điểm học đường',
+  '正反交锋': 'Chính tà đối đầu',
+  '武林高手': 'Cao thủ võ lâm',
+  '毒士': 'Độc sĩ mưu mô',
+  '毒舌': 'Độc miệng',
+  '民俗恐怖': 'Kinh dị dân gian',
+  '民俗悬疑': 'Trinh thám dân gian',
+  '江湖': 'Giang hồ',
+  '治愈': 'Chữa lành',
+  '法医': 'Pháp y',
+  '法宝神器': 'Pháp bảo thần khí',
+  '法语': 'Tiếng Pháp',
+  '洪荒': 'Hồng Hoang',
+  '海洋': 'Đại dương',
+  '深藏不露': 'Ẩn giấu thực lực',
+  '清冷女主': 'Nữ chính thanh lãnh',
+  '清算': 'Thanh trừng / Trả giá',
+  '灰姑娘': 'Lọ Lem',
+  '热血奋斗': 'Nhiệt huyết phấn đấu',
+  '热血硬汉': 'Đàn ông cứng cỏi',
+  '特工': 'Đặc vụ',
+  '狼人': 'Người sói',
+  '玄幻冒险': 'Phiêu lưu huyền huyễn',
+  '王朝争霸': 'Tranh bá vương triều',
+  '生化危机': 'Đại dịch xác sống',
+  '痴情': 'Si tình',
+  '直播': 'Livestream',
+  '真相反转': 'Sự thật lật kèo',
+  '知青': 'Thanh niên trí thức',
+  '神怪': 'Thần quái',
+  '神童': 'Thần đồng',
+  '秘境': 'Bí cảnh',
+  '系列剧': 'Phim nhiều phần',
+  '系列完结': 'Trọn bộ series',
+  '红线交错': 'Tơ hồng đan xen',
+  '经营奋斗': 'Kinh doanh lập nghiệp',
+  '美强惨': 'Đẹp mạnh bi thương',
+  '美食': 'Ẩm thực',
+  '群像': 'Quần tượng',
+  '致富': 'Làm giàu',
+  '英语': 'Tiếng Anh',
+  '荒年生存': 'Sinh tồn năm đói',
+  '落魄女主': 'Nữ chính sa sút',
+  '蓄势归来': 'Tích lực trở lại',
+  '血脉错位': 'Tráo đổi huyết thống',
+  '警匪刑侦': 'Cảnh sát hình sự',
+  '诡物': 'Vật phẩm quỷ dị',
+  '谋略博弈': 'Đấu trí mưu lược',
+  '财产争夺': 'Tranh đoạt tài sản',
+  '赘婿立足': 'Ở rể lập nghiệp',
+  '跨世重逢': 'Trùng phùng xuyên kiếp',
+  '进阶崛起': 'Thăng tiến quật khởi',
+  '逆境少年': 'Thiếu niên vượt nghịch cảnh',
+  '野外': 'Hoang dã',
+  '银发': 'Tóc bạc / Tuổi xế chiều',
+  '锦鲤': 'Cá chép may mắn',
+  '降妖除魔': 'Hàng yêu trừ ma',
+  '隐藏实力': 'Che giấu thực lực',
+  '韩语': 'Tiếng Hàn',
+  '骑士': 'Kỵ sĩ',
+  '高冷克制': 'Cao lãnh kiềm chế',
+  '高温': 'Nắng nóng cực độ',
+  '黑客': 'Hacker',
+  '龙族': 'Long tộc',
+  '影视剧': 'Phim truyền hình',
+  '短视频': 'Video ngắn',
+  '图文': 'Bài viết ảnh',
+  '已看过': 'Đã xem',
+  '未看过': 'Chưa xem',
 };
+
+int? _parseChineseSmallInt(String raw) {
+  final s = raw.trim();
+  if (s.isEmpty) return null;
+  const digits = <String, int>{
+    '零': 0,
+    '〇': 0,
+    '一': 1,
+    '二': 2,
+    '两': 2,
+    '三': 3,
+    '四': 4,
+    '五': 5,
+    '六': 6,
+    '七': 7,
+    '八': 8,
+    '九': 9,
+  };
+  if (s == '十') return 10;
+  if (s.contains('十')) {
+    final parts = s.split('十');
+    if (parts.length != 2) return null;
+    final tens = parts[0].isEmpty ? 1 : digits[parts[0]];
+    final ones = parts[1].isEmpty ? 0 : digits[parts[1]];
+    if (tens == null || ones == null) return null;
+    return tens * 10 + ones;
+  }
+  return digits[s];
+}
 
 /// Dịch nhanh tên tag/nhãn tiếng Trung sang tiếng Việt thân thiện.
 String translateHongguoTag(String raw) {
   final clean = raw.replaceAll(RegExp(r'[\[\]#\s]'), '').trim();
   if (clean.isEmpty) return raw;
-  return kHongguoTagLabels[clean] ?? clean;
+  final exact = kHongguoTagLabels[clean];
+  if (exact != null) return exact;
+
+  final seasonNumMatch = RegExp(r'^第(\d+)季$').firstMatch(clean);
+  if (seasonNumMatch != null) {
+    return 'Mùa ${seasonNumMatch.group(1)}';
+  }
+  final seasonZhMatch =
+      RegExp(r'^第([零〇一二两三四五六七八九十]+)季$').firstMatch(clean);
+  if (seasonZhMatch != null) {
+    final n = _parseChineseSmallInt(seasonZhMatch.group(1)!);
+    if (n != null && n > 0) return 'Mùa $n';
+  }
+
+  final partNumMatch = RegExp(r'^第(\d+)部$').firstMatch(clean);
+  if (partNumMatch != null) {
+    return 'Phần ${partNumMatch.group(1)}';
+  }
+  final partZhMatch =
+      RegExp(r'^第([零〇一二两三四五六七八九十]+)部$').firstMatch(clean);
+  if (partZhMatch != null) {
+    final n = _parseChineseSmallInt(partZhMatch.group(1)!);
+    if (n != null && n > 0) return 'Phần $n';
+  }
+
+  final daysNewMatch = RegExp(r'^(\d+)天内上新$').firstMatch(clean);
+  if (daysNewMatch != null) {
+    return '${daysNewMatch.group(1)} ngày gần đây';
+  }
+
+  final totalEpMatch = RegExp(r'^全(\d+)集$').firstMatch(clean);
+  if (totalEpMatch != null) {
+    return 'Trọn bộ ${totalEpMatch.group(1)} tập';
+  }
+
+  final epMatch = RegExp(r'^(\d+)集$').firstMatch(clean);
+  if (epMatch != null) {
+    return '${epMatch.group(1)} tập';
+  }
+
+  return clean;
+}
+
+/// Việt hóa nhãn độ hot / điểm đánh giá từ ByteDance (`5837万热度` -> `5837 vạn`).
+String formatHongguoMetricText(String raw) {
+  final clean = raw.trim();
+  if (clean.isEmpty) return '';
+  return clean
+      .replaceAll('热度', '')
+      .replaceAll('人气', '')
+      .replaceAll('播放', '')
+      .replaceAll('收藏', '')
+      .replaceAll('万', ' vạn')
+      .replaceAll('亿', ' ức')
+      .replaceAll('分', ' điểm')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
 }
 
 /// 3 kho nội dung chính thức của Hồng Quả trên ByteDance App API.
@@ -300,7 +566,7 @@ enum HongguoGenreKind {
     label: 'Hoạt hình',
     shortLabel: 'Hoạt hình',
     emoji: '🎨',
-    searchTab: 19,
+    searchTab: 11,
   ),
   aiSeries(
     id: 'ai_series',
@@ -1857,7 +2123,7 @@ class HongguoDiscoveryService {
               ? ((map['tag_info'] as Map)['text'] ?? '').toString().trim()
               : '';
           final seasonLabel = tagInfo.isNotEmpty
-              ? tagInfo
+              ? translateHongguoTag(tagInfo)
               : (seasonIndex > 0 ? 'Phần $seasonIndex' : '');
           seasons.add(
             HongguoRelatedSeasonItem(
@@ -1911,126 +2177,370 @@ class HongguoDiscoveryService {
     return HongguoRelatedBundle(seasons: seasons, similarDramas: similar);
   }
 
-  /// Tìm kiếm tách biệt theo kho (`tab_type=19` cho Hoạt hình, `tab_type=11` cho Người thật/AI),
-  /// fallback sang website search nếu App API không khả dụng.
+  static Map<String, dynamic> _mergeSearchVideoMap(
+    Map<dynamic, dynamic> rawVideo,
+  ) {
+    final merged = <String, dynamic>{};
+    final rawDetail = rawVideo['video_detail'];
+    if (rawDetail is Map) {
+      rawDetail.forEach((k, val) {
+        merged[k.toString()] = val;
+      });
+    }
+    rawVideo.forEach((k, val) {
+      final key = k.toString();
+      if (key == 'video_detail' || val == null) return;
+      if (val is String && val.trim().isEmpty) return;
+      if (val is List && val.isEmpty) return;
+      merged[key] = val;
+    });
+    return merged;
+  }
+
+  /// Parse JSON phản hồi từ `/reading/bookapi/search/tab/v` (kèm hợp nhất `video_detail`,
+  /// `lynx_data` và con trỏ phân trang `passback`/`search_id`).
+  @visibleForTesting
+  HongguoBrowseResult parseSearchTabResponse(
+    String raw, {
+    HongguoGenreKind? genreFilter,
+    int requestedPage = 1,
+    HongguoSearchCursor? previousCursor,
+  }) {
+    final parsed = _parseSearchTabBundle(
+      raw,
+      requestedPage: requestedPage,
+      previousCursor: previousCursor,
+    );
+    if (parsed == null) {
+      return const HongguoBrowseResult(items: []);
+    }
+    if (genreFilter == null) {
+      return HongguoBrowseResult(
+        items: parsed.items,
+        currentPage: requestedPage,
+        totalPages:
+            parsed.nextCursor != null ? requestedPage + 1 : requestedPage,
+        totalItems: parsed.items.length,
+        nextCursor: parsed.nextCursor,
+      );
+    }
+    final filtered = parsed.items
+        .where((item) => item.sourceCategory == genreFilter.categorySlug)
+        .toList();
+    return HongguoBrowseResult(
+      items: filtered,
+      currentPage: requestedPage,
+      totalPages: parsed.nextCursor != null ? requestedPage + 1 : requestedPage,
+      totalItems: filtered.length,
+      nextCursor: parsed.nextCursor,
+    );
+  }
+
+  ({
+    List<HongguoDramaItem> items,
+    HongguoSearchCursor? nextCursor,
+  })? _parseSearchTabBundle(
+    String raw, {
+    required int requestedPage,
+    HongguoSearchCursor? previousCursor,
+  }) {
+    final dynamic root;
+    try {
+      root = jsonDecode(raw);
+    } catch (_) {
+      return null;
+    }
+    if (root is! Map || (root['code'] ?? -1) != 0) {
+      return null;
+    }
+
+    final tabs = root['search_tabs'] ??
+        (root['data'] is Map ? (root['data'] as Map)['search_tabs'] : null);
+    if (tabs is! List || tabs.isEmpty) {
+      return (items: const <HongguoDramaItem>[], nextCursor: null);
+    }
+
+    Map? targetTab;
+    for (final tab in tabs) {
+      if (tab is Map && tab['tab_type']?.toString() == '11') {
+        targetTab = tab;
+        break;
+      }
+    }
+    targetTab ??= tabs.cast<dynamic>().whereType<Map>().firstWhere(
+          (t) => t['data'] is List && (t['data'] as List).isNotEmpty,
+          orElse: () => const <dynamic, dynamic>{},
+        );
+    if (targetTab.isEmpty) {
+      return (items: const <HongguoDramaItem>[], nextCursor: null);
+    }
+
+    final rows = targetTab['data'] as List? ?? const [];
+    final seen = <String>{};
+    final items = <HongguoDramaItem>[];
+
+    void addSubCells(List<dynamic> target, dynamic rawList) {
+      if (rawList is! List) return;
+      for (final card in rawList) {
+        if (card is! Map) continue;
+        target.add(card);
+        if (card['cell_data'] is List) {
+          for (final nested in (card['cell_data'] as List)) {
+            if (nested is Map) target.add(nested);
+          }
+        }
+      }
+    }
+
+    for (final cell in rows) {
+      if (cell is! Map) continue;
+      final subCells = <dynamic>[cell];
+      if (cell['cell_data'] is List) {
+        addSubCells(subCells, cell['cell_data']);
+      }
+      final lynx = cell['lynx_data'];
+      Map? lynxMap;
+      if (lynx is String && lynx.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(lynx);
+          if (decoded is Map) lynxMap = decoded;
+        } catch (_) {}
+      } else if (lynx is Map) {
+        lynxMap = lynx;
+      }
+      if (lynxMap != null) {
+        if (lynxMap['video_data'] != null) {
+          subCells.add(lynxMap);
+        }
+        addSubCells(subCells, lynxMap['cell_data']);
+      }
+
+      for (final sub in subCells) {
+        if (sub is! Map) continue;
+        final vids = sub['video_data'];
+        final vidList = vids is List
+            ? vids
+            : (vids is Map ? <dynamic>[vids] : const <dynamic>[]);
+        for (final v in vidList) {
+          if (v is! Map) continue;
+          final merged = _mergeSearchVideoMap(v);
+          final parsed = HongguoResolver.parseDramaItemMap(merged, seen);
+          if (parsed != null) items.add(parsed);
+        }
+      }
+    }
+
+    final hasMore =
+        targetTab['has_more'] == true || targetTab['has_more'] == 1;
+    final passback = (targetTab['passback'] ?? '').toString().trim();
+    final searchId = (targetTab['search_id'] ?? '').toString().trim();
+    final parsedNextOffset =
+        int.tryParse((targetTab['next_offset'] ?? '').toString());
+    final prevOffset = previousCursor?.offset ?? ((requestedPage - 1) * 20);
+    final int effectiveNextOffset =
+        (parsedNextOffset != null && parsedNextOffset > prevOffset)
+            ? parsedNextOffset
+            : (prevOffset + max<int>(1, rows.length));
+    final effectiveSearchId =
+        searchId.isNotEmpty ? searchId : (previousCursor?.searchId ?? '');
+
+    final nextCursor = hasMore
+        ? HongguoSearchCursor(
+            offset: effectiveNextOffset,
+            passback: passback,
+            searchId: effectiveSearchId,
+            page: requestedPage + 1,
+          )
+        : null;
+
+    return (items: items, nextCursor: nextCursor);
+  }
+
+  Future<({List<HongguoDramaItem> items, HongguoSearchCursor? nextCursor})?>
+      _fetchSearchTabPage(
+    String cleanKw, {
+    required int page,
+    HongguoSearchCursor? cursor,
+  }) async {
+    final cachedDevice = await _safeGetDevice();
+    final creds = HongguoCloudAccountService.instance.state.value.credentials;
+    final useCookie = creds != null && creds.isValid;
+    final effectiveOffset = cursor?.offset ?? ((page - 1) * 20);
+    final baseQuery = <String, String>{
+      ..._baseAppParams(versionCode: '73532', versionName: '7.3.5.32'),
+      'query': cleanKw,
+      'count': '20',
+      'offset': effectiveOffset.toString(),
+      'tab_type': '11',
+      'bookshelf_search_plan': '4',
+      'use_correct': 'true',
+      'user_is_login': useCookie ? '1' : '0',
+      if (cursor != null && cursor.passback.isNotEmpty)
+        'passback': cursor.passback,
+      if (cursor != null && cursor.searchId.isNotEmpty)
+        'search_id': cursor.searchId,
+    };
+
+    const searchHosts = <String>[
+      'https://api5-normal-sinfonlinea.fqnovel.com',
+      'https://api5-normal-sinfonlineb.fqnovel.com',
+      'https://api5-normal-sinfonlinec.fqnovel.com',
+    ];
+
+    for (final host in searchHosts) {
+      try {
+        final uri = Uri.parse('$host/reading/bookapi/search/tab/v')
+            .replace(queryParameters: baseQuery);
+        final signed = HongguoSixgodSigner.signRequest(
+          url: uri.toString(),
+          body: '',
+          deviceId: cachedDevice?.deviceId,
+          installId: cachedDevice?.installId,
+          deviceToken: cachedDevice?.deviceToken,
+          includeHelios: true,
+          versionName: '7.3.5.32',
+          userAgentOverride:
+              HongguoV5Constants.appUa.replaceAll('72232', '73532'),
+        );
+        final reqHeaders = <String, String>{
+          ...signed.headers,
+          'accept': 'application/json',
+          'accept-language': 'zh-CN,zh;q=0.9',
+          'accept-encoding': 'gzip',
+          if (useCookie)
+            'cookie': creds.cookie
+          else if (cachedDevice != null &&
+              cachedDevice.cookieHeader.isNotEmpty)
+            'cookie': cachedDevice.cookieHeader,
+        };
+
+        final res = await _dio.get<String>(
+          signed.signedUrl,
+          options: Options(headers: reqHeaders),
+        );
+        final raw = res.data ?? '';
+        if (res.statusCode == 200 && raw.isNotEmpty) {
+          final bundle = _parseSearchTabBundle(
+            raw,
+            requestedPage: page,
+            previousCursor: cursor,
+          );
+          if (bundle != null) {
+            return bundle;
+          }
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// Tìm kiếm qua ByteDance Mobile App API (`/reading/bookapi/search/tab/v`, `tab_type=11`)
+  /// với hỗ trợ phân trang `passback`/`search_id`, tách kho theo `sourceCategory`,
+  /// và chỉ fallback sang website nếu toàn bộ Mobile API không khả dụng.
   Future<HongguoBrowseResult> searchByType(
     String keyword, {
     HongguoGenreKind? genreFilter,
     int page = 1,
+    HongguoSearchCursor? cursor,
   }) async {
     final cleanKw = keyword.trim();
     if (cleanKw.isEmpty) return const HongguoBrowseResult(items: []);
-    if (genreFilter == null) {
-      return HongguoResolver(dio: _dio).searchList(cleanKw, page: page);
-    }
-
-    final cachedDevice = await _safeGetDevice();
-    final tabType = genreFilter.searchTab.toString();
     final safePage = page < 1 ? 1 : page;
-    final params = <String, String>{
-      ..._baseAppParams(versionCode: '72232', versionName: '7.2.2.32'),
-      'query': cleanKw,
-      'count': '20',
-      'offset': ((safePage - 1) * 20).toString(),
-      'tab_type': tabType,
-      'bookshelf_search_plan': '4',
-      'use_correct': 'true',
-      'user_is_login': '0',
-    };
 
-    try {
-      final signedHeaders = HongguoV5Signer.signHeadersV3(
-        baseUrl:
-            'https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v',
-        extraParams: params,
-        device: cachedDevice,
-        includeHelios: true,
+    if (genreFilter == null) {
+      final firstPage = await _fetchSearchTabPage(
+        cleanKw,
+        page: safePage,
+        cursor: cursor,
       );
-      final signedUrl = signedHeaders['_signedUrl']!;
-      final reqHeaders = Map<String, String>.from(signedHeaders)
-        ..remove('_signedUrl');
-      reqHeaders['User-Agent'] = HongguoV5Constants.appUa;
-      reqHeaders['Accept'] = 'application/json';
+      if (firstPage != null) {
+        return HongguoBrowseResult(
+          items: firstPage.items,
+          currentPage: safePage,
+          totalPages: firstPage.nextCursor != null ? safePage + 1 : safePage,
+          totalItems: firstPage.items.length,
+          nextCursor: firstPage.nextCursor,
+        );
+      }
+    } else {
+      final seenStrict = <String>{};
+      final strictMatches = <HongguoDramaItem>[];
+      final seenUnknown = <String>{};
+      final unknownSourceItems = <HongguoDramaItem>[];
 
-      final res = await _dio.get<String>(
-        signedUrl,
-        options: Options(headers: reqHeaders),
-      );
-      final raw = res.data ?? '';
-      if (res.statusCode == 200 && raw.isNotEmpty) {
-        final root = jsonDecode(raw);
-        if (root is Map && (root['code'] ?? -1) == 0) {
-          final tabs = root['search_tabs'] ?? root['data']?['search_tabs'];
-          if (tabs is List) {
-            for (final tab in tabs) {
-              if (tab is! Map) continue;
-              if (tab['tab_type'].toString() != tabType) continue;
-              final rows = tab['data'] as List? ?? const [];
-              final seen = <String>{};
-              final items = <HongguoDramaItem>[];
-              for (final cell in rows) {
-                if (cell is! Map) continue;
-                final subCells = <dynamic>[cell];
-                final lynx = cell['lynx_data'];
-                if (lynx is String && lynx.trim().startsWith('{')) {
-                  try {
-                    final decoded = jsonDecode(lynx);
-                    if (decoded is Map && decoded['cell_data'] is List) {
-                      subCells.addAll(decoded['cell_data'] as List);
-                    }
-                  } catch (_) {}
-                } else if (lynx is Map && lynx['cell_data'] is List) {
-                  subCells.addAll(lynx['cell_data'] as List);
-                }
-                for (final sub in subCells) {
-                  if (sub is! Map) continue;
-                  final vids = sub['video_data'];
-                  final vidList = vids is List
-                      ? vids
-                      : (vids is Map ? <dynamic>[vids] : const <dynamic>[]);
-                  for (final v in vidList) {
-                    if (v is! Map) continue;
-                    final map = Map<String, dynamic>.from(v);
-                    final parsed = HongguoResolver.parseDramaItemMap(
-                      map,
-                      seen,
-                      inferredSourceCategory: genreFilter.categorySlug,
-                    );
-                    if (parsed != null) items.add(parsed);
-                  }
-                }
-              }
-              final hasMore = tab['has_more'] == true || tab['has_more'] == 1;
-              return HongguoBrowseResult(
-                items: items,
-                currentPage: safePage,
-                totalPages: hasMore ? safePage + 1 : safePage,
-                totalItems: items.length,
-              );
+      var curCursor = cursor;
+      var curPage = safePage;
+      HongguoSearchCursor? lastNextCursor;
+      var anySucceeded = false;
+
+      for (var hop = 0; hop < 3; hop++) {
+        final bundle = await _fetchSearchTabPage(
+          cleanKw,
+          page: curPage,
+          cursor: curCursor,
+        );
+        if (bundle == null) break;
+        anySucceeded = true;
+        lastNextCursor = bundle.nextCursor;
+
+        for (final item in bundle.items) {
+          if (item.sourceCategory == genreFilter.categorySlug) {
+            if (item.seriesId.isEmpty || seenStrict.add(item.seriesId)) {
+              strictMatches.add(item);
+            }
+          } else if (item.sourceCategory.isEmpty) {
+            if (item.seriesId.isEmpty || seenUnknown.add(item.seriesId)) {
+              unknownSourceItems.add(item);
             }
           }
         }
-      }
-    } catch (_) {}
 
-    // Website fallback filtered by target category when possible
-    final webRes = await HongguoResolver(dio: _dio).searchList(cleanKw, page: safePage);
-    if (genreFilter == HongguoGenreKind.comicSeries) {
-      final comics = webRes.items
-          .where((d) =>
-              d.sourceCategory == 'category/comic-drama' ||
-              d.sourceCategory.isEmpty)
-          .toList();
-      if (comics.isNotEmpty) {
+        if (strictMatches.length >= 8 || lastNextCursor == null) {
+          break;
+        }
+        curCursor = lastNextCursor;
+        curPage = lastNextCursor.page;
+      }
+
+      if (anySucceeded) {
+        final results = strictMatches.isNotEmpty
+            ? strictMatches
+            : (safePage == 1 ? unknownSourceItems : <HongguoDramaItem>[]);
         return HongguoBrowseResult(
-          items: comics,
-          currentPage: webRes.currentPage,
-          totalPages: webRes.totalPages,
-          totalItems: comics.length,
+          items: results,
+          currentPage: curPage,
+          totalPages: lastNextCursor != null ? curPage + 1 : curPage,
+          totalItems: results.length,
+          nextCursor: lastNextCursor,
         );
       }
     }
-    return webRes;
+
+    // Fallback sang website nếu toàn bộ ByteDance Mobile API không phản hồi
+    try {
+      final webRes = await HongguoResolver(dio: _dio).searchWebList(
+        cleanKw,
+        page: safePage,
+      );
+      if (genreFilter != null && webRes.items.isNotEmpty) {
+        final filtered = webRes.items
+            .where((d) =>
+                d.sourceCategory == genreFilter.categorySlug ||
+                d.sourceCategory.isEmpty)
+            .toList();
+        if (filtered.isNotEmpty) {
+          return HongguoBrowseResult(
+            items: filtered,
+            currentPage: webRes.currentPage,
+            totalPages: webRes.totalPages,
+            totalItems: filtered.length,
+          );
+        }
+      }
+      return webRes;
+    } catch (_) {
+      return const HongguoBrowseResult(items: []);
+    }
   }
 
   Future<HongguoDeviceInfo?> _safeGetDevice() async {

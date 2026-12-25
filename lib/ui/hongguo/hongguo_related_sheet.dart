@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../domain/ai/offline_mlkit_translator.dart';
 import '../../domain/media/hongguo/hongguo_cloud_account_service.dart';
 import '../../domain/media/hongguo/hongguo_discovery_service.dart';
 import '../../domain/media/hongguo/hongguo_similar_engine.dart';
@@ -239,26 +240,39 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
                       'Thể loại: ',
                       style: TextStyle(color: Colors.white38, fontSize: 11),
                     ),
-                    for (final tag in curTags.take(5))
-                      Container(
-                        margin: const EdgeInsets.only(right: 6),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: Colors.white12, width: 0.6),
-                        ),
-                        child: Text(
-                          HongguoSimilarEngine.getTagLabel(tag),
-                          style: const TextStyle(
+                    for (final tag in curTags.take(5)) ...[
+                      Builder(
+                        builder: (_) {
+                          final viLabel = HongguoSimilarEngine.getTagLabel(tag);
+                          const chipStyle = TextStyle(
                             color: Colors.white70,
                             fontSize: 11,
-                          ),
-                        ),
+                          );
+                          final needsFallback = widget.isTranslationEnabled &&
+                              OfflineMlKitTranslator.containsChinese(viLabel);
+                          return Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(4),
+                              border:
+                                  Border.all(color: Colors.white12, width: 0.6),
+                            ),
+                            child: needsFallback
+                                ? MlKitTranslatedText(
+                                    text: viLabel,
+                                    enabled: true,
+                                    style: chipStyle,
+                                  )
+                                : Text(viLabel, style: chipStyle),
+                          );
+                        },
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -413,6 +427,14 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
   Widget _buildSeasonCard(HongguoRelatedSeasonItem season) {
     final drama = season.drama;
     final reserved = _reservedIds.contains(drama.seriesId);
+    final localizedLabel = translateHongguoTag(season.seasonLabel);
+    final needsLabelFallback = widget.isTranslationEnabled &&
+        OfflineMlKitTranslator.containsChinese(localizedLabel);
+    const labelStyle = TextStyle(
+      color: Colors.white,
+      fontSize: 9.5,
+      fontWeight: FontWeight.bold,
+    );
     return SizedBox(
       width: 98,
       child: InkWell(
@@ -444,14 +466,18 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
                           color: Colors.black.withValues(alpha: 0.72),
                           borderRadius: BorderRadius.circular(4),
                         ),
-                        child: Text(
-                          season.seasonLabel,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
+                        child: needsLabelFallback
+                            ? MlKitTranslatedText(
+                                text: localizedLabel,
+                                enabled: true,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: labelStyle,
+                              )
+                            : Text(
+                                localizedLabel,
+                                style: labelStyle,
+                              ),
                       ),
                     ),
                   if (season.upcoming)
@@ -496,12 +522,16 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
         : (drama.tags.isNotEmpty
             ? HongguoSimilarEngine.getTagLabel(drama.tags.first)
             : '');
+    final formattedMetric = formatHongguoMetricText(drama.metricText);
     final subLine = [
-      if (drama.metricText.isNotEmpty) drama.metricText,
+      if (formattedMetric.isNotEmpty) formattedMetric,
       if (primaryTag.isNotEmpty) primaryTag,
-      if (drama.metricText.isEmpty && primaryTag.isEmpty && drama.episodeCount > 0)
+      if (formattedMetric.isEmpty && primaryTag.isEmpty && drama.episodeCount > 0)
         '${drama.episodeCount} tập',
     ].join(' · ');
+    final needsSubFallback = widget.isTranslationEnabled &&
+        OfflineMlKitTranslator.containsChinese(subLine);
+    const subStyle = TextStyle(color: Colors.white54, fontSize: 10.5);
 
     return InkWell(
       borderRadius: BorderRadius.circular(10),
@@ -547,12 +577,21 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
           _buildDramaTitle(drama.title),
           if (subLine.isNotEmpty) ...[
             const SizedBox(height: 2),
-            Text(
-              subLine,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white54, fontSize: 10.5),
-            ),
+            if (needsSubFallback)
+              MlKitTranslatedText(
+                text: subLine,
+                enabled: true,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: subStyle,
+              )
+            else
+              Text(
+                subLine,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: subStyle,
+              ),
           ],
         ],
       ),

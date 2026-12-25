@@ -123,6 +123,7 @@ class _HongguoScreenState extends State<HongguoScreen>
   List<HongguoDramaItem> _dramas = [];
   bool _isSearchMode = false;
   String _currentSearchQuery = '';
+  HongguoSearchCursor? _searchCursor;
   bool _isAiResultMode = false;
   String _aiResultLabel = '';
   bool _isTranslationEnabled = true;
@@ -511,13 +512,16 @@ class _HongguoScreenState extends State<HongguoScreen>
           if (resetCursor && !append) {
             _theaterOfficialCursor = const HongguoOfficialFeedCursor();
           }
-          final existingIds = append
-              ? _dramas.map((d) => d.seriesId).toSet()
+          final previousIds = (append || !resetCursor)
+              ? _dramas
+                    .map((d) => d.seriesId)
+                    .where((id) => id.isNotEmpty)
+                    .toSet()
               : const <String>{};
           _theaterOfficialCursor = _theaterOfficialCursor.copyWith(
             seenIds: <String>{
               ..._theaterOfficialCursor.seenIds,
-              ...existingIds,
+              ...previousIds,
             },
           );
           final officialPage = await _discoveryService
@@ -530,7 +534,7 @@ class _HongguoScreenState extends State<HongguoScreen>
                 (d) =>
                     !append ||
                     d.seriesId.isEmpty ||
-                    !existingIds.contains(d.seriesId),
+                    !previousIds.contains(d.seriesId),
               )
               .toList();
 
@@ -564,19 +568,23 @@ class _HongguoScreenState extends State<HongguoScreen>
         if (resetCursor && !append) {
           _channelCursors[kind] = null;
         }
-        final existingIds = append
-            ? _dramas.map((d) => d.seriesId).toSet()
+        final previousIds = (append || !resetCursor)
+            ? _dramas
+                  .map((d) => d.seriesId)
+                  .where((id) => id.isNotEmpty)
+                  .toSet()
             : const <String>{};
         var page = await _discoveryService.fetchDiscovery(
           sel,
           cursor: append || !resetCursor ? _channelCursors[kind] : null,
-          seenIds: existingIds,
+          seenIds: previousIds,
           useDefaultFeedSort: useDefaultSort,
         );
         if (page.items.isEmpty && _channelCursors[kind] != null && !append) {
           _channelCursors[kind] = null;
           page = await _discoveryService.fetchDiscovery(
             sel,
+            seenIds: previousIds,
             useDefaultFeedSort: useDefaultSort,
           );
         }
@@ -632,12 +640,19 @@ class _HongguoScreenState extends State<HongguoScreen>
     }
   }
 
-  Future<void> _loadNextDiscoverBatch() async {
+  Future<void> _loadNextDiscoverBatch({bool switchToDiscover = false}) async {
     HapticFeedback.mediumImpact();
-    if (_primaryTab != 'discover') {
-      setState(() => _primaryTab = 'discover');
+    if (switchToDiscover && _primaryTab != 'discover') {
+      setState(() {
+        _primaryTab = 'discover';
+        _discoverSubMode = 'feed';
+      });
+    } else if (switchToDiscover && _discoverSubMode != 'feed') {
+      setState(() => _discoverSubMode = 'feed');
     }
     _searchController.clear();
+    _searchCursor = null;
+    _currentSearchQuery = '';
     await _loadDramas(resetCursor: false, append: false);
     if (_scrollController.hasClients) {
       unawaited(
@@ -649,11 +664,15 @@ class _HongguoScreenState extends State<HongguoScreen>
       );
     }
     if (!mounted) return;
+    final channelKind = _currentChannelKind;
+    final msg = channelKind != null
+        ? 'Đã đổi ${_dramas.length} phim ${channelKind.shortLabel} đề xuất mới!'
+        : 'Đã đổi ${_dramas.length} phim đề xuất mới!';
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'Đã đổi ${_dramas.length} phim đề xuất mới!',
+          msg,
           style: const TextStyle(
             color: Colors.white,
             fontWeight: FontWeight.w600,
@@ -669,6 +688,8 @@ class _HongguoScreenState extends State<HongguoScreen>
     final text = (query ?? _searchController.text).trim();
     FocusScope.of(context).unfocus();
     if (text.isEmpty) {
+      _searchCursor = null;
+      _currentSearchQuery = '';
       await _loadDramas(resetCursor: true);
       return;
     }
@@ -678,6 +699,8 @@ class _HongguoScreenState extends State<HongguoScreen>
       return;
     }
 
+    final searchGen = ++_loadGeneration;
+    _searchCursor = null;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -691,39 +714,39 @@ class _HongguoScreenState extends State<HongguoScreen>
       try {
         final translatedQuery =
             await OfflineMlKitTranslator.translateSearchQuery(text);
+        if (!mounted || searchGen != _loadGeneration) return;
         if (translatedQuery.isNotEmpty && translatedQuery != text) {
           queryToSearch = translatedQuery;
-          if (mounted) {
-            final accent = AppThemePalette.of(context)
-                .accentFor(AppTabId.hongguo);
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Row(
-                  children: [
-                    Icon(Icons.translate_rounded, color: accent, size: 16),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Đã dịch tìm kiếm: "$text" ➔ "$translatedQuery"',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                        ),
+          final accent = AppThemePalette.of(context)
+              .accentFor(AppTabId.hongguo);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Row(
+                children: [
+                  Icon(Icons.translate_rounded, color: accent, size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Đã dịch tìm kiếm: "$text" ➔ "$translatedQuery"',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
                       ),
                     ),
-                  ],
-                ),
-                duration: const Duration(seconds: 3),
-                behavior: SnackBarBehavior.floating,
+                  ),
+                ],
               ),
-            );
-          }
+              duration: const Duration(seconds: 3),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
         }
       } catch (e) {
         debugPrint('[HongguoSearch] Lỗi dịch từ khóa: $e');
       }
     }
 
+    if (!mounted || searchGen != _loadGeneration) return;
     _currentSearchQuery = queryToSearch;
     await _loadSearchPage(1);
   }
@@ -737,6 +760,7 @@ class _HongguoScreenState extends State<HongguoScreen>
         _isLoadingMore = true;
       });
     } else if (mounted) {
+      _searchCursor = null;
       setState(() {
         _isLoading = true;
         _isLoadingMore = false;
@@ -750,25 +774,33 @@ class _HongguoScreenState extends State<HongguoScreen>
     }
 
     try {
-      final res = await HongguoDiscoveryService.instance.searchByType(
+      final res = await _discoveryService.searchByType(
         _currentSearchQuery,
         genreFilter: _searchScope,
         page: page,
+        cursor: append ? _searchCursor : null,
       );
       if (!mounted || generation != _loadGeneration) return;
+      _searchCursor = res.nextCursor;
       setState(() {
         _currentPage = res.currentPage;
         _totalPages = res.totalPages > 0 ? res.totalPages : 1;
         if (append) {
-          _appendUniqueDramas(res.items);
+          final added = _appendUniqueDramas(res.items);
+          _consecutiveEmptyAppends = added == 0
+              ? _consecutiveEmptyAppends + 1
+              : 0;
           _hasMore =
-              _currentPage < _totalPages &&
+              (res.nextCursor != null || _currentPage < _totalPages) &&
               _dramas.length < _maxInfiniteDramas &&
-              res.items.isNotEmpty;
+              _consecutiveEmptyAppends < 2 &&
+              (res.items.isNotEmpty || res.nextCursor != null);
           _isLoadingMore = false;
         } else {
           _dramas = List<HongguoDramaItem>.from(res.items);
-          _hasMore = _currentPage < _totalPages && res.items.isNotEmpty;
+          _hasMore =
+              (res.nextCursor != null || _currentPage < _totalPages) &&
+              res.items.isNotEmpty;
           _isLoading = false;
         }
       });
@@ -1482,7 +1514,10 @@ class _HongguoScreenState extends State<HongguoScreen>
                       ),
                       onPressed: () {
                         _searchController.clear();
-                        _loadDramas();
+                        _searchCursor = null;
+                        _currentSearchQuery = '';
+                        _searchScope = null;
+                        _loadDramas(resetCursor: true);
                       },
                     ),
                     InkWell(
@@ -2317,7 +2352,8 @@ class _HongguoScreenState extends State<HongguoScreen>
                       foregroundColor: onAccent,
                       elevation: 0,
                     ),
-                    onPressed: _loadNextDiscoverBatch,
+                    onPressed: () =>
+                        _loadNextDiscoverBatch(switchToDiscover: _isSearchMode),
                   ),
                 ],
               ),
@@ -2328,27 +2364,47 @@ class _HongguoScreenState extends State<HongguoScreen>
     }
 
     if (_dramas.isEmpty) {
+      final rawQuery = _searchController.text.trim();
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
           const SizedBox(height: 100),
           Center(
-            child: Text(
-              'Không tìm thấy phim phù hợp với bộ lọc này.',
-              style: TextStyle(color: palette.textMuted),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                _isSearchMode
+                    ? (rawQuery.isNotEmpty
+                          ? 'Không tìm thấy phim phù hợp cho "$rawQuery".'
+                          : 'Không tìm thấy phim phù hợp.')
+                    : 'Không tìm thấy phim phù hợp với bộ lọc này.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: palette.textMuted),
+              ),
             ),
           ),
           const SizedBox(height: 16),
           Center(
             child: ElevatedButton.icon(
-              icon: const Icon(Icons.refresh_rounded, size: 16),
-              label: const Text('Đặt lại bộ lọc'),
+              icon: Icon(
+                _isSearchMode ? Icons.close_rounded : Icons.refresh_rounded,
+                size: 16,
+              ),
+              label: Text(_isSearchMode ? 'Xóa tìm kiếm' : 'Đặt lại bộ lọc'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: accent,
                 foregroundColor: onAccent,
                 elevation: 0,
               ),
-              onPressed: _clearActiveFilters,
+              onPressed: _isSearchMode
+                  ? () {
+                      _searchController.clear();
+                      _searchCursor = null;
+                      _currentSearchQuery = '';
+                      _searchScope = null;
+                      _loadDramas(resetCursor: true);
+                    }
+                  : _clearActiveFilters,
             ),
           ),
         ],
@@ -2774,7 +2830,7 @@ class _DramaCard extends StatelessWidget {
                           const SizedBox(width: 2),
                           Flexible(
                             child: Text(
-                              drama.metricText.replaceAll('热度', '').trim(),
+                              formatHongguoMetricText(drama.metricText),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -2882,16 +2938,7 @@ class _DramaCard extends StatelessWidget {
                             color: accent.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(6),
                           ),
-                          child: Text(
-                            _formatCardSubtitle(drama),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: accent,
-                            ),
-                          ),
+                          child: _buildSubtitleText(accent),
                         ),
                       ),
                     ],
@@ -2902,6 +2949,31 @@ class _DramaCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSubtitleText(Color accent) {
+    final subtitle = _formatCardSubtitle(drama);
+    final style = TextStyle(
+      fontSize: 10,
+      fontWeight: FontWeight.w700,
+      color: accent,
+    );
+    if (isTranslationEnabled &&
+        OfflineMlKitTranslator.containsChinese(subtitle)) {
+      return MlKitTranslatedText(
+        text: subtitle,
+        enabled: true,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    return Text(
+      subtitle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
     );
   }
 
@@ -3495,6 +3567,16 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                                   children: detail.tags.take(6).map((zhTag) {
                                     final viLabel =
                                         HongguoSimilarEngine.getTagLabel(zhTag);
+                                    final tagStyle = TextStyle(
+                                      fontSize: 10.5,
+                                      color: palette.textSecondary,
+                                      fontWeight: FontWeight.w500,
+                                    );
+                                    final needsMlKitFallback =
+                                        widget.isTranslationEnabled &&
+                                        OfflineMlKitTranslator.containsChinese(
+                                          viLabel,
+                                        );
                                     return InkWell(
                                       borderRadius: BorderRadius.circular(12),
                                       onTap: widget.onSelectTag == null
@@ -3522,14 +3604,17 @@ class _EpisodeSelectorSheetState extends State<_EpisodeSelectorSheet> {
                                             width: 0.8,
                                           ),
                                         ),
-                                        child: Text(
-                                          '#$viLabel',
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            color: palette.textSecondary,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
+                                        child: needsMlKitFallback
+                                            ? MlKitTranslatedText(
+                                                text: viLabel,
+                                                enabled: true,
+                                                prefix: '#',
+                                                style: tagStyle,
+                                              )
+                                            : Text(
+                                                '#$viLabel',
+                                                style: tagStyle,
+                                              ),
                                       ),
                                     );
                                   }).toList(),

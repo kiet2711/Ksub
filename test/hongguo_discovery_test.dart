@@ -255,6 +255,115 @@ void main() {
       expect(translateHongguoTag('古言'), 'Ngôn tình cổ đại');
       expect(translateHongguoTag('现言'), 'Ngôn tình hiện đại');
       expect(translateHongguoTag('一见钟情'), 'Nhất kiến chung tình');
+      expect(translateHongguoTag('商界精英'), 'Tinh anh thương giới');
+      expect(translateHongguoTag('高糖甜蜜'), 'Siêu ngọt ngào');
+      expect(translateHongguoTag('人生转折'), 'Bước ngoặt cuộc đời');
+      expect(translateHongguoTag('第2季'), 'Mùa 2');
+      expect(translateHongguoTag('第二季'), 'Mùa 2');
+      expect(translateHongguoTag('第3部'), 'Phần 3');
+      expect(translateHongguoTag('同IP'), 'Cùng IP');
+      expect(formatHongguoMetricText('5837万热度'), '5837 vạn');
+      expect(formatHongguoMetricText('9.8分 · 1200万热度'), '9.8 điểm · 1200 vạn');
+    });
+
+    test('parseSearchTabResponse merges video_detail, parses lynx_data, cursor & filters by ecosystem', () {
+      final lynxPayload = jsonEncode({
+        'cell_data': [
+          {
+            'video_data': [
+              {
+                'series_id': '2001',
+                'title': 'Tu tiên hoạt hình',
+                'cover': 'https://img.example/comic.jpg',
+                'episode_cnt': 100,
+                'category_schema': [
+                  {'category_id': 5967, 'name': '玄幻'},
+                ],
+              },
+            ],
+          },
+          {
+            'video_data': [
+              {
+                'series_id': '2002',
+                'title': 'Đô thị người thật',
+                'cover': 'https://img.example/real.jpg',
+                'episode_cnt': 80,
+                'category_schema': [
+                  {'category_id': 5022, 'name': '都市'},
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      final raw = jsonEncode({
+        'code': 0,
+        'search_tabs': [
+          {
+            'tab_type': 11,
+            'title': '综合',
+            'has_more': true,
+            'passback': '5',
+            'search_id': 'search-xyz',
+            'next_offset': 6,
+            'data': [
+              {
+                'show_type': 369,
+                'video_data': [
+                  {
+                    'series_id': '2000',
+                    'title': 'Phim AI tổng tài',
+                    'cover': 'https://img.example/ai.jpg',
+                    'rec_text': '5837万热度',
+                    'episode_cnt': 60,
+                    'video_detail': {
+                      'series_id': '2000',
+                      'series_intro': 'Mô tả từ video_detail',
+                      'first_vid': '990001',
+                      'video_category_type': 'ai_video',
+                    },
+                  },
+                ],
+              },
+              {
+                'show_type': 611,
+                'lynx_data': lynxPayload,
+              },
+            ],
+          },
+        ],
+      });
+
+      final all = service.parseSearchTabResponse(raw);
+      expect(all.items.map((e) => e.seriesId), ['2000', '2001', '2002']);
+      expect(all.items.first.intro, 'Mô tả từ video_detail');
+      expect(all.items.first.vidList, ['990001']);
+      expect(all.items.first.metricText, '5837万热度');
+      expect(all.items.first.sourceCategory, 'category/ai-drama');
+      expect(all.nextCursor, isNotNull);
+      expect(all.nextCursor!.offset, 6);
+      expect(all.nextCursor!.passback, '5');
+      expect(all.nextCursor!.searchId, 'search-xyz');
+
+      final aiOnly = service.parseSearchTabResponse(
+        raw,
+        genreFilter: HongguoGenreKind.aiSeries,
+      );
+      expect(aiOnly.items.map((e) => e.seriesId), ['2000']);
+
+      final comicOnly = service.parseSearchTabResponse(
+        raw,
+        genreFilter: HongguoGenreKind.comicSeries,
+      );
+      expect(comicOnly.items.map((e) => e.seriesId), ['2001']);
+
+      final realOnly = service.parseSearchTabResponse(
+        raw,
+        genreFilter: HongguoGenreKind.realPlay,
+      );
+      expect(realOnly.items.map((e) => e.seriesId), ['2002']);
     });
 
     test('parseDiscoveryResponse extracts dramas, dynamic selectors & next cursor', () {
@@ -411,6 +520,7 @@ void main() {
                 'episode_cnt': 0,
                 'disable_play': true,
                 'season_index': 3,
+                'tag_info': {'text': '同IP'},
               },
               {
                 'series_id': 'disabled-play',
@@ -456,9 +566,10 @@ void main() {
 
       expect(bundle.seasons, hasLength(2));
       expect(bundle.seasons[0].drama.seriesId, 'season-2');
-      expect(bundle.seasons[0].seasonLabel, '第2季');
+      expect(bundle.seasons[0].seasonLabel, 'Mùa 2');
       expect(bundle.seasons[0].upcoming, false);
       expect(bundle.seasons[1].drama.seriesId, 'season-3');
+      expect(bundle.seasons[1].seasonLabel, 'Cùng IP');
       expect(bundle.seasons[1].upcoming, true);
 
       expect(bundle.similarDramas, hasLength(1));

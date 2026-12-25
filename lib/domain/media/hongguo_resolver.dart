@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import '../../data/repository/settings_repository.dart';
 import 'network_header_helper.dart';
 import 'hongguo_cenc_decryptor.dart';
+import 'hongguo/hongguo_discovery_service.dart';
 import 'hongguo/hongguo_local_engine.dart';
 import 'video_cache_manager.dart';
 
@@ -137,17 +138,33 @@ class HongguoDramaDetail {
   }
 }
 
+class HongguoSearchCursor {
+  final int offset;
+  final String passback;
+  final String searchId;
+  final int page;
+
+  const HongguoSearchCursor({
+    this.offset = 0,
+    this.passback = '',
+    this.searchId = '',
+    this.page = 1,
+  });
+}
+
 class HongguoBrowseResult {
   final List<HongguoDramaItem> items;
   final int currentPage;
   final int totalPages;
   final int totalItems;
+  final HongguoSearchCursor? nextCursor;
 
   const HongguoBrowseResult({
     required this.items,
     this.currentPage = 1,
     this.totalPages = 1,
     this.totalItems = 0,
+    this.nextCursor,
   });
 }
 
@@ -533,8 +550,34 @@ class HongguoResolver {
     return browseList(category: 'category/real-drama', page: 1);
   }
 
-  /// Tìm kiếm phim theo từ khóa (có phân trang từ API mới `/api/search/result`)
+  /// Tìm kiếm phim theo từ khóa (ưu tiên ByteDance Mobile App API, dự phòng web `/api/search/result`)
   Future<HongguoBrowseResult> searchList(
+    String keyword, {
+    int page = 1,
+  }) async {
+    final cleanKw = keyword.trim();
+    if (cleanKw.isEmpty) {
+      return const HongguoBrowseResult(items: []);
+    }
+
+    final safePage = page < 1 ? 1 : page;
+    if (!_hasCustomDio) {
+      try {
+        final appRes = await HongguoDiscoveryService.instance.searchByType(
+          cleanKw,
+          page: safePage,
+        );
+        if (appRes.items.isNotEmpty) {
+          return appRes;
+        }
+      } catch (_) {}
+    }
+
+    return searchWebList(cleanKw, page: safePage);
+  }
+
+  /// Tìm kiếm phim qua website hongguoduanju.com (`/api/search/result` -> `/api/search/suggestion` -> SSR)
+  Future<HongguoBrowseResult> searchWebList(
     String keyword, {
     int page = 1,
   }) async {
@@ -1990,6 +2033,7 @@ class HongguoResolver {
               raw['like_text'] ??
               raw['likeText'] ??
               raw['read_cnt_text'] ??
+              raw['rec_text'] ??
               '')
           .toString(),
     );
@@ -1998,6 +2042,17 @@ class HongguoResolver {
     var resolvedSource = inferredSourceCategory;
     if (resolvedSource.isEmpty) {
       resolvedSource = inferSourceCategoryFromIds(categoryIds, tags: tags);
+    }
+    if (resolvedSource.isEmpty) {
+      final vCat = (raw['video_category_type'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (vCat == 'ai_video' || vCat.contains('ai_dynamic_comic')) {
+        resolvedSource = 'category/ai-drama';
+      } else if (vCat.contains('comic') || vCat.contains('manga')) {
+        resolvedSource = 'category/comic-drama';
+      }
     }
 
     return HongguoDramaItem(
