@@ -425,14 +425,17 @@ void main() {
       await tester.longPress(dubbingFinder);
       await tester.pumpAndSettle();
 
-      expect(find.text('Đồng bộ Giọng Đọc AI'), findsOneWidget);
-      expect(find.text('Sớm 0,1s'), findsOneWidget);
+      expect(find.text('Đồng bộ giọng đọc'), findsOneWidget);
+      expect(find.text('-0.1s'), findsOneWidget);
+      expect(find.text('Đọc sớm hơn phụ đề'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('-0,2s'));
-      await tester.tap(find.text('-0,2s'));
+      await tester.ensureVisible(find.byKey(const Key('tts_sync_decrement')));
+      await tester.tap(find.byKey(const Key('tts_sync_decrement')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('tts_sync_decrement')));
       await tester.pump();
 
-      expect(find.text('Sớm 0,3s'), findsOneWidget);
+      expect(find.text('-0.3s'), findsOneWidget);
       expect(settings.ttsSyncOffsetMs, -300);
     },
   );

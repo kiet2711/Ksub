@@ -218,6 +218,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   // On-demand subtitling and progressive AI dubbing (Bilibili / External links)
   bool _isTranslatingOnDemand = false;
+  bool _isEditingSubtitlePosition = false;
   String _onDemandProgressMessage = '';
   double _onDemandProgressPct = 0.0;
 
@@ -7411,19 +7412,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             ),
 
           // 2b. Lớp Hộp Đen (BlackBox) và Phụ đề nổi
-          SubtitleOverlay(
-            document: _currentDocument,
-            currentPositionMs: _currentPosMs,
-            settings: _settings,
-            onDragPosition: (newPos, isLandscape) {
-              setState(() {
-                _settings.setSubtitlePosition(
-                  newPos,
-                  isLandscape: isLandscape,
-                );
-              });
-            },
-          ),
+          if (!_isEditingSubtitlePosition)
+            SubtitleOverlay(
+              document: _currentDocument,
+              currentPositionMs: _currentPosMs,
+              settings: _settings,
+              onDragPosition: (newPos, isLandscape) {
+                setState(() {
+                  _settings.setSubtitlePosition(
+                    newPos,
+                    isLandscape: isLandscape,
+                  );
+                });
+              },
+            ),
 
           // 3. Lớp chuyển đổi tập phim (Khi đang nạp tập qua mạng)
           if (_showEpisodeSwitchOverlay)
@@ -8514,6 +8516,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                         _currentDocument.isEmpty
                                         ? null
                                         : _resetSubtitleTimelineToOriginal,
+                                    onEditPositionOnVideo: () {
+                                      setState(() {
+                                        _showControls = false;
+                                        _isEditingSubtitlePosition = true;
+                                      });
+                                    },
                                   ),
                                 );
                               },
@@ -8935,6 +8943,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 child: isLandscape
                     ? _buildLandscapeDownloadBanner()
                     : _buildPortraitDownloadBanner(),
+              ),
+            ),
+
+          // 6. Chỉnh vị trí phụ đề trực tiếp trên video với phụ đề demo
+          if (_isEditingSubtitlePosition)
+            Positioned.fill(
+              child: SubtitlePositionDemoOverlay(
+                settings: _settings,
+                onPositionChanged: (newPos, isLandscape) {
+                  setState(() {
+                    _settings.setSubtitlePosition(
+                      newPos,
+                      isLandscape: isLandscape,
+                    );
+                  });
+                },
+                onDone: () {
+                  setState(() {
+                    _isEditingSubtitlePosition = false;
+                  });
+                },
               ),
             ),
         ],

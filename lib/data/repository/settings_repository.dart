@@ -163,8 +163,61 @@ class SettingsRepository {
       prefs.getStringList('custom_fonts') ?? <String>[];
   set customFonts(List<String> v) => prefs.setStringList('custom_fonts', v);
 
+  static const String subtitleBgNone = 'none';
+  static const String subtitleBgFrostedBlur = 'frosted_blur';
+  static const String subtitleBgBlackBox = 'black_box';
+  static const String subtitleBgSoftPill = 'soft_pill';
+  static const String subtitleBgBoldOutline = 'bold_outline';
+
+  static const List<String> validSubtitleBackgroundStyles = [
+    subtitleBgNone,
+    subtitleBgFrostedBlur,
+    subtitleBgBlackBox,
+    subtitleBgSoftPill,
+    subtitleBgBoldOutline,
+  ];
+
+  static const List<({String label, String hex})> subtitleColorPresets = [
+    (label: 'Trắng', hex: '#FFFFFF'),
+    (label: 'Vàng', hex: '#FFE066'),
+    (label: 'Xanh ngọc', hex: '#46DA98'),
+    (label: 'Xanh dương', hex: '#7DD3FC'),
+    (label: 'Hồng', hex: '#FDA4AF'),
+    (label: 'Cam', hex: '#FDBA74'),
+  ];
+
+  String get subtitleBackgroundStyle {
+    final stored = prefs.getString('sub_bg_style');
+    if (stored != null && validSubtitleBackgroundStyles.contains(stored)) {
+      return stored;
+    }
+    return isBlackBoxEnabled ? subtitleBgBlackBox : subtitleBgNone;
+  }
+
+  set subtitleBackgroundStyle(String v) {
+    final normalized =
+        validSubtitleBackgroundStyles.contains(v) ? v : subtitleBgNone;
+    prefs.setString('sub_bg_style', normalized);
+    prefs.setBool(
+      'blackbox_enabled',
+      normalized != subtitleBgNone && normalized != subtitleBgBoldOutline,
+    );
+  }
+
   bool get isBlackBoxEnabled => prefs.getBool('blackbox_enabled') ?? false;
-  set isBlackBoxEnabled(bool v) => prefs.setBool('blackbox_enabled', v);
+  set isBlackBoxEnabled(bool v) {
+    prefs.setBool('blackbox_enabled', v);
+    if (!v) {
+      prefs.setString('sub_bg_style', subtitleBgNone);
+    } else {
+      final current = prefs.getString('sub_bg_style');
+      if (current == null ||
+          current == subtitleBgNone ||
+          current == subtitleBgBoldOutline) {
+        prefs.setString('sub_bg_style', subtitleBgBlackBox);
+      }
+    }
+  }
 
   double get blackBoxHeight => prefs.getDouble('blackbox_height') ?? 64.0;
   set blackBoxHeight(double v) => prefs.setDouble('blackbox_height', v);

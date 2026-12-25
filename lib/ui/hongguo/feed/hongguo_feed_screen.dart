@@ -272,6 +272,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   SettingsRepository? _settings;
   String _resolverEngine = 'local';
   bool _isEditingOcrRoi = false;
+  bool _isEditingSubtitlePosition = false;
   OcrRoiRect _draftOcrRoi = OcrRoiRect.shortDramaBottom;
 
   void _startLiveOcrRoiEditor() {
@@ -3400,15 +3401,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         (_currentIndex >= 0 && _currentIndex < _feedItems.length)
         ? _feedItems[_currentIndex]
         : null;
-    final rawTiers =
-        _activeVideoInfo?.ladder?.availableQualityTiers ??
-        const <String>['1080', '720', '480', '360'];
-    final ascTiers = List<String>.from(rawTiers)
-      ..sort((a, b) => (int.tryParse(a) ?? 0).compareTo(int.tryParse(b) ?? 0));
-    final qualityOptions = <({String key, String label})>[
-      for (final t in ascTiers) (key: t, label: '${t}P'),
-      const (key: 'auto', label: 'Tự động'),
-    ];
 
     await showModalBottomSheet<void>(
       context: context,
@@ -3588,212 +3580,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                               ),
                             ],
 
-                            // 1. Tốc độ phát
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.speed_rounded,
-                                  color: Colors.white,
-                                  size: 17,
-                                ),
-                                const SizedBox(width: 8),
-                                const Text(
-                                  'Tốc độ phát',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const Spacer(),
-                                Text(
-                                  _formatPlaybackSpeed(_playbackSpeed),
-                                  style: const TextStyle(
-                                    color: AppColors.primaryEmerald,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              padding: const EdgeInsets.all(3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF15171E),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Row(
-                                children: _feedPlaybackSpeeds
-                                    .map((speed) {
-                                      final selected =
-                                          (_playbackSpeed - speed).abs() < 0.01;
-                                      return Expanded(
-                                        child: GestureDetector(
-                                          behavior: HitTestBehavior.opaque,
-                                          onTap: () async {
-                                            if (selected) return;
-                                            await _applyPlaybackSpeed(speed);
-                                            if (sheetCtx.mounted) {
-                                              setSheetState(() {});
-                                            }
-                                          },
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              vertical: 7,
-                                            ),
-                                            alignment: Alignment.center,
-                                            decoration: BoxDecoration(
-                                              color: selected
-                                                  ? AppColors.primaryEmerald
-                                                        .withValues(alpha: 0.22)
-                                                  : Colors.transparent,
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                              border: selected
-                                                  ? Border.all(
-                                                      color: AppColors
-                                                          .primaryEmerald
-                                                          .withValues(
-                                                            alpha: 0.7,
-                                                          ),
-                                                      width: 0.8,
-                                                    )
-                                                  : null,
-                                            ),
-                                            child: FittedBox(
-                                              fit: BoxFit.scaleDown,
-                                              child: Text(
-                                                _formatPlaybackSpeed(speed),
-                                                maxLines: 1,
-                                                style: TextStyle(
-                                                  color: selected
-                                                      ? AppColors.primaryEmerald
-                                                      : Colors.white70,
-                                                  fontSize: 11.5,
-                                                  fontWeight: selected
-                                                      ? FontWeight.w700
-                                                      : FontWeight.w500,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      );
-                                    })
-                                    .toList(growable: false),
-                              ),
-                            ),
-
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 10),
-                              child: Divider(height: 1, color: Colors.white10),
-                            ),
-
-                            // 2. Chất lượng phát
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.high_quality_rounded,
-                                  color: Colors.white,
-                                  size: 17,
-                                ),
-                                const SizedBox(width: 8),
-                                const Text(
-                                  'Chất lượng phát',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const Spacer(),
-                                Text(
-                                  _preferredQuality == 'auto'
-                                      ? (_activeVideoInfo
-                                                ?.selectedRendition
-                                                ?.qualityLabel ??
-                                            'Tự động')
-                                      : '${_preferredQuality}P',
-                                  style: const TextStyle(
-                                    color: AppColors.primaryEmerald,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              padding: const EdgeInsets.all(3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF15171E),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Row(
-                                children: qualityOptions
-                                    .map((opt) {
-                                      final selected =
-                                          _preferredQuality == opt.key;
-                                      return Expanded(
-                                        child: GestureDetector(
-                                          behavior: HitTestBehavior.opaque,
-                                          onTap: () async {
-                                            Navigator.of(ctx).pop();
-                                            await _selectFeedQuality(opt.key);
-                                          },
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              vertical: 7,
-                                            ),
-                                            alignment: Alignment.center,
-                                            decoration: BoxDecoration(
-                                              color: selected
-                                                  ? AppColors.primaryEmerald
-                                                        .withValues(alpha: 0.22)
-                                                  : Colors.transparent,
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                              border: selected
-                                                  ? Border.all(
-                                                      color: AppColors
-                                                          .primaryEmerald
-                                                          .withValues(
-                                                            alpha: 0.7,
-                                                          ),
-                                                      width: 0.8,
-                                                    )
-                                                  : null,
-                                            ),
-                                            child: FittedBox(
-                                              fit: BoxFit.scaleDown,
-                                              child: Text(
-                                                opt.label,
-                                                maxLines: 1,
-                                                style: TextStyle(
-                                                  color: selected
-                                                      ? AppColors.primaryEmerald
-                                                      : Colors.white70,
-                                                  fontSize: 11.5,
-                                                  fontWeight: selected
-                                                      ? FontWeight.w700
-                                                      : FontWeight.w500,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      );
-                                    })
-                                    .toList(growable: false),
-                              ),
-                            ),
-
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 10),
-                              child: Divider(height: 1, color: Colors.white10),
-                            ),
-
                             // 2b. Chế độ giải mã & phát (Local | HF+Local | HF + nút ? giải thích)
                             HongguoResolverModeSelector(
                               value: _resolverEngine,
@@ -3890,8 +3676,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                                           Flexible(
                                             child: Text(
                                               _isTranslationEnabled
-                                                  ? 'Dịch ML Kit: Bật'
-                                                  : 'Dịch ML Kit: Tắt',
+                                                  ? 'Dịch tiêu đề: Bật'
+                                                  : 'Dịch tiêu đề: Tắt',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
@@ -3947,8 +3733,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                                           Flexible(
                                             child: Text(
                                               _outsideButtonCount > 0
-                                                  ? 'Cài đặt ($_outsideButtonCount/4)'
-                                                  : 'Cài đặt',
+                                                  ? 'Hiện nút ($_outsideButtonCount/4)'
+                                                  : 'Hiện nút',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
@@ -3968,52 +3754,107 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                               ],
                             ),
                             const SizedBox(height: 8),
-                            GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () {
-                                Navigator.of(ctx).pop();
-                                _openDualVolumeSheet();
-                              },
-                              child: Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF15171E),
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: AppColors.primaryEmerald.withValues(
-                                      alpha: 0.45,
-                                    ),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: const Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      Icons.graphic_eq_rounded,
-                                      color: AppColors.primaryEmerald,
-                                      size: 16,
-                                    ),
-                                    SizedBox(width: 6),
-                                    Flexible(
-                                      child: Text(
-                                        'Âm lượng & Tinh chỉnh Giọng AI',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () {
+                                      Navigator.of(ctx).pop();
+                                      _openSubtitleControlSheet();
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 8,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF15171E),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: const Color(
+                                            0xFF8B5CF6,
+                                          ).withValues(alpha: 0.55),
+                                          width: 0.8,
                                         ),
                                       ),
+                                      child: const Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            Icons.subtitles_rounded,
+                                            color: Color(0xFF8B5CF6),
+                                            size: 16,
+                                          ),
+                                          SizedBox(width: 6),
+                                          Flexible(
+                                            child: Text(
+                                              'Phụ đề',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                  ],
+                                  ),
                                 ),
-                              ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () {
+                                      Navigator.of(ctx).pop();
+                                      _openDualVolumeSheet();
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 8,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF15171E),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: AppColors.primaryEmerald
+                                              .withValues(alpha: 0.55),
+                                          width: 0.8,
+                                        ),
+                                      ),
+                                      child: const Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            Icons.graphic_eq_rounded,
+                                            color: AppColors.primaryEmerald,
+                                            size: 16,
+                                          ),
+                                          SizedBox(width: 6),
+                                          Flexible(
+                                            child: Text(
+                                              'Âm thanh',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -4044,7 +3885,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       'capcut' => 'CapCut Free',
       _ => switch (sourceMode) {
         'ocr' => 'Gemini + OCR ($ocrShort)',
-        'gemini_audio' => 'Gemini Audio • ${quickSettings.selectedGeminiModel}',
+        'gemini_audio' => 'Gemini STT • ${quickSettings.selectedGeminiModel}',
         _ => 'Gemini + CapCut STT',
       },
     };
@@ -4148,7 +3989,26 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           ),
         ),
         if (selectedKey == 'gemini') ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
+          const Row(
+            children: [
+              Icon(
+                Icons.subtitles_outlined,
+                color: Colors.white60,
+                size: 14,
+              ),
+              SizedBox(width: 6),
+              Text(
+                'Nguồn tạo phụ đề (SRT)',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
           Container(
             padding: const EdgeInsets.all(3),
             decoration: BoxDecoration(
@@ -4158,7 +4018,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             child: Row(
               children: const [
                 (key: 'ocr', label: 'OCR Sub cứng', color: Color(0xFFFF6A00)),
-                (key: 'gemini_audio', label: 'Gemini Audio', color: Color(0xFF60A5FA)),
+                (key: 'gemini_audio', label: 'Gemini STT', color: Color(0xFF60A5FA)),
                 (key: 'capcut_stt', label: 'CapCut STT', color: Color(0xFF34D399)),
               ].map((src) {
                 final selected = sourceMode == src.key;
@@ -4234,12 +4094,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                       size: 16,
                     ),
                     const SizedBox(width: 8),
-                    Expanded(
+                    const Expanded(
                       child: Text(
-                        'Chỉnh vùng OCR trên video (${quickSettings.hongguoOcrRoi.describePercent()})',
+                        'Chỉnh vùng OCR trên video',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: Colors.white,
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -4858,6 +4718,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   /// Quay lại chế độ Khám phá (Discover Feed)
   void _handleBackNavigation() {
     HapticFeedback.lightImpact();
+    if (_isEditingSubtitlePosition) {
+      setState(() => _isEditingSubtitlePosition = false);
+      return;
+    }
     if (_isCleanMode) {
       setState(() => _isCleanMode = false);
       return;
@@ -4934,7 +4798,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   Widget build(BuildContext context) {
     return DarkCinemaScope(
       child: PopScope(
-        canPop: !_isDramaEpisodeMode && !_isLandscapeFullscreen && !_isCleanMode,
+        canPop: !_isDramaEpisodeMode &&
+            !_isLandscapeFullscreen &&
+            !_isCleanMode &&
+            !_isEditingSubtitlePosition,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _handleBackNavigation();
         },
@@ -4968,7 +4835,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                 ),
                 controller: _pageController,
                 scrollDirection: Axis.vertical,
-                physics: _isLandscapeFullscreen
+                physics: (_isLandscapeFullscreen ||
+                        _isEditingSubtitlePosition ||
+                        _isEditingOcrRoi)
                     ? const NeverScrollableScrollPhysics()
                     : const ClampingScrollPhysics(parent: PageScrollPhysics()),
                 itemCount: _feedItems.length,
@@ -5213,7 +5082,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               ),
 
             // 6. Thanh tua tiến trình dạng Scrubber (Hongguo Style)
-            if (!_isCleanMode)
+            if (!_isCleanMode && !_isEditingSubtitlePosition)
               Positioned(
                 left: _isLandscapeFullscreen
                     ? math.max(20.0, MediaQuery.of(context).padding.left + 8.0)
@@ -5281,7 +5150,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             // 7. Cử chỉ vuốt mép trái sang phải để Back (khi xem trọn bộ hoặc clean mode)
             if ((_isDramaEpisodeMode || _isCleanMode) &&
                 !_isLandscapeFullscreen &&
-                !_isEditingOcrRoi)
+                !_isEditingOcrRoi &&
+                !_isEditingSubtitlePosition)
               Positioned(
                 left: 0,
                 top: 0,
@@ -5309,6 +5179,25 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             if (_isEditingOcrRoi)
               Positioned.fill(
                 child: _buildLiveOcrRoiEditorOverlay(),
+              ),
+
+            // 9. Chỉnh vị trí phụ đề trực tiếp trên video với phụ đề demo
+            if (_isEditingSubtitlePosition && _settings != null)
+              Positioned.fill(
+                child: SubtitlePositionDemoOverlay(
+                  settings: _settings!,
+                  onPositionChanged: (newPos, isLandscape) {
+                    setState(() {
+                      _settings!.setSubtitlePosition(
+                        newPos,
+                        isLandscape: isLandscape,
+                      );
+                    });
+                  },
+                  onDone: () {
+                    setState(() => _isEditingSubtitlePosition = false);
+                  },
+                ),
               ),
           ],
         ),
@@ -5841,6 +5730,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         // Phụ đề Vietsub trực tiếp (hỗ trợ kéo vuốt tay điều chỉnh độ cao lên/xuống)
         if (isCurrent &&
             _showSubtitles &&
+            !_isEditingSubtitlePosition &&
             _settings != null &&
             _episodeDocuments.containsKey(_getVideoDocKey(item)))
           ValueListenableBuilder<int>(
@@ -5861,7 +5751,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           ),
 
         // Lớp Overlay thông tin phim và tác vụ (TikTok / Shorts Layout)
-        _buildOverlayUI(item),
+        if (!_isEditingSubtitlePosition) _buildOverlayUI(item),
       ],
     ),
     );
@@ -5910,7 +5800,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   }
 
   Widget _buildTopBar() {
-    if (_isCleanMode) {
+    if (_isCleanMode || _isEditingSubtitlePosition) {
       return const SizedBox.shrink();
     }
 
@@ -6865,32 +6755,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       },
       onLongPress: () {
         HapticFeedback.mediumImpact();
-        if (_settings != null) {
-          showModalBottomSheet(
-            context: context,
-            backgroundColor: Colors.transparent,
-            isScrollControlled: true,
-            builder: (ctx) => SubtitleControlSheet(
-              settings: _settings!,
-              onChanged: () => setState(() {}),
-              isRetranslating: _isTranslatingCurrent,
-              onRetranslateSubOnly: () {
-                _translateCurrentEpisode(
-                  enableTts: false,
-                  forceEnableSubtitles: true,
-                  forceRetranslate: true,
-                );
-              },
-              onRetranslateWithDubbing: () {
-                _translateCurrentEpisode(
-                  enableTts: true,
-                  forceEnableSubtitles: true,
-                  forceRetranslate: true,
-                );
-              },
-            ),
-          );
-        }
+        _openSubtitleControlSheet();
       },
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -8533,6 +8398,41 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         }
       }
     }
+  }
+
+  Future<void> _openSubtitleControlSheet() async {
+    final settings = _settings ?? await SettingsRepository.getInstance();
+    _settings = settings;
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => SubtitleControlSheet(
+        settings: settings,
+        onChanged: () => setState(() {}),
+        onEditPositionOnVideo: () {
+          setState(() {
+            _isEditingSubtitlePosition = true;
+          });
+        },
+        isRetranslating: _isTranslatingCurrent,
+        onRetranslateSubOnly: () {
+          _translateCurrentEpisode(
+            enableTts: false,
+            forceEnableSubtitles: true,
+            forceRetranslate: true,
+          );
+        },
+        onRetranslateWithDubbing: () {
+          _translateCurrentEpisode(
+            enableTts: true,
+            forceEnableSubtitles: true,
+            forceRetranslate: true,
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _openDualVolumeSheet() async {

@@ -1,12 +1,57 @@
 import 'package:flutter/material.dart';
 
-import '../theme/app_theme.dart';
-
 typedef VoiceToneChangedCallback = void Function({
   required double pitch,
   required double warmth,
   required double brightness,
 });
+
+/// Custom white-centered slider thumb with colored outer ring matching dark cinema UI.
+class _RingedSliderThumbShape extends SliderComponentShape {
+  final Color ringColor;
+  final double radius;
+
+  const _RingedSliderThumbShape({
+    required this.ringColor,
+    this.radius = 9.0,
+  });
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) =>
+      Size.fromRadius(radius);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final canvas = context.canvas;
+    final shadowPaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.35)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+    canvas.drawCircle(center.translate(0, 1), radius, shadowPaint);
+
+    final ringPaint = Paint()
+      ..color = ringColor
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(center, radius, ringPaint);
+
+    final innerPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(center, (radius - 2.6).clamp(2.0, radius), innerPaint);
+  }
+}
 
 class DualVolumeSheet extends StatefulWidget {
   final double originalVolume;
@@ -42,28 +87,58 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
   static const int _minSyncOffsetMs = -5000;
   static const int _maxSyncOffsetMs = 5000;
 
+  static const Color _sheetBg = Color(0xFF171921);
+  static const Color _cardBg = Color(0xFF20232E);
+  static const Color _recessedBg = Color(0xFF151720);
+  static const Color _activeSegmentBg = Color(0xFF2B3040);
+  static const Color _btnBg = Color(0xFF272B3A);
+  static const Color _mintAccent = Color(0xFF46DA98);
+  static const Color _blueAccent = Color(0xFF66B2FF);
+  static const Color _mutedText = Color(0xFF8E95A9);
+  static const Color _labelText = Color(0xFF9EA5B8);
+  static const Color _inactiveTrack = Color(0xFF323646);
+
   static const List<({String label, double pitch, double warmth, double brightness})>
       _voicePresets = [
     (label: 'Mặc định', pitch: 1.0, warmth: 0.0, brightness: 0.0),
-    (label: 'Giảm the thé', pitch: 0.94, warmth: 0.45, brightness: -0.45),
+    (label: 'Bớt the thé', pitch: 0.94, warmth: 0.45, brightness: -0.45),
     (label: 'Trầm ấm', pitch: 0.88, warmth: 0.65, brightness: -0.25),
     (label: 'Trong rõ', pitch: 1.04, warmth: -0.10, brightness: 0.40),
+  ];
+
+  static const List<({String label, int stepMs})> _syncSteps = [
+    (label: '0,1s', stepMs: 100),
+    (label: '0,5s', stepMs: 500),
+    (label: '1s', stepMs: 1000),
   ];
 
   final TextEditingController _syncOffsetController = TextEditingController();
   late double _originalVolume;
   late double _aiVolume;
+  double _lastNonZeroOriginalVolume = 0.68;
+  double _lastNonZeroAiVolume = 1.0;
+
   late double _voicePitch;
   late double _voiceWarmth;
   late double _voiceBrightness;
+
   late int _ttsSyncOffsetMs;
-  bool _isUpdatingSyncOffset = false;
+  int _syncStepMs = 100;
+  bool _showCustomSyncInput = false;
+  int? _queuedSyncOffsetMs;
+  bool _isSyncLoopRunning = false;
 
   @override
   void initState() {
     super.initState();
     _originalVolume = widget.originalVolume.clamp(0.0, 1.0);
     _aiVolume = widget.aiVolume.clamp(0.0, 1.0);
+    if (_originalVolume > 0.01) {
+      _lastNonZeroOriginalVolume = _originalVolume;
+    }
+    if (_aiVolume > 0.01) {
+      _lastNonZeroAiVolume = _aiVolume;
+    }
     _voicePitch = (widget.voicePitch ?? 1.0).clamp(0.75, 1.25);
     _voiceWarmth = (widget.voiceWarmth ?? 0.0).clamp(-1.0, 1.0);
     _voiceBrightness = (widget.voiceBrightness ?? 0.0).clamp(-1.0, 1.0);
@@ -84,9 +159,15 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.originalVolume != widget.originalVolume) {
       _originalVolume = widget.originalVolume.clamp(0.0, 1.0);
+      if (_originalVolume > 0.01) {
+        _lastNonZeroOriginalVolume = _originalVolume;
+      }
     }
     if (oldWidget.aiVolume != widget.aiVolume) {
       _aiVolume = widget.aiVolume.clamp(0.0, 1.0);
+      if (_aiVolume > 0.01) {
+        _lastNonZeroAiVolume = _aiVolume;
+      }
     }
     if (oldWidget.voicePitch != widget.voicePitch && widget.voicePitch != null) {
       _voicePitch = widget.voicePitch!.clamp(0.75, 1.25);
@@ -100,12 +181,46 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
       _voiceBrightness = widget.voiceBrightness!.clamp(-1.0, 1.0);
     }
     if (oldWidget.ttsSyncOffsetMs != widget.ttsSyncOffsetMs &&
-        widget.ttsSyncOffsetMs != null) {
+        widget.ttsSyncOffsetMs != null &&
+        !_isSyncLoopRunning &&
+        _queuedSyncOffsetMs == null) {
       _ttsSyncOffsetMs = widget.ttsSyncOffsetMs!.clamp(
         _minSyncOffsetMs,
         _maxSyncOffsetMs,
       );
     }
+  }
+
+  void _updateOriginalVolume(double val) {
+    final clamped = val.clamp(0.0, 1.0);
+    setState(() {
+      _originalVolume = clamped;
+      if (clamped > 0.01) {
+        _lastNonZeroOriginalVolume = clamped;
+      }
+    });
+    widget.onOriginalVolumeChanged(clamped);
+  }
+
+  void _updateAiVolume(double val) {
+    final clamped = val.clamp(0.0, 1.0);
+    setState(() {
+      _aiVolume = clamped;
+      if (clamped > 0.01) {
+        _lastNonZeroAiVolume = clamped;
+      }
+    });
+    widget.onAiVolumeChanged(clamped);
+  }
+
+  void _toggleOriginalMute() {
+    _updateOriginalVolume(
+      _originalVolume > 0.005 ? 0.0 : _lastNonZeroOriginalVolume,
+    );
+  }
+
+  void _toggleAiMute() {
+    _updateAiVolume(_aiVolume > 0.005 ? 0.0 : _lastNonZeroAiVolume);
   }
 
   void _updateVoiceTone({
@@ -131,240 +246,48 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
     return '$pct%';
   }
 
-  Widget _buildToneSliderRow({
-    required BuildContext context,
-    required IconData icon,
-    required String label,
-    required String valueText,
-    required double value,
-    required double min,
-    required double max,
-    required int divisions,
-    required ValueChanged<double> onChanged,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(icon, color: Colors.white70, size: 16),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              valueText,
-              style: const TextStyle(
-                color: AppTheme.primaryEmerald,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
-        ),
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            activeTrackColor: AppTheme.primaryEmerald,
-            thumbColor: AppTheme.primaryEmerald,
-            inactiveTrackColor: const Color(0xFF323444),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-          ),
-          child: Slider(
-            value: value,
-            min: min,
-            max: max,
-            divisions: divisions,
-            onChanged: onChanged,
-          ),
-        ),
-      ],
-    );
+  String _formatFixedSeconds(int absMs) {
+    final seconds = absMs / 1000.0;
+    if (absMs % 100 == 0) {
+      return seconds.toStringAsFixed(1);
+    }
+    return seconds
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
   }
 
-  Widget _buildVoiceTuningCard(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1F2029),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.cardBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.tune_rounded,
-                color: AppTheme.primaryEmerald,
-                size: 19,
-              ),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'Tinh chỉnh Giọng AI (Đỡ chói / Ấm hơn)',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: () =>
-                    _updateVoiceTone(pitch: 1.0, warmth: 0.0, brightness: 0.0),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
-                  ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                child: const Text(
-                  'Đặt lại',
-                  style: TextStyle(
-                    color: Colors.white60,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: _voicePresets.map((preset) {
-              final selected =
-                  (_voicePitch - preset.pitch).abs() < 0.015 &&
-                  (_voiceWarmth - preset.warmth).abs() < 0.03 &&
-                  (_voiceBrightness - preset.brightness).abs() < 0.03;
-              return GestureDetector(
-                onTap: () => _updateVoiceTone(
-                  pitch: preset.pitch,
-                  warmth: preset.warmth,
-                  brightness: preset.brightness,
-                ),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? AppTheme.primaryEmerald.withValues(alpha: 0.2)
-                        : const Color(0xFF282A36),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: selected
-                          ? AppTheme.primaryEmerald
-                          : Colors.white12,
-                    ),
-                  ),
-                  child: Text(
-                    preset.label,
-                    style: TextStyle(
-                      color: selected ? AppTheme.primaryEmerald : Colors.white70,
-                      fontSize: 12,
-                      fontWeight: selected ? FontWeight.bold : FontWeight.w500,
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 12),
-          _buildToneSliderRow(
-            context: context,
-            icon: Icons.height_rounded,
-            label: 'Cao độ (Pitch)',
-            valueText: '${_voicePitch.toStringAsFixed(2)}x',
-            value: _voicePitch,
-            min: 0.75,
-            max: 1.25,
-            divisions: 50,
-            onChanged: (v) => _updateVoiceTone(pitch: v),
-          ),
-          _buildToneSliderRow(
-            context: context,
-            icon: Icons.wb_sunny_outlined,
-            label: 'Độ ấm (Dày giọng)',
-            valueText: _formatSignedPct(_voiceWarmth),
-            value: _voiceWarmth,
-            min: -1.0,
-            max: 1.0,
-            divisions: 40,
-            onChanged: (v) => _updateVoiceTone(warmth: v),
-          ),
-          _buildToneSliderRow(
-            context: context,
-            icon: Icons.auto_awesome_outlined,
-            label: 'Độ sáng (Âm cao / Giảm thé)',
-            valueText: _formatSignedPct(_voiceBrightness),
-            value: _voiceBrightness,
-            min: -1.0,
-            max: 1.0,
-            divisions: 40,
-            onChanged: (v) => _updateVoiceTone(brightness: v),
-          ),
-        ],
-      ),
-    );
+  String _formatSyncOffsetDisplay(int offsetMs) {
+    if (offsetMs == 0) return '0.0s';
+    if (offsetMs > 0) return '+${_formatFixedSeconds(offsetMs)}s';
+    return '-${_formatFixedSeconds(offsetMs.abs())}s';
   }
 
-  void _updateOriginalVolume(double val) {
-    final clamped = val.clamp(0.0, 1.0);
-    setState(() => _originalVolume = clamped);
-    widget.onOriginalVolumeChanged(clamped);
-  }
-
-  void _updateAiVolume(double val) {
-    final clamped = val.clamp(0.0, 1.0);
-    setState(() => _aiVolume = clamped);
-    widget.onAiVolumeChanged(clamped);
-  }
-
-  String _formatSecondsValue(int ms) {
-    final seconds = ms / 1000.0;
-    final formatted = seconds == seconds.roundToDouble()
-        ? seconds.toStringAsFixed(0)
-        : seconds
-            .toStringAsFixed(2)
-            .replaceFirst(RegExp(r'0+$'), '')
-            .replaceFirst(RegExp(r'\.$'), '');
-    return formatted.replaceAll('.', ',');
-  }
-
-  String _formatSyncOffsetLabel(int offsetMs) {
-    if (offsetMs == 0) return '0s (Chuẩn SRT)';
-    if (offsetMs < 0) return 'Sớm ${_formatSecondsValue(offsetMs.abs())}s';
-    return 'Muộn ${_formatSecondsValue(offsetMs)}s';
+  String _syncOffsetSubtitle(int offsetMs) {
+    if (offsetMs == 0) return 'Khớp đúng phụ đề';
+    if (offsetMs > 0) return 'Đọc muộn hơn phụ đề';
+    return 'Đọc sớm hơn phụ đề';
   }
 
   Future<void> _applySyncOffsetMs(int targetOffsetMs) async {
-    final callback = widget.onTtsSyncOffsetChanged;
-    if (callback == null || _isUpdatingSyncOffset) return;
     final clamped = targetOffsetMs.clamp(_minSyncOffsetMs, _maxSyncOffsetMs);
     setState(() {
       _ttsSyncOffsetMs = clamped;
-      _isUpdatingSyncOffset = true;
     });
+    final callback = widget.onTtsSyncOffsetChanged;
+    if (callback == null) return;
+
+    _queuedSyncOffsetMs = clamped;
+    if (_isSyncLoopRunning) return;
+    _isSyncLoopRunning = true;
     try {
-      await callback(clamped);
+      while (_queuedSyncOffsetMs != null) {
+        final next = _queuedSyncOffsetMs!;
+        _queuedSyncOffsetMs = null;
+        await callback(next);
+      }
     } finally {
-      if (mounted) setState(() => _isUpdatingSyncOffset = false);
+      _isSyncLoopRunning = false;
     }
   }
 
@@ -379,360 +302,631 @@ class _DualVolumeSheetState extends State<DualVolumeSheet> {
     if (seconds == null || !seconds.isFinite) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Nhập số giây hợp lệ. Ví dụ: -0,2 hoặc 0,15.'),
+          content: Text('Nhập số giây hợp lệ. Ví dụ: 1.1 hoặc -0,3.'),
         ),
       );
       return;
     }
+    setState(() => _showCustomSyncInput = false);
     await _applySyncOffsetMs((seconds * 1000).round());
   }
 
-  Widget _buildSyncStepButton(String label, int deltaMs) {
-    final isEarlier = deltaMs < 0;
-    return OutlinedButton(
-      onPressed:
-          _isUpdatingSyncOffset ? null : () => _applySyncOffsetMs(_ttsSyncOffsetMs + deltaMs),
-      style: OutlinedButton.styleFrom(
-        foregroundColor:
-            isEarlier ? const Color(0xFF64B5F6) : AppTheme.primaryEmerald,
-        side: BorderSide(
-          color: (isEarlier ? const Color(0xFF64B5F6) : AppTheme.primaryEmerald)
-              .withValues(alpha: 0.45),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-        minimumSize: Size.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
+  SliderThemeData _buildSliderTheme(BuildContext context, Color accentColor) {
+    return SliderTheme.of(context).copyWith(
+      trackHeight: 4.5,
+      activeTrackColor: accentColor,
+      inactiveTrackColor: _inactiveTrack,
+      overlayColor: accentColor.withValues(alpha: 0.16),
+      overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+      thumbShape: _RingedSliderThumbShape(ringColor: accentColor, radius: 9.0),
+      trackShape: const RoundedRectSliderTrackShape(),
+    );
+  }
+
+  Widget _buildSingleLineSliderRow({
+    required BuildContext context,
+    required String label,
+    required String valueText,
+    required double value,
+    required double min,
+    required double max,
+    required Color accentColor,
+    required ValueChanged<double> onChanged,
+    VoidCallback? onLabelTap,
+    Key? labelTapKey,
+  }) {
+    final labelWidget = SizedBox(
+      width: 78,
       child: Text(
         label,
-        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          color: _labelText,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+    );
+    final valueWidget = SizedBox(
+      width: 50,
+      child: Text(
+        valueText,
+        textAlign: TextAlign.right,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+          fontFeatures: [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+
+    return SizedBox(
+      height: 38,
+      child: Row(
+        children: [
+          if (onLabelTap != null)
+            GestureDetector(
+              key: labelTapKey,
+              behavior: HitTestBehavior.opaque,
+              onTap: onLabelTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: labelWidget,
+              ),
+            )
+          else
+            labelWidget,
+          Expanded(
+            child: SliderTheme(
+              data: _buildSliderTheme(context, accentColor),
+              child: Slider(
+                value: value.clamp(min, max),
+                min: min,
+                max: max,
+                onChanged: onChanged,
+              ),
+            ),
+          ),
+          if (onLabelTap != null)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onLabelTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: valueWidget,
+              ),
+            )
+          else
+            valueWidget,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVolumeCard(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
+      ),
+      child: Column(
+        children: [
+          _buildSingleLineSliderRow(
+            context: context,
+            label: 'Video gốc',
+            valueText: '${(_originalVolume * 100).round()}%',
+            value: _originalVolume,
+            min: 0.0,
+            max: 1.0,
+            accentColor: _blueAccent,
+            onChanged: _updateOriginalVolume,
+            onLabelTap: _toggleOriginalMute,
+            labelTapKey: const Key('orig_vol_mute_toggle'),
+          ),
+          const SizedBox(height: 4),
+          _buildSingleLineSliderRow(
+            context: context,
+            label: 'Giọng AI',
+            valueText: '${(_aiVolume * 100).round()}%',
+            value: _aiVolume,
+            min: 0.0,
+            max: 1.0,
+            accentColor: _mintAccent,
+            onChanged: _updateAiVolume,
+            onLabelTap: _toggleAiMute,
+            labelTapKey: const Key('ai_vol_mute_toggle'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVoiceTuningCard(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      decoration: BoxDecoration(
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Chất giọng AI',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _updateVoiceTone(
+                  pitch: 1.0,
+                  warmth: 0.0,
+                  brightness: 0.0,
+                ),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Text(
+                    'Đặt lại',
+                    style: TextStyle(
+                      color: _mutedText,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: _recessedBg,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: _voicePresets.map((preset) {
+                final selected =
+                    (_voicePitch - preset.pitch).abs() < 0.015 &&
+                    (_voiceWarmth - preset.warmth).abs() < 0.03 &&
+                    (_voiceBrightness - preset.brightness).abs() < 0.03;
+                return Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _updateVoiceTone(
+                      pitch: preset.pitch,
+                      warmth: preset.warmth,
+                      brightness: preset.brightness,
+                    ),
+                    child: Container(
+                      height: 34,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected ? _activeSegmentBg : Colors.transparent,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          preset.label,
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: selected ? _mintAccent : _mutedText,
+                            fontSize: 12.5,
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          _buildSingleLineSliderRow(
+            context: context,
+            label: 'Cao độ',
+            valueText: '${_voicePitch.toStringAsFixed(2)}x',
+            value: _voicePitch,
+            min: 0.75,
+            max: 1.25,
+            accentColor: _mintAccent,
+            onChanged: (v) => _updateVoiceTone(pitch: v),
+          ),
+          const SizedBox(height: 2),
+          _buildSingleLineSliderRow(
+            context: context,
+            label: 'Độ ấm',
+            valueText: _formatSignedPct(_voiceWarmth),
+            value: _voiceWarmth,
+            min: -1.0,
+            max: 1.0,
+            accentColor: _mintAccent,
+            onChanged: (v) => _updateVoiceTone(warmth: v),
+          ),
+          const SizedBox(height: 2),
+          _buildSingleLineSliderRow(
+            context: context,
+            label: 'Độ sáng',
+            valueText: _formatSignedPct(_voiceBrightness),
+            value: _voiceBrightness,
+            min: -1.0,
+            max: 1.0,
+            accentColor: _mintAccent,
+            onChanged: (v) => _updateVoiceTone(brightness: v),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildSyncOffsetCard(BuildContext context) {
-    final statusColor = _ttsSyncOffsetMs == 0
-        ? Colors.white70
-        : (_ttsSyncOffsetMs < 0
-              ? const Color(0xFF64B5F6)
-              : AppTheme.primaryEmerald);
+    final valueColor = _ttsSyncOffsetMs == 0
+        ? Colors.white
+        : (_ttsSyncOffsetMs > 0 ? _mintAccent : _blueAccent);
+
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1F2029),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.cardBorder),
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              const Icon(
-                Icons.timer_outlined,
-                color: AppTheme.primaryEmerald,
-                size: 19,
-              ),
-              const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Đồng bộ Giọng Đọc AI',
+                  'Đồng bộ giọng đọc',
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: Colors.white,
-                    fontSize: 14,
+                    fontSize: 14.5,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  _formatSyncOffsetLabel(_ttsSyncOffsetMs),
-                  style: TextStyle(
-                    color: statusColor,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              TextButton(
-                onPressed: _isUpdatingSyncOffset || _ttsSyncOffsetMs == 0
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _ttsSyncOffsetMs == 0
                     ? null
                     : () {
                         _syncOffsetController.clear();
+                        setState(() => _showCustomSyncInput = false);
                         _applySyncOffsetMs(0);
                       },
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
-                  ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                child: const Text(
-                  'Về 0s',
-                  style: TextStyle(
-                    color: Colors.white60,
-                    fontSize: 12,
+                child: Opacity(
+                  opacity: _ttsSyncOffsetMs == 0 ? 0.45 : 1.0,
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    child: Text(
+                      'Về 0s',
+                      style: TextStyle(
+                        color: _mutedText,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          const Text(
-            'Chỉnh riêng thời điểm cất tiếng so với chữ SRT (âm = đọc sớm hơn, dương = đọc muộn hơn).',
-            style: TextStyle(color: Colors.white54, fontSize: 11.5),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _buildSyncStepButton('-0,5s', -500),
-              _buildSyncStepButton('-0,2s', -200),
-              _buildSyncStepButton('-0,1s', -100),
-              _buildSyncStepButton('+0,1s', 100),
-              _buildSyncStepButton('+0,2s', 200),
-              _buildSyncStepButton('+0,5s', 500),
-            ],
-          ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
+
+          // Main large stepper [ - ]   0.0s / Khớp đúng phụ đề   [ + ]
           Row(
             children: [
+              _buildSyncAdjustButton(
+                key: const Key('tts_sync_decrement'),
+                icon: Icons.remove_rounded,
+                enabled: _ttsSyncOffsetMs > _minSyncOffsetMs,
+                onTap: () => _applySyncOffsetMs(_ttsSyncOffsetMs - _syncStepMs),
+              ),
               Expanded(
-                child: TextField(
-                  controller: _syncOffsetController,
-                  enabled: !_isUpdatingSyncOffset,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    signed: true,
-                    decimal: true,
+                child: GestureDetector(
+                  key: const Key('tts_sync_readout'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    setState(() {
+                      _showCustomSyncInput = !_showCustomSyncInput;
+                      if (_showCustomSyncInput) {
+                        _syncOffsetController.text =
+                            (_ttsSyncOffsetMs / 1000.0).toStringAsFixed(1);
+                      }
+                    });
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _formatSyncOffsetDisplay(_ttsSyncOffsetMs),
+                          style: TextStyle(
+                            color: valueColor,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _syncOffsetSubtitle(_ttsSyncOffsetMs),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _mutedText,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: 'Mốc tùy chỉnh (giây)',
-                    hintText: '-0,2 hoặc 0,15',
-                    border: OutlineInputBorder(),
-                  ),
-                  onSubmitted: (_) => _applyCustomSyncOffset(),
                 ),
               ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed:
-                    _isUpdatingSyncOffset ? null : _applyCustomSyncOffset,
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.primaryEmerald,
-                  foregroundColor: Colors.black,
+              _buildSyncAdjustButton(
+                key: const Key('tts_sync_increment'),
+                icon: Icons.add_rounded,
+                enabled: _ttsSyncOffsetMs < _maxSyncOffsetMs,
+                onTap: () => _applySyncOffsetMs(_ttsSyncOffsetMs + _syncStepMs),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Step selector: Bước  [ 0,1s | 0,5s | 1s ]
+          Row(
+            children: [
+              const Text(
+                'Bước chỉnh',
+                style: TextStyle(
+                  color: _mutedText,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
                 ),
-                child: const Text(
-                  'Áp dụng',
-                  style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: _recessedBg,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: _syncSteps.map((step) {
+                      final selected = _syncStepMs == step.stepMs;
+                      return Expanded(
+                        child: GestureDetector(
+                          key: Key('tts_sync_step_${step.stepMs}'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => setState(() => _syncStepMs = step.stepMs),
+                          child: Container(
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? _activeSegmentBg
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              step.label,
+                              style: TextStyle(
+                                color: selected ? _mintAccent : _mutedText,
+                                fontSize: 12,
+                                fontWeight: selected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
                 ),
               ),
             ],
           ),
+
+          if (_showCustomSyncInput) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _syncOffsetController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      signed: true,
+                      decimal: true,
+                    ),
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: _recessedBg,
+                      hintText: 'Nhập giây cố định (vd: 1.1 hoặc -0,3)',
+                      hintStyle: const TextStyle(
+                        color: _mutedText,
+                        fontSize: 12,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: Colors.white12),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: Colors.white12),
+                      ),
+                    ),
+                    onSubmitted: (_) => _applyCustomSyncOffset(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _applyCustomSyncOffset,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _mintAccent,
+                    foregroundColor: const Color(0xFF0D1117),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: const Text(
+                    'Áp dụng',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildVolumeCard({
-    required BuildContext context,
+  Widget _buildSyncAdjustButton({
+    required Key key,
     required IconData icon,
-    required Color accentColor,
-    required String title,
-    required double volume,
-    required IconData mutedOrLowIcon,
-    required ValueChanged<double> onChanged,
+    required bool enabled,
+    required VoidCallback onTap,
   }) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1F2029),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.cardBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Icon(icon, color: accentColor, size: 20),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        title,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '${(volume * 100).toInt()}%',
-                style: TextStyle(
-                  color: accentColor,
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: enabled ? onTap : null,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.35,
+        child: Container(
+          width: 52,
+          height: 44,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _btnBg,
+            borderRadius: BorderRadius.circular(12),
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              IconButton(
-                icon: Icon(mutedOrLowIcon, color: Colors.white70),
-                onPressed: () {
-                  onChanged(volume > 0 ? 0.0 : 1.0);
-                },
-              ),
-              Expanded(
-                child: SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: accentColor,
-                    thumbColor: accentColor,
-                    inactiveTrackColor: const Color(0xFF323444),
-                  ),
-                  child: Slider(
-                    value: volume,
-                    onChanged: onChanged,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
+          child: Icon(icon, color: Colors.white, size: 20),
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final isLandscape =
-        MediaQuery.of(context).orientation == Orientation.landscape;
-    final maxHeight = MediaQuery.of(context).size.height * 0.92;
-
-    final originalCard = _buildVolumeCard(
-      context: context,
-      icon: Icons.volume_up,
-      accentColor: const Color(0xFF64B5F6),
-      title: 'Âm lượng Video Gốc',
-      volume: _originalVolume,
-      mutedOrLowIcon:
-          _originalVolume > 0 ? Icons.volume_down : Icons.volume_mute,
-      onChanged: _updateOriginalVolume,
-    );
-
-    final aiCard = _buildVolumeCard(
-      context: context,
-      icon: Icons.record_voice_over,
-      accentColor: AppTheme.primaryEmerald,
-      title: 'Âm lượng Giọng Đọc AI',
-      volume: _aiVolume,
-      mutedOrLowIcon: _aiVolume > 0 ? Icons.volume_down : Icons.volume_off,
-      onChanged: _updateAiVolume,
-    );
-
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final media = MediaQuery.of(context);
+    final isLandscape = media.orientation == Orientation.landscape;
+    final maxHeight = media.size.height * 0.90;
+    final bottomInset = media.viewInsets.bottom;
     final hasVoiceTone = widget.onVoiceToneChanged != null;
     final hasSyncOffset = widget.onTtsSyncOffsetChanged != null;
 
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: Container(
-          padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomInset),
-          decoration: BoxDecoration(
-            color: AppTheme.darkCard,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            border: Border.all(color: AppTheme.cardBorder),
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.graphic_eq,
-                      color: AppTheme.primaryEmerald,
-                      size: 24,
-                    ),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: Text(
-                        'Điều Khiển Âm Thanh Độc Lập',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 17,
-                          fontWeight: FontWeight.bold,
-                        ),
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      decoration: BoxDecoration(
+        color: _sheetBg,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(16, 10, 16, 20 + bottomInset),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: isLandscape ? 760 : 520),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Grabber bar
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF3E4354),
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white70),
-                      onPressed: () => Navigator.pop(context),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (isLandscape)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(child: originalCard),
-                      const SizedBox(width: 14),
-                      Expanded(child: aiCard),
-                    ],
-                  )
-                else ...[
-                  originalCard,
+                  ),
                   const SizedBox(height: 12),
-                  aiCard,
-                ],
-                if (isLandscape && hasVoiceTone && hasSyncOffset) ...[
-                  const SizedBox(height: 12),
+
+                  // Header
                   Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(child: _buildVoiceTuningCard(context)),
-                      const SizedBox(width: 14),
-                      Expanded(child: _buildSyncOffsetCard(context)),
+                      const Expanded(
+                        child: Text(
+                          'Âm thanh',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.pop(context),
+                        child: const Padding(
+                          padding: EdgeInsets.all(6),
+                          child: Icon(
+                            Icons.close_rounded,
+                            color: _mutedText,
+                            size: 22,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
-                ] else ...[
-                  if (hasVoiceTone) ...[
+                  const SizedBox(height: 14),
+
+                  _buildVolumeCard(context),
+
+                  if (isLandscape && hasVoiceTone && hasSyncOffset) ...[
                     const SizedBox(height: 12),
-                    _buildVoiceTuningCard(context),
-                  ],
-                  if (hasSyncOffset) ...[
-                    const SizedBox(height: 12),
-                    _buildSyncOffsetCard(context),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: _buildVoiceTuningCard(context)),
+                        const SizedBox(width: 12),
+                        Expanded(child: _buildSyncOffsetCard(context)),
+                      ],
+                    ),
+                  ] else ...[
+                    if (hasVoiceTone) ...[
+                      const SizedBox(height: 12),
+                      _buildVoiceTuningCard(context),
+                    ],
+                    if (hasSyncOffset) ...[
+                      const SizedBox(height: 12),
+                      _buildSyncOffsetCard(context),
+                    ],
                   ],
                 ],
-              ],
+              ),
             ),
           ),
         ),

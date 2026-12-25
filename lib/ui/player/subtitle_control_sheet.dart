@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/repository/settings_repository.dart';
 import '../theme/app_theme.dart';
+import 'subtitle_overlay.dart';
 
 class SubtitleControlSheet extends StatefulWidget {
   final SettingsRepository settings;
@@ -10,6 +11,7 @@ class SubtitleControlSheet extends StatefulWidget {
   final Future<void> Function()? onResetTimelineToOriginal;
   final VoidCallback? onRetranslateSubOnly;
   final VoidCallback? onRetranslateWithDubbing;
+  final VoidCallback? onEditPositionOnVideo;
   final bool isRetranslating;
 
   const SubtitleControlSheet({
@@ -20,6 +22,7 @@ class SubtitleControlSheet extends StatefulWidget {
     this.onResetTimelineToOriginal,
     this.onRetranslateSubOnly,
     this.onRetranslateWithDubbing,
+    this.onEditPositionOnVideo,
     this.isRetranslating = false,
   });
 
@@ -28,9 +31,49 @@ class SubtitleControlSheet extends StatefulWidget {
 }
 
 class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
+  static const Color _sheetBg = Color(0xFF171921);
+  static const Color _cardBg = Color(0xFF20232E);
+  static const Color _recessedBg = Color(0xFF151720);
+  static const Color _btnBg = Color(0xFF2A2E3D);
+  static const Color _mintAccent = Color(0xFF46DA98);
+  static const Color _mutedText = Color(0xFF8E95A9);
+  static const Color _darkOnMint = Color(0xFF0D1117);
+
+  static const List<({String style, String shortLabel, String label})>
+      _bgStyleOptions = [
+    (
+      style: SettingsRepository.subtitleBgNone,
+      shortLabel: 'Tắt',
+      label: 'Tắt',
+    ),
+    (
+      style: SettingsRepository.subtitleBgFrostedBlur,
+      shortLabel: 'Phủ mờ',
+      label: 'Phủ mờ',
+    ),
+    (
+      style: SettingsRepository.subtitleBgBlackBox,
+      shortLabel: 'Hộp đen',
+      label: 'Hộp đen',
+    ),
+    (
+      style: SettingsRepository.subtitleBgSoftPill,
+      shortLabel: 'Nền tối',
+      label: 'Nền tối',
+    ),
+    (
+      style: SettingsRepository.subtitleBgBoldOutline,
+      shortLabel: 'Viền đậm',
+      label: 'Viền đậm',
+    ),
+  ];
+
   SettingsRepository get _settings => widget.settings;
   final TextEditingController _timelineController = TextEditingController();
   bool _isShiftingTimeline = false;
+  bool _showBgPicker = false;
+  bool _showInlinePosition = false;
+  bool _showAdvanced = false;
 
   @override
   void dispose() {
@@ -41,6 +84,33 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
   void _notify() {
     setState(() {});
     widget.onChanged();
+  }
+
+  String _modeStatusSubtitle(String mode) {
+    switch (mode) {
+      case 'bilingual':
+        return 'Đang hiện song ngữ';
+      case 'original':
+        return 'Đang hiện tiếng gốc';
+      case 'off':
+      case 'none':
+        return 'Đang tắt phụ đề';
+      default:
+        return 'Đang hiện bản dịch';
+    }
+  }
+
+  String _bgStyleShortLabel(String style) {
+    for (final opt in _bgStyleOptions) {
+      if (opt.style == style) return opt.shortLabel;
+    }
+    return 'Tắt';
+  }
+
+  bool _styleSupportsOpacity(String style) {
+    return style == SettingsRepository.subtitleBgFrostedBlur ||
+        style == SettingsRepository.subtitleBgBlackBox ||
+        style == SettingsRepository.subtitleBgSoftPill;
   }
 
   Future<void> _shiftTimeline(int offsetMs) async {
@@ -56,9 +126,11 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
           : seconds.toStringAsFixed(2);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(offsetMs < 0
-              ? 'Đã cho toàn bộ phụ đề sớm hơn $value giây.'
-              : 'Đã cho toàn bộ phụ đề muộn hơn $value giây.'),
+          content: Text(
+            offsetMs < 0
+                ? 'Đã cho toàn bộ phụ đề sớm hơn $value giây.'
+                : 'Đã cho toàn bộ phụ đề muộn hơn $value giây.',
+          ),
           backgroundColor: AppTheme.primaryEmerald,
         ),
       );
@@ -123,185 +195,739 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final isLandscape =
-        MediaQuery.of(context).orientation == Orientation.landscape;
-    final maxHeight = MediaQuery.of(context).size.height * 0.92;
+    final media = MediaQuery.of(context);
+    final isLandscape = media.orientation == Orientation.landscape;
+    final maxHeight = media.size.height * 0.90;
+    final bottomInset = media.viewInsets.bottom;
 
     final hasRetranslateActions =
         widget.onRetranslateSubOnly != null ||
         widget.onRetranslateWithDubbing != null;
-    final Widget? retranslateSection = hasRetranslateActions
-        ? _buildCard(
-            title: 'Tạo Lại Phụ Đề Tập Này',
-            icon: Icons.refresh_rounded,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Bỏ qua bản phụ đề đã lưu và dịch lại tập hiện tại từ đầu.',
-                  style: TextStyle(color: Colors.white60, fontSize: 12),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (widget.onRetranslateSubOnly != null)
-                      OutlinedButton.icon(
-                        onPressed: widget.isRetranslating
+    final hasAdvancedTools =
+        _settings.customFonts.isNotEmpty ||
+        widget.onShiftTimeline != null ||
+        widget.onResetTimelineToOriginal != null;
+
+    final currentPos = _settings.getSubtitlePosition(isLandscape: isLandscape);
+    final defaultPos = SettingsRepository.defaultSubtitlePosition(
+      isLandscape: isLandscape,
+    );
+    final orientationLabel = isLandscape ? 'Ngang' : 'Dọc';
+    final isBilingual = _settings.subtitleMode == 'bilingual';
+    final currentBgStyle = _settings.subtitleBackgroundStyle;
+    final activeColorHex = _settings.subtitleColorHex.trim().toUpperCase();
+
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      decoration: BoxDecoration(
+        color: _sheetBg,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(16, 10, 16, 20 + bottomInset),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Grabber bar
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF3E4354),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Header
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Phụ đề',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.pop(context),
+                        child: const Padding(
+                          padding: EdgeInsets.all(6),
+                          child: Icon(
+                            Icons.close_rounded,
+                            color: _mutedText,
+                            size: 22,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Card 1: Làm lại tập này
+                  if (hasRetranslateActions) ...[
+                    _buildRetranslateCard(context),
+                    const SizedBox(height: 12),
+                  ],
+
+                  // Card 2: Song ngữ toggle
+                  _buildBilingualCard(isBilingual),
+                  const SizedBox(height: 12),
+
+                  // Row 3: 3 compact tiles (Cỡ chữ | Vị trí | Nền chữ)
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: _buildFontSizeTile()),
+                        const SizedBox(width: 10),
+                        Expanded(child: _buildPositionTile(currentPos)),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _buildBackgroundTile(currentBgStyle),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Inline expandable background picker
+                  if (_showBgPicker) ...[
+                    const SizedBox(height: 12),
+                    _buildBackgroundPickerCard(currentBgStyle),
+                  ],
+
+                  // Inline fallback position slider (when host doesn't provide video drag demo)
+                  if (_showInlinePosition &&
+                      widget.onEditPositionOnVideo == null) ...[
+                    const SizedBox(height: 12),
+                    _buildInlinePositionCard(
+                      currentPos: currentPos,
+                      defaultPos: defaultPos,
+                      orientationLabel: orientationLabel,
+                      isLandscape: isLandscape,
+                    ),
+                  ],
+
+                  const SizedBox(height: 12),
+
+                  // Row 4: Màu chữ strip card
+                  _buildColorPickerCard(activeColorHex),
+
+                  // Optional Advanced footer (VideoPlayerScreen timeline sync / fonts)
+                  if (hasAdvancedTools) ...[
+                    const SizedBox(height: 12),
+                    _buildAdvancedSection(),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRetranslateCard(BuildContext context) {
+    final disabled = widget.isRetranslating;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Làm lại tập này',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (disabled) ...[
+            const SizedBox(height: 4),
+            const Text(
+              'Đang dịch lại tập hiện tại...',
+              style: TextStyle(
+                color: Color(0xFFFFB74D),
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              if (widget.onRetranslateSubOnly != null)
+                Expanded(
+                  child: Opacity(
+                    opacity: disabled ? 0.45 : 1.0,
+                    child: SizedBox(
+                      height: 44,
+                      child: OutlinedButton(
+                        onPressed: disabled
                             ? null
                             : () {
                                 Navigator.pop(context);
                                 widget.onRetranslateSubOnly!();
                               },
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFF8B5CF6),
+                          backgroundColor: const Color(0xFF191C26),
+                          foregroundColor: _mintAccent,
+                          disabledForegroundColor: _mintAccent,
                           side: const BorderSide(
-                            color: Color(0xFF8B5CF6),
-                            width: 1.0,
+                            color: _mintAccent,
+                            width: 1.2,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        child: const Text(
+                          'Dịch lại',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        icon: const Icon(Icons.subtitles_rounded, size: 17),
-                        label: const Text('Sub lại (Vietsub)'),
                       ),
-                    if (widget.onRetranslateWithDubbing != null)
-                      FilledButton.icon(
-                        onPressed: widget.isRetranslating
+                    ),
+                  ),
+                ),
+              if (widget.onRetranslateSubOnly != null &&
+                  widget.onRetranslateWithDubbing != null)
+                const SizedBox(width: 10),
+              if (widget.onRetranslateWithDubbing != null)
+                Expanded(
+                  child: Opacity(
+                    opacity: disabled ? 0.45 : 1.0,
+                    child: SizedBox(
+                      height: 44,
+                      child: FilledButton(
+                        onPressed: disabled
                             ? null
                             : () {
                                 Navigator.pop(context);
                                 widget.onRetranslateWithDubbing!();
                               },
                         style: FilledButton.styleFrom(
-                          backgroundColor: AppTheme.primaryEmerald,
-                          foregroundColor: Colors.black,
+                          backgroundColor: _mintAccent,
+                          foregroundColor: _darkOnMint,
+                          disabledBackgroundColor: _mintAccent,
+                          disabledForegroundColor: _darkOnMint,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
                         ),
-                        icon: const Icon(
-                          Icons.record_voice_over_rounded,
-                          size: 17,
-                        ),
-                        label: const Text(
-                          'Sub + Lồng tiếng lại',
-                          style: TextStyle(fontWeight: FontWeight.w700),
+                        child: const Text(
+                          'Dịch + lồng tiếng',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                  ],
-                ),
-                if (widget.isRetranslating) ...[
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Đang dịch tập hiện tại...',
-                    style: TextStyle(
-                      color: Color(0xFFFFB74D),
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ],
-              ],
-            ),
-          )
-        : null;
-
-    // 1. CHẾ ĐỘ PHỤ ĐỀ
-    Widget modeSection = _buildCard(
-      title: 'Chế Độ Hiển Thị',
-      icon: Icons.subtitles,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _buildModeChip(
-                mode: 'bilingual',
-                label: 'Song ngữ',
-                icon: Icons.translate,
-              ),
-              _buildModeChip(
-                mode: 'translated',
-                label: 'Chỉ bản dịch',
-                icon: Icons.check,
-              ),
-              _buildModeChip(
-                mode: 'original',
-                label: 'Chỉ tiếng gốc',
-                icon: Icons.short_text,
-              ),
-              _buildModeChip(
-                mode: 'off',
-                label: 'Tắt phụ đề',
-                icon: Icons.visibility_off,
-              ),
+                ),
             ],
           ),
         ],
       ),
     );
+  }
 
-    // 2. CỠ CHỮ (MIN 5 - MAX 30)
-    Widget fontSizeSection = _buildCard(
-      title: 'Cỡ Chữ Phụ Đề: ${_settings.subtitleFontSize.toInt()} pt',
-      icon: Icons.format_size,
-      child: Row(
-        children: [
-          IconButton(
-            icon: const Icon(Icons.remove_circle_outline, color: Colors.white70),
-            onPressed: () {
-              _settings.subtitleFontSize =
-                  (_settings.subtitleFontSize - 1).clamp(5.0, 30.0);
-              _notify();
-            },
-          ),
-          Expanded(
-            child: SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                activeTrackColor: AppTheme.primaryEmerald,
-                thumbColor: AppTheme.primaryEmerald,
-                inactiveTrackColor: const Color(0xFF323444),
-              ),
-              child: Slider(
-                value: _settings.subtitleFontSize.clamp(5.0, 30.0),
-                min: 5.0,
-                max: 30.0,
-                onChanged: (val) {
-                  _settings.subtitleFontSize = val;
-                  _notify();
-                },
+  Widget _buildBilingualCard(bool isBilingual) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        _settings.subtitleMode = isBilingual ? 'translated' : 'bilingual';
+        _notify();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          color: _cardBg,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Song ngữ',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    _modeStatusSubtitle(_settings.subtitleMode),
+                    style: const TextStyle(
+                      color: _mutedText,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ],
               ),
             ),
+            const SizedBox(width: 12),
+            Semantics(
+              toggled: isBilingual,
+              label: 'Song ngữ',
+              child: AnimatedContainer(
+                key: const Key('subtitle_bilingual_switch'),
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                width: 48,
+                height: 28,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: isBilingual ? _mintAccent : const Color(0xFF333848),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: AnimatedAlign(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  alignment:
+                      isBilingual ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.28),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFontSizeTile() {
+    final fontSize = _settings.subtitleFontSize.clamp(5.0, 30.0);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+      decoration: BoxDecoration(
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text(
+            'Cỡ chữ',
+            style: TextStyle(
+              color: _mutedText,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+            ),
           ),
-          IconButton(
-            icon: const Icon(Icons.add_circle_outline, color: Colors.white70),
-            onPressed: () {
-              _settings.subtitleFontSize =
-                  (_settings.subtitleFontSize + 1).clamp(5.0, 30.0);
-              _notify();
-            },
+          const SizedBox(height: 10),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildStepperMiniBtn(
+                  key: const Key('sub_font_dec'),
+                  icon: Icons.remove_rounded,
+                  enabled: fontSize > 5.0,
+                  onTap: () {
+                    _settings.subtitleFontSize =
+                        (fontSize - 1.0).clamp(5.0, 30.0);
+                    _notify();
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    '${fontSize.round()}',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                _buildStepperMiniBtn(
+                  key: const Key('sub_font_inc'),
+                  icon: Icons.add_rounded,
+                  enabled: fontSize < 30.0,
+                  onTap: () {
+                    _settings.subtitleFontSize =
+                        (fontSize + 1.0).clamp(5.0, 30.0);
+                    _notify();
+                  },
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
+  }
 
-    // 3. VỊ TRÍ PHỤ ĐỀ (TÁCH RIÊNG DỌC / NGANG THEO % CHIỀU CAO MÀN HÌNH)
-    final currentPos = _settings.getSubtitlePosition(isLandscape: isLandscape);
-    final defaultPos = SettingsRepository.defaultSubtitlePosition(
-      isLandscape: isLandscape,
+  Widget _buildStepperMiniBtn({
+    required Key key,
+    required IconData icon,
+    required bool enabled,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: enabled ? onTap : null,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.35,
+        child: Container(
+          width: 26,
+          height: 26,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _btnBg,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(icon, color: Colors.white, size: 15),
+        ),
+      ),
     );
-    final orientationLabel = isLandscape ? 'Ngang' : 'Dọc';
+  }
 
-    Widget positionSection = _buildCard(
-      title: 'Vị Trí Phụ Đề ($orientationLabel): ${(currentPos * 100).round()}%',
-      icon: Icons.swap_vert,
+  Widget _buildPositionTile(double currentPos) {
+    final pct = (currentPos * 100).round();
+    final isExpanded =
+        _showInlinePosition && widget.onEditPositionOnVideo == null;
+    return GestureDetector(
+      key: const Key('sub_position_tile'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (widget.onEditPositionOnVideo != null) {
+          Navigator.pop(context);
+          widget.onEditPositionOnVideo!();
+        } else {
+          setState(() {
+            _showInlinePosition = !_showInlinePosition;
+            _showBgPicker = false;
+          });
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        decoration: BoxDecoration(
+          color: _cardBg,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isExpanded
+                ? _mintAccent.withValues(alpha: 0.7)
+                : Colors.white.withValues(alpha: 0.04),
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Vị trí',
+              style: TextStyle(
+                color: _mutedText,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 26,
+              child: Center(
+                child: Text(
+                  '$pct%',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBackgroundTile(String currentBgStyle) {
+    final isActive =
+        _showBgPicker || currentBgStyle != SettingsRepository.subtitleBgNone;
+    return GestureDetector(
+      key: const Key('sub_bg_tile'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        setState(() {
+          _showBgPicker = !_showBgPicker;
+          _showInlinePosition = false;
+        });
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        decoration: BoxDecoration(
+          color: _cardBg,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: _showBgPicker
+                ? _mintAccent.withValues(alpha: 0.75)
+                : Colors.white.withValues(alpha: 0.04),
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Nền chữ',
+              style: TextStyle(
+                color: _mutedText,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 26,
+              child: Center(
+                child: Text(
+                  _bgStyleShortLabel(currentBgStyle),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: isActive && _showBgPicker
+                        ? _mintAccent
+                        : Colors.white,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBackgroundPickerCard(String currentBgStyle) {
+    final supportsOpacity = _styleSupportsOpacity(currentBgStyle);
+    final opacity = _settings.blackBoxOpacity.clamp(0.2, 1.0);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Kiểu nền phụ đề',
+            style: TextStyle(
+              color: _mutedText,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _bgStyleOptions.map((opt) {
+              final selected = currentBgStyle == opt.style;
+              return GestureDetector(
+                onTap: () {
+                  _settings.subtitleBackgroundStyle = opt.style;
+                  _notify();
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? _mintAccent.withValues(alpha: 0.14)
+                        : _recessedBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: selected
+                          ? _mintAccent
+                          : Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                  child: Text(
+                    opt.label,
+                    style: TextStyle(
+                      color: selected ? _mintAccent : Colors.white70,
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          if (supportsOpacity) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Text(
+                  'Độ mờ',
+                  style: TextStyle(
+                    color: _mutedText,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 4,
+                      activeTrackColor: _mintAccent,
+                      inactiveTrackColor: const Color(0xFF323646),
+                      thumbColor: Colors.white,
+                      overlayColor: _mintAccent.withValues(alpha: 0.16),
+                      thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 7.5,
+                      ),
+                    ),
+                    child: Slider(
+                      value: opacity,
+                      min: 0.2,
+                      max: 1.0,
+                      onChanged: (val) {
+                        _settings.blackBoxOpacity = val;
+                        _notify();
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                SizedBox(
+                  width: 38,
+                  child: Text(
+                    '${(opacity * 100).round()}%',
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInlinePositionCard({
+    required double currentPos,
+    required double defaultPos,
+    required String orientationLabel,
+    required bool isLandscape,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+      ),
       child: Column(
         children: [
           Row(
             children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_downward, color: Color(0xFF64B5F6)),
-                tooltip: 'Hạ xuống (-5%)',
-                onPressed: () {
+              Expanded(
+                child: Text(
+                  'Vị trí ($orientationLabel): ${(currentPos * 100).round()}%',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: () {
+                  _settings.setSubtitlePosition(
+                    defaultPos,
+                    isLandscape: isLandscape,
+                  );
+                  _notify();
+                },
+                child: const Text(
+                  'Mặc định',
+                  style: TextStyle(
+                    color: _mutedText,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _buildStepperMiniBtn(
+                key: const Key('sub_pos_dec'),
+                icon: Icons.arrow_downward_rounded,
+                enabled: currentPos > 0.0,
+                onTap: () {
                   _settings.setSubtitlePosition(
                     (currentPos - 0.05).clamp(0.0, 1.0),
                     isLandscape: isLandscape,
@@ -309,18 +935,22 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
                   _notify();
                 },
               ),
+              const SizedBox(width: 6),
               Expanded(
                 child: SliderTheme(
                   data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: const Color(0xFF64B5F6),
-                    thumbColor: const Color(0xFF64B5F6),
-                    inactiveTrackColor: const Color(0xFF323444),
+                    trackHeight: 4,
+                    activeTrackColor: const Color(0xFF66B2FF),
+                    inactiveTrackColor: const Color(0xFF323646),
+                    thumbColor: Colors.white,
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 7.5,
+                    ),
                   ),
                   child: Slider(
                     value: currentPos,
                     min: 0.0,
                     max: 1.0,
-                    divisions: 100,
                     onChanged: (val) {
                       _settings.setSubtitlePosition(
                         val,
@@ -331,10 +961,12 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
                   ),
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.arrow_upward, color: Color(0xFF64B5F6)),
-                tooltip: 'Nâng lên (+5%)',
-                onPressed: () {
+              const SizedBox(width: 6),
+              _buildStepperMiniBtn(
+                key: const Key('sub_pos_inc'),
+                icon: Icons.arrow_upward_rounded,
+                enabled: currentPos < 1.0,
+                onTap: () {
                   _settings.setSubtitlePosition(
                     (currentPos + 0.05).clamp(0.0, 1.0),
                     isLandscape: isLandscape,
@@ -344,410 +976,349 @@ class _SubtitleControlSheetState extends State<SubtitleControlSheet> {
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Vuốt phụ đề để kéo (tách riêng Dọc & Ngang)',
-                  style: TextStyle(color: Colors.white54, fontSize: 11.5),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 4),
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  foregroundColor: Colors.white70,
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                icon: const Icon(Icons.refresh, size: 14),
-                label: Text(
-                  'Mặc định (${(defaultPos * 100).round()}%)',
-                  style: const TextStyle(fontSize: 11.5),
-                ),
-                onPressed: () {
-                  _settings.setSubtitlePosition(
-                    defaultPos,
-                    isLandscape: isLandscape,
-                  );
-                  _notify();
-                },
-              ),
-            ],
-          ),
         ],
-      ),
-    );
-
-    Widget timelineSection = _buildCard(
-      title: 'Đồng Bộ Thời Gian Phụ Đề',
-      icon: Icons.more_time,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Expanded(
-                child: Text(
-                  'Sớm: trừ toàn bộ mốc thời gian. Muộn: cộng toàn bộ mốc thời gian. SRT và dữ liệu giọng sẽ được lưu cùng lúc.',
-                  style: TextStyle(color: Colors.white60, fontSize: 12),
-                ),
-              ),
-              if (widget.onResetTimelineToOriginal != null) ...[
-                const SizedBox(width: 6),
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFFFFB74D),
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: const Icon(Icons.restart_alt_rounded, size: 15),
-                  label: const Text(
-                    'Về file gốc',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
-                  ),
-                  onPressed: _isShiftingTimeline ? null : _resetToOriginal,
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _buildTimelineButton('Sớm 1s', -1000),
-              _buildTimelineButton('Sớm 0,5s', -500),
-              _buildTimelineButton('Muộn 0,5s', 500),
-              _buildTimelineButton('Muộn 1s', 1000),
-              if (widget.onResetTimelineToOriginal != null)
-                OutlinedButton.icon(
-                  onPressed: _isShiftingTimeline ? null : _resetToOriginal,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFFFB74D),
-                    side: const BorderSide(color: Color(0xFFFFB74D), width: 1.0),
-                  ),
-                  icon: const Icon(Icons.restart_alt_rounded, size: 16),
-                  label: const Text('Về file gốc'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _timelineController,
-                  enabled: !_isShiftingTimeline,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    signed: true,
-                    decimal: true,
-                  ),
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: 'Số giây tùy chỉnh',
-                    hintText: '-1 hoặc 0,5',
-                    helperText: 'Âm = sớm, dương = muộn',
-                    border: OutlineInputBorder(),
-                  ),
-                  onSubmitted: (_) => _applyCustomTimelineShift(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: _isShiftingTimeline
-                    ? null
-                    : _applyCustomTimelineShift,
-                child: _isShiftingTimeline
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('Áp dụng'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-
-    // 4. HỘP ĐEN & PHÔNG CHỮ
-    Widget styleSection = _buildCard(
-      title: 'Hộp Đen Che Chữ & Phông Chữ',
-      icon: Icons.palette,
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Bật Hộp Đen Che Chữ',
-                style: TextStyle(color: Colors.white, fontSize: 14),
-              ),
-              Switch(
-                value: _settings.isBlackBoxEnabled,
-                activeThumbColor: AppTheme.primaryEmerald,
-                onChanged: (val) {
-                  _settings.isBlackBoxEnabled = val;
-                  _notify();
-                },
-              ),
-            ],
-          ),
-          if (_settings.isBlackBoxEnabled) ...[
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Text(
-                  'Độ mờ: ${(_settings.blackBoxOpacity * 100).toInt()}%',
-                  style: const TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Slider(
-                    value: _settings.blackBoxOpacity.clamp(0.0, 1.0),
-                    activeColor: AppTheme.primaryEmerald,
-                    onChanged: (val) {
-                      _settings.blackBoxOpacity = val;
-                      _notify();
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ],
-          if (_settings.customFonts.isNotEmpty) ...[
-            const Divider(color: Color(0xFF323444), height: 18),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Phông chữ:',
-                  style: TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-                DropdownButton<String>(
-                  value: _settings.selectedFontFamily.isEmpty
-                      ? ''
-                      : _settings.selectedFontFamily,
-                  dropdownColor: const Color(0xFF1F2029),
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  underline: const SizedBox.shrink(),
-                  items: [
-                    const DropdownMenuItem(
-                      value: '',
-                      child: Text('Mặc định hệ thống'),
-                    ),
-                    ..._settings.customFonts.map(
-                      (f) => DropdownMenuItem(
-                        value: f,
-                        child: Text(
-                          f.length > 20 ? '${f.substring(0, 18)}…' : f,
-                          style: TextStyle(fontFamily: f),
-                        ),
-                      ),
-                    ),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) {
-                      _settings.selectedFontFamily = val;
-                      _notify();
-                    }
-                  },
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-
-    final bottomPadding = MediaQuery.of(context).viewInsets.bottom;
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: Container(
-          padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomPadding),
-          decoration: BoxDecoration(
-            color: AppTheme.darkCard,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            border: Border.all(color: AppTheme.cardBorder),
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.closed_caption_rounded,
-                      color: AppTheme.primaryEmerald,
-                      size: 24,
-                    ),
-                    const SizedBox(width: 10),
-                    const Text(
-                      'Tùy Chỉnh Phụ Đề & Vị Trí',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white70),
-                      onPressed: () => Navigator.pop(context),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (isLandscape)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          children: [
-                            modeSection,
-                            const SizedBox(height: 10),
-                            fontSizeSection,
-                            const SizedBox(height: 10),
-                            styleSection,
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          children: [
-                            if (retranslateSection != null) ...[
-                              retranslateSection,
-                              const SizedBox(height: 10),
-                            ],
-                            positionSection,
-                            if (widget.onShiftTimeline != null ||
-                                widget.onResetTimelineToOriginal != null) ...[
-                              const SizedBox(height: 10),
-                              timelineSection,
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  )
-                else ...[
-                  if (retranslateSection != null) ...[
-                    retranslateSection,
-                    const SizedBox(height: 10),
-                  ],
-                  modeSection,
-                  const SizedBox(height: 10),
-                  fontSizeSection,
-                  const SizedBox(height: 10),
-                  positionSection,
-                  if (widget.onShiftTimeline != null ||
-                      widget.onResetTimelineToOriginal != null) ...[
-                    const SizedBox(height: 10),
-                    timelineSection,
-                  ],
-                  const SizedBox(height: 10),
-                  styleSection,
-                ],
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }
 
-  Widget _buildCard({
-    required String title,
-    required IconData icon,
-    required Widget child,
-  }) {
+  Widget _buildColorPickerCard(String activeColorHex) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF1F2029),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.cardBorder),
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
+      ),
+      child: Row(
+        children: [
+          const Text(
+            'Màu chữ',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              reverse: true,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: SettingsRepository.subtitleColorPresets.map((preset) {
+                  final presetHex = preset.hex.toUpperCase();
+                  final isSelected = activeColorHex == presetHex;
+                  final swatchColor = parseSubtitleColorHex(preset.hex);
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Tooltip(
+                      message: preset.label,
+                      child: GestureDetector(
+                        key: Key('sub_color_swatch_${preset.hex}'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          _settings.subtitleColorHex = presetHex;
+                          _notify();
+                        },
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: isSelected
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.14),
+                              width: isSelected ? 2.0 : 1.0,
+                            ),
+                          ),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: swatchColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdvancedSection() {
+    return Container(
+      decoration: BoxDecoration(
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(icon, color: AppTheme.primaryEmerald, size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _showAdvanced = !_showAdvanced),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Nâng cao',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-                ),
+                  Icon(
+                    _showAdvanced
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    color: _mutedText,
+                    size: 20,
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 8),
-          child,
+          if (_showAdvanced) ...[
+            const Divider(color: Color(0xFF2B2F3D), height: 1),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Chế độ hiển thị bổ sung cho màn hình phát chuẩn
+                  const Text(
+                    'Chế độ hiển thị khác',
+                    style: TextStyle(
+                      color: _mutedText,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _buildModePill('translated', 'Chỉ bản dịch'),
+                      _buildModePill('bilingual', 'Song ngữ'),
+                      _buildModePill('original', 'Chỉ tiếng gốc'),
+                      _buildModePill('off', 'Tắt phụ đề'),
+                    ],
+                  ),
+                  if (_settings.customFonts.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Phông chữ',
+                          style: TextStyle(color: _mutedText, fontSize: 13),
+                        ),
+                        DropdownButton<String>(
+                          value: _settings.selectedFontFamily.isEmpty
+                              ? ''
+                              : (_settings.customFonts.contains(
+                                      _settings.selectedFontFamily,
+                                    )
+                                    ? _settings.selectedFontFamily
+                                    : ''),
+                          dropdownColor: _cardBg,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                          underline: const SizedBox.shrink(),
+                          items: [
+                            const DropdownMenuItem(
+                              value: '',
+                              child: Text('Mặc định hệ thống'),
+                            ),
+                            ..._settings.customFonts.map(
+                              (f) => DropdownMenuItem(
+                                value: f,
+                                child: Text(
+                                  f.length > 20 ? '${f.substring(0, 18)}…' : f,
+                                  style: TextStyle(fontFamily: f),
+                                ),
+                              ),
+                            ),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) {
+                              _settings.selectedFontFamily = val;
+                              _notify();
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (widget.onShiftTimeline != null ||
+                      widget.onResetTimelineToOriginal != null) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Dịch thời gian phụ đề (SRT)',
+                            style: TextStyle(
+                              color: _mutedText,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (widget.onResetTimelineToOriginal != null)
+                          GestureDetector(
+                            onTap:
+                                _isShiftingTimeline ? null : _resetToOriginal,
+                            child: const Text(
+                              'Về gốc',
+                              style: TextStyle(
+                                color: Color(0xFFFFB74D),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _buildTimelineButton('-0,5s', -500),
+                        _buildTimelineButton('-0,1s', -100),
+                        _buildTimelineButton('+0,1s', 100),
+                        _buildTimelineButton('+0,5s', 500),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _timelineController,
+                            enabled: !_isShiftingTimeline,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              signed: true,
+                              decimal: true,
+                            ),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              filled: true,
+                              fillColor: _recessedBg,
+                              hintText: 'Số giây tùy chỉnh (-1 hoặc 0,5)',
+                              hintStyle: const TextStyle(
+                                color: _mutedText,
+                                fontSize: 12,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: const BorderSide(
+                                  color: Colors.white12,
+                                ),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: const BorderSide(
+                                  color: Colors.white12,
+                                ),
+                              ),
+                            ),
+                            onSubmitted: (_) => _applyCustomTimelineShift(),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: _isShiftingTimeline
+                              ? null
+                              : _applyCustomTimelineShift,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _mintAccent,
+                            foregroundColor: _darkOnMint,
+                          ),
+                          child: const Text(
+                            'Áp dụng',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildModePill(String mode, String label) {
+    final selected = _settings.subtitleMode == mode;
+    return GestureDetector(
+      onTap: () {
+        _settings.subtitleMode = mode;
+        _notify();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? _mintAccent.withValues(alpha: 0.14) : _recessedBg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? _mintAccent : Colors.white.withValues(alpha: 0.08),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? _mintAccent : Colors.white70,
+            fontSize: 12.5,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildTimelineButton(String label, int offsetMs) {
-    return OutlinedButton(
-      onPressed: _isShiftingTimeline ? null : () => _shiftTimeline(offsetMs),
-      style: OutlinedButton.styleFrom(
-        foregroundColor: offsetMs < 0
-            ? const Color(0xFF64B5F6)
-            : AppTheme.primaryEmerald,
-      ),
-      child: Text(label),
-    );
-  }
-
-  Widget _buildModeChip({
-    required String mode,
-    required String label,
-    required IconData icon,
-  }) {
-    final isSelected = _settings.subtitleMode == mode;
-    return ChoiceChip(
-      selected: isSelected,
-      showCheckmark: false,
-      avatar: Icon(
-        icon,
-        size: 16,
-        color: isSelected ? Colors.black : Colors.white70,
-      ),
-      label: Text(
-        label,
-        style: TextStyle(
-          color: isSelected ? Colors.black : Colors.white,
-          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-          fontSize: 13,
+    return GestureDetector(
+      onTap: _isShiftingTimeline ? null : () => _shiftTimeline(offsetMs),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: _recessedBg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: offsetMs < 0 ? const Color(0xFF66B2FF) : _mintAccent,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
-      selectedColor: AppTheme.primaryEmerald,
-      backgroundColor: const Color(0xFF2A2B36),
-      onSelected: (selected) {
-        if (selected) {
-          _settings.subtitleMode = mode;
-          _notify();
-        }
-      },
     );
   }
 }
