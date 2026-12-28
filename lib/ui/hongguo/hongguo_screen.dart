@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,9 +11,11 @@ import '../../data/repository/watch_later_repository.dart';
 import '../../domain/ai/offline_mlkit_translator.dart';
 import '../../domain/media/hongguo/hongguo_cloud_account_service.dart';
 import '../../domain/media/hongguo/hongguo_discovery_service.dart';
+import '../../domain/media/hongguo/hongguo_reservation_service.dart';
 import '../../domain/media/hongguo/hongguo_similar_engine.dart';
 import '../../domain/media/hongguo_resolver.dart';
 import '../../domain/media/network_header_helper.dart';
+import '../notifications/notification_center_sheet.dart';
 import '../theme/app_theme.dart';
 import '../widgets/mlkit_translated_text.dart';
 import 'feed/hongguo_feed_screen.dart';
@@ -21,17 +24,23 @@ import 'hongguo_assistant_controller.dart';
 import 'hongguo_assistant_sheet.dart';
 import 'hongguo_discovery_filter_sheet.dart';
 import 'hongguo_related_sheet.dart';
+import 'hongguo_reservation_detail_sheet.dart';
+import 'hongguo_reservations_sheet.dart';
 import 'hongguo_settings_sheet.dart';
 
 class HongguoScreen extends StatefulWidget {
   final void Function(String videoUrl, String title, int durationMs)?
   onStartTranslation;
   final HongguoDiscoveryService? discoveryService;
+  final HongguoResolver? resolver;
+  final void Function(String payloadRoute)? onNotificationNavigate;
 
   const HongguoScreen({
     super.key,
     this.onStartTranslation,
     this.discoveryService,
+    this.resolver,
+    this.onNotificationNavigate,
   });
 
   @override
@@ -60,7 +69,7 @@ class _TabFeedSnapshot {
 
 class _HongguoScreenState extends State<HongguoScreen>
     with WidgetsBindingObserver {
-  final HongguoResolver _resolver = HongguoResolver();
+  late final HongguoResolver _resolver = widget.resolver ?? HongguoResolver();
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
@@ -180,12 +189,14 @@ class _HongguoScreenState extends State<HongguoScreen>
   Future<void> _loadSettingsAndInitialData() async {
     unawaited(_loadTranslationSetting());
     try {
+      await HongguoReservationService.instance.initialize();
       await HongguoCloudAccountService.instance.initialize();
       await SettingsRepository.getInstance();
       if (!mounted) return;
       _lastCloudUserId =
           HongguoCloudAccountService.instance.state.value.credentials?.userId ??
           '';
+      unawaited(HongguoReservationService.instance.checkForReleases());
     } catch (_) {}
     if (mounted) {
       unawaited(_loadDramas(resetCursor: true));
@@ -1090,8 +1101,88 @@ class _HongguoScreenState extends State<HongguoScreen>
     );
   }
 
+  void _openReservationsSheet({int initialTabIndex = 0}) {
+    HapticFeedback.lightImpact();
+    HongguoReservationsSheet.show(
+      context,
+      isTranslationEnabled: _isTranslationEnabled,
+      resolver: _resolver,
+      initialTabIndex: initialTabIndex,
+      onOpenReleasedDrama: (drama) => _openDramaDetail(drama),
+      onNotificationNavigate: _handleNotificationPayload,
+    );
+  }
+
+  void _handleNotificationPayload(String payload) {
+    if (payload.startsWith('hongguo_series:')) {
+      final sid = payload.substring('hongguo_series:'.length).trim();
+      if (sid.isNotEmpty) {
+        unawaited(
+          _openDramaDetail(
+            HongguoDramaItem(
+              seriesId: sid,
+              title: '',
+              cover: '',
+              episodeCount: 0,
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (payload == 'hongguo_reservations') {
+      _openReservationsSheet();
+      return;
+    }
+    widget.onNotificationNavigate?.call(payload);
+  }
+
   Future<void> _openDramaDetail(HongguoDramaItem item) async {
     HapticFeedback.lightImpact();
+    final isSubscribeBoardItem =
+        !_isSearchMode &&
+        _primaryTab == 'discover' &&
+        _discoverSubMode == 'rank' &&
+        _selectedRankSlug == 'rank/subscribe-drama' &&
+        item.episodeCount <= 0 &&
+        item.vidList.isEmpty;
+    if (item.isUpcomingReservation || isSubscribeBoardItem) {
+      final currentKind = _currentChannelKind;
+      final effectiveUpcoming = item.sourceCategory.isNotEmpty
+          ? item
+          : (currentKind != null
+                ? item.copyWith(sourceCategory: currentKind.categorySlug)
+                : item);
+      await HongguoReservationDetailSheet.show(
+        context,
+        drama: effectiveUpcoming.copyWith(
+          reservationOnly: true,
+          rankType: effectiveUpcoming.rankType.isNotEmpty
+              ? effectiveUpcoming.rankType
+              : 'subscribe',
+        ),
+        isTranslationEnabled: _isTranslationEnabled,
+        onSelectTag: (zhTag, d) {
+          _applyTagFilterFromDetail(
+            zhTag,
+            HongguoDramaDetail(
+              seriesId: d.seriesId,
+              title: d.title,
+              cover: d.cover,
+              intro: d.intro,
+              totalEpisodes: 0,
+              tags: d.tags,
+              episodes: const <HongguoEpisodeItem>[],
+              sourceCategory: d.sourceCategory,
+              categoryIds: d.categoryIds,
+            ),
+          );
+        },
+        onOpenReleasedDrama: (released) => _openDramaDetail(released),
+      );
+      return;
+    }
+
     final accent = AppThemePalette.of(context).accentFor(AppTabId.hongguo);
     showDialog(
       context: context,
@@ -1122,6 +1213,21 @@ class _HongguoScreenState extends State<HongguoScreen>
       if (!mounted) return;
       Navigator.pop(context); // đóng dialog loading
       _showEpisodeBottomSheet(detail);
+    } on DioException catch (e) {
+      if (!mounted) return;
+      Navigator.pop(context);
+      if (e.response?.statusCode == 404 && item.episodeCount <= 0) {
+        await HongguoReservationDetailSheet.show(
+          context,
+          drama: item.copyWith(reservationOnly: true, rankType: 'subscribe'),
+          isTranslationEnabled: _isTranslationEnabled,
+          onOpenReleasedDrama: (released) => _openDramaDetail(released),
+        );
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Lỗi tải chi tiết phim: ${e.message ?? e}')),
+      );
     } catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
@@ -1193,6 +1299,47 @@ class _HongguoScreenState extends State<HongguoScreen>
               ),
             ),
             Divider(color: palette.border),
+            if (drama.isUpcomingReservation ||
+                (_primaryTab == 'discover' &&
+                    _discoverSubMode == 'rank' &&
+                    _selectedRankSlug == 'rank/subscribe-drama'))
+              ValueListenableBuilder<HongguoReservationState>(
+                valueListenable: HongguoReservationService.instance.state,
+                builder: (_, resState, _) {
+                  final reserved = resState.isReserved(drama.seriesId);
+                  return ListTile(
+                    leading: Icon(
+                      reserved
+                          ? Icons.event_available_rounded
+                          : Icons.notification_add_rounded,
+                      color: reserved ? const Color(0xFF10B981) : accent,
+                    ),
+                    title: Text(
+                      reserved
+                          ? 'Hủy đặt trước phim này'
+                          : 'Đặt trước & Nhắc lịch lên sóng',
+                      style: TextStyle(color: palette.textPrimary, fontSize: 14),
+                    ),
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      final result = await HongguoReservationService.instance
+                          .toggleReservation(
+                            drama.copyWith(reservationOnly: true),
+                            reserve: !reserved,
+                          );
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(result.userMessage),
+                          duration: const Duration(seconds: 2),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
             ListTile(
               leading: Icon(
                 isWl
@@ -1767,7 +1914,7 @@ class _HongguoScreenState extends State<HongguoScreen>
           borderRadius: BorderRadius.circular(12),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 8),
             decoration: BoxDecoration(
               color: isSelected
                   ? iconColor.withValues(alpha: palette.isDark ? 0.2 : 0.12)
@@ -1782,15 +1929,15 @@ class _HongguoScreenState extends State<HongguoScreen>
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(icon, size: 15, color: iconColor),
-                const SizedBox(width: 5),
+                Icon(icon, size: 14, color: iconColor),
+                const SizedBox(width: 4),
                 Flexible(
                   child: Text(
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 11.5,
                       fontWeight: isSelected
                           ? FontWeight.w800
                           : FontWeight.w700,
@@ -1814,14 +1961,14 @@ class _HongguoScreenState extends State<HongguoScreen>
             children: [
               buildPill(
                 label: _discoverSubMode == 'filter' && activeCount > 0
-                    ? 'Bộ lọc ($activeCount)'
+                    ? 'Lọc ($activeCount)'
                     : 'Bộ lọc',
                 icon: Icons.filter_alt_rounded,
                 iconColor: const Color(0xFF7C3AED),
                 isSelected: _discoverSubMode == 'filter',
                 onTap: _openFilterSheetForContext,
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               buildPill(
                 label: 'BXH',
                 icon: Icons.local_fire_department_rounded,
@@ -1829,13 +1976,29 @@ class _HongguoScreenState extends State<HongguoScreen>
                 isSelected: _discoverSubMode == 'rank',
                 onTap: () => _onSelectDiscoverSubMode('rank'),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               buildPill(
                 label: 'Phim mới',
                 icon: Icons.play_circle_filled_rounded,
                 iconColor: const Color(0xFF0EA5E9),
                 isSelected: _discoverSubMode == 'new',
                 onTap: () => _onSelectDiscoverSubMode('new'),
+              ),
+              const SizedBox(width: 6),
+              ValueListenableBuilder<HongguoReservationState>(
+                valueListenable: HongguoReservationService.instance.state,
+                builder: (_, resState, _) {
+                  final total = resState.totalCount;
+                  return buildPill(
+                    label: total > 0 ? 'Đặt trước ($total)' : 'Đặt trước',
+                    icon: Icons.event_available_rounded,
+                    iconColor: const Color(0xFF10B981),
+                    isSelected: false,
+                    onTap: () => _openReservationsSheet(
+                      initialTabIndex: total > 0 ? 0 : 2,
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -2244,6 +2407,49 @@ class _HongguoScreenState extends State<HongguoScreen>
                 ),
               ),
             ),
+          if (!_isSearchMode &&
+              !_isAiResultMode &&
+              _primaryTab == 'discover' &&
+              _discoverSubMode == 'rank' &&
+              _selectedRankSlug == 'rank/subscribe-drama') ...[
+            InkWell(
+              onTap: () => _openReservationsSheet(initialTabIndex: 0),
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: const Color(0xFF10B981).withValues(alpha: 0.45),
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.calendar_month_rounded,
+                      size: 13,
+                      color: Color(0xFF10B981),
+                    ),
+                    SizedBox(width: 4),
+                    Text(
+                      'Lịch & Đã hẹn',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF10B981),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
           if (!_isSearchMode && !_isAiResultMode)
             InkWell(
               onTap: _isLoading
@@ -2433,16 +2639,27 @@ class _HongguoScreenState extends State<HongguoScreen>
                 ),
                 delegate: SliverChildBuilderDelegate((ctx, i) {
                   final drama = _dramas[i];
-                  return _DramaCard(
-                    drama: drama,
-                    index: i + 1,
-                    isRankCategory:
-                        !_isSearchMode &&
-                        _primaryTab == 'discover' &&
-                        _discoverSubMode == 'rank',
-                    isTranslationEnabled: _isTranslationEnabled,
-                    onTap: () => _openDramaDetail(drama),
-                    onLongPress: () => _showDramaQuickMenu(drama),
+                  return ValueListenableBuilder<HongguoReservationState>(
+                    valueListenable: HongguoReservationService.instance.state,
+                    builder: (_, resState, _) {
+                      return _DramaCard(
+                        drama: drama,
+                        index: i + 1,
+                        isRankCategory:
+                            !_isSearchMode &&
+                            _primaryTab == 'discover' &&
+                            _discoverSubMode == 'rank',
+                        isUpcomingBoard:
+                            !_isSearchMode &&
+                            _primaryTab == 'discover' &&
+                            _discoverSubMode == 'rank' &&
+                            _selectedRankSlug == 'rank/subscribe-drama',
+                        isReserved: resState.isReserved(drama.seriesId),
+                        isTranslationEnabled: _isTranslationEnabled,
+                        onTap: () => _openDramaDetail(drama),
+                        onLongPress: () => _showDramaQuickMenu(drama),
+                      );
+                    },
                   );
                 }, childCount: _dramas.length),
               ),
@@ -2636,6 +2853,15 @@ class _HongguoScreenState extends State<HongguoScreen>
           else
             const Spacer(),
           const SizedBox(width: 8),
+          NotificationBellButton(
+            compact: true,
+            bordered: true,
+            onTap: () => NotificationCenterSheet.show(
+              context,
+              onNavigatePayload: _handleNotificationPayload,
+            ),
+          ),
+          const SizedBox(width: 8),
           _buildTranslateToggleButton(compact: false),
         ],
       ),
@@ -2698,6 +2924,8 @@ class _DramaCard extends StatelessWidget {
   final HongguoDramaItem drama;
   final int index;
   final bool isRankCategory;
+  final bool isUpcomingBoard;
+  final bool isReserved;
   final bool isTranslationEnabled;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
@@ -2706,6 +2934,8 @@ class _DramaCard extends StatelessWidget {
     required this.drama,
     required this.index,
     required this.isRankCategory,
+    this.isUpcomingBoard = false,
+    this.isReserved = false,
     this.isTranslationEnabled = true,
     required this.onTap,
     this.onLongPress,
@@ -2814,7 +3044,8 @@ class _DramaCard extends StatelessWidget {
                     ),
                   ),
 
-                  if (drama.metricText.trim().isNotEmpty)
+                  if (drama.metricText.trim().isNotEmpty ||
+                      drama.subscribeText.trim().isNotEmpty)
                     Positioned(
                       left: 7,
                       right: 7,
@@ -2822,15 +3053,30 @@ class _DramaCard extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(
-                            Icons.local_fire_department_rounded,
+                          Icon(
+                            (drama.isUpcomingReservation || isUpcomingBoard)
+                                ? (isReserved
+                                      ? Icons.event_available_rounded
+                                      : Icons.notifications_active_rounded)
+                                : Icons.local_fire_department_rounded,
                             size: 12,
-                            color: Color(0xFFFF7A45),
+                            color: (drama.isUpcomingReservation ||
+                                    isUpcomingBoard)
+                                ? (isReserved
+                                      ? const Color(0xFF34D399)
+                                      : const Color(0xFFFBBF24))
+                                : const Color(0xFFFF7A45),
                           ),
                           const SizedBox(width: 2),
                           Flexible(
                             child: Text(
-                              formatHongguoMetricText(drama.metricText),
+                              formatHongguoMetricText(
+                                (drama.isUpcomingReservation ||
+                                            isUpcomingBoard) &&
+                                        drama.subscribeText.trim().isNotEmpty
+                                    ? drama.subscribeText
+                                    : drama.metricText,
+                              ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -2878,8 +3124,41 @@ class _DramaCard extends StatelessWidget {
                       ),
                     ),
 
-                  // Badge số tập (Góc trên phải)
-                  if (drama.episodeCount > 0)
+                  // Badge số tập hoặc ngày dự kiến lên sóng (Góc trên phải)
+                  if (drama.isUpcomingReservation || isUpcomingBoard)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isReserved
+                              ? const Color(0xFF059669).withValues(alpha: 0.90)
+                              : Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          isReserved
+                              ? 'Đã hẹn'
+                              : (drama.expectedPublishText.isNotEmpty
+                                    ? formatHongguoExpectedPublishText(
+                                        drama.expectedPublishText,
+                                      )
+                                    : 'Sắp ra mắt'),
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.bold,
+                            color: isReserved
+                                ? Colors.white
+                                : const Color(0xFFFBBF24),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (drama.episodeCount > 0)
                     Positioned(
                       top: 6,
                       right: 6,

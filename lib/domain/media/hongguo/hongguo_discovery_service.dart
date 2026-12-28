@@ -532,7 +532,7 @@ String translateHongguoTag(String raw) {
   return clean;
 }
 
-/// Việt hóa nhãn độ hot / điểm đánh giá từ ByteDance (`5837万热度` -> `5837 vạn`).
+/// Việt hóa nhãn độ hot / điểm đánh giá / mong đợi / đặt trước từ ByteDance.
 String formatHongguoMetricText(String raw) {
   final clean = raw.trim();
   if (clean.isEmpty) return '';
@@ -540,12 +540,194 @@ String formatHongguoMetricText(String raw) {
       .replaceAll('热度', '')
       .replaceAll('人气', '')
       .replaceAll('播放', '')
-      .replaceAll('收藏', '')
+      .replaceAll('人预约', ' đặt trước')
+      .replaceAll('预约', ' đặt trước')
+      .replaceAll('期待', ' mong đợi')
+      .replaceAll('收藏', ' lưu')
       .replaceAll('万', ' vạn')
       .replaceAll('亿', ' ức')
       .replaceAll('分', ' điểm')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
+}
+
+/// Việt hóa thời gian dự kiến lên sóng (`预计1月15日上线` -> `Dự kiến 15/1`).
+String formatHongguoExpectedPublishText(String raw) {
+  final clean = raw.trim();
+  if (clean.isEmpty) return '';
+  if (clean == '敬请期待' || clean == '即将上线' || clean == '待定') {
+    return 'Sắp ra mắt';
+  }
+  final fullDateMatch =
+      RegExp(r'预计(\d{4})年(\d{1,2})月(\d{1,2})日(?:上线|上架|播出|开播)?')
+          .firstMatch(clean);
+  if (fullDateMatch != null) {
+    return 'Dự kiến ${fullDateMatch.group(3)}/${fullDateMatch.group(2)}/${fullDateMatch.group(1)}';
+  }
+  final mdMatch =
+      RegExp(r'预计(\d{1,2})月(\d{1,2})日(?:上线|上架|播出|开播)?').firstMatch(clean);
+  if (mdMatch != null) {
+    return 'Dự kiến ${mdMatch.group(2)}/${mdMatch.group(1)}';
+  }
+  final rawMdMatch =
+      RegExp(r'^(\d{1,2})月(\d{1,2})日(?:上线|上架|播出|开播)?$').firstMatch(clean);
+  if (rawMdMatch != null) {
+    return 'Ngày ${rawMdMatch.group(2)}/${rawMdMatch.group(1)}';
+  }
+  final monthMatch =
+      RegExp(r'预计(\d{1,2})月(?:上线|上架|播出|开播)?').firstMatch(clean);
+  if (monthMatch != null) {
+    return 'Dự kiến tháng ${monthMatch.group(1)}';
+  }
+  final daysMatch =
+      RegExp(r'预计(\d+)天内(?:上线|上架|播出|开播)?').firstMatch(clean);
+  if (daysMatch != null) {
+    return 'Dự kiến trong ${daysMatch.group(1)} ngày';
+  }
+  final weeksMatch =
+      RegExp(r'预计(\d+)周内(?:上线|上架|播出|开播)?').firstMatch(clean);
+  if (weeksMatch != null) {
+    return 'Dự kiến trong ${weeksMatch.group(1)} tuần';
+  }
+  final hoursMatch =
+      RegExp(r'预计(\d+)小时内(?:上线|上架|播出|开播)?').firstMatch(clean);
+  if (hoursMatch != null) {
+    return 'Dự kiến trong ${hoursMatch.group(1)} giờ';
+  }
+  if (clean.contains('今天') || clean.contains('今日')) {
+    return 'Dự kiến hôm nay';
+  }
+  if (clean.contains('明天') || clean.contains('明日')) {
+    return 'Dự kiến ngày mai';
+  }
+  return clean
+      .replaceAll('预计', 'Dự kiến ')
+      .replaceAll('上线', ' ra mắt')
+      .replaceAll('上架', ' ra mắt')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+enum HongguoReleaseBucket {
+  soon, // <= 7 ngày (hoặc "trong 3 ngày", "trong 1 tuần", hôm nay, ngày mai)
+  thisMonth, // trong 30 ngày / cùng tháng
+  later, // tháng sau trở đi
+  tba, // chưa rõ ngày ("敬请期待")
+}
+
+/// Phân tích ngày dự kiến ra mắt từ text tiếng Trung của Hồng Quả để xếp lịch & nhắc nhở.
+({DateTime? date, HongguoReleaseBucket bucket}) parseHongguoExpectedRelease(
+  String raw, {
+  DateTime? now,
+}) {
+  final ref = now ?? DateTime.now();
+  final today = DateTime(ref.year, ref.month, ref.day);
+  final clean = raw.trim();
+  if (clean.isEmpty || clean == '敬请期待' || clean == '即将上线' || clean == '待定') {
+    return (date: null, bucket: HongguoReleaseBucket.tba);
+  }
+  if (clean.contains('今天') || clean.contains('今日')) {
+    return (date: today, bucket: HongguoReleaseBucket.soon);
+  }
+  if (clean.contains('明天') || clean.contains('明日')) {
+    return (
+      date: today.add(const Duration(days: 1)),
+      bucket: HongguoReleaseBucket.soon,
+    );
+  }
+  final hoursMatch =
+      RegExp(r'(\d+)小时内').firstMatch(clean);
+  if (hoursMatch != null) {
+    final hours = int.tryParse(hoursMatch.group(1)!) ?? 24;
+    return (
+      date: ref.add(Duration(hours: hours)),
+      bucket: HongguoReleaseBucket.soon,
+    );
+  }
+  final daysMatch = RegExp(r'(\d+)天内').firstMatch(clean);
+  if (daysMatch != null) {
+    final days = int.tryParse(daysMatch.group(1)!) ?? 3;
+    return (
+      date: today.add(Duration(days: days)),
+      bucket: days <= 7
+          ? HongguoReleaseBucket.soon
+          : (days <= 31
+                ? HongguoReleaseBucket.thisMonth
+                : HongguoReleaseBucket.later),
+    );
+  }
+  final weeksMatch = RegExp(r'(\d+)周内').firstMatch(clean);
+  if (weeksMatch != null) {
+    final weeks = int.tryParse(weeksMatch.group(1)!) ?? 1;
+    final days = weeks * 7;
+    return (
+      date: today.add(Duration(days: days)),
+      bucket: days <= 7
+          ? HongguoReleaseBucket.soon
+          : (days <= 31
+                ? HongguoReleaseBucket.thisMonth
+                : HongguoReleaseBucket.later),
+    );
+  }
+  final fullDateMatch =
+      RegExp(r'(\d{4})年(\d{1,2})月(\d{1,2})日').firstMatch(clean);
+  if (fullDateMatch != null) {
+    final y = int.tryParse(fullDateMatch.group(1)!);
+    final m = int.tryParse(fullDateMatch.group(2)!);
+    final d = int.tryParse(fullDateMatch.group(3)!);
+    if (y != null && m != null && d != null && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      final parsed = DateTime(y, m, d);
+      final diff = parsed.difference(today).inDays;
+      final bucket = diff <= 7
+          ? HongguoReleaseBucket.soon
+          : (diff <= 31
+                ? HongguoReleaseBucket.thisMonth
+                : HongguoReleaseBucket.later);
+      return (date: parsed, bucket: bucket);
+    }
+  }
+  final mdMatch = RegExp(r'(\d{1,2})月(\d{1,2})日').firstMatch(clean);
+  if (mdMatch != null) {
+    final m = int.tryParse(mdMatch.group(1)!);
+    final d = int.tryParse(mdMatch.group(2)!);
+    if (m != null && d != null && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      var y = ref.year;
+      if (ref.month >= 11 && m <= 2) {
+        y += 1;
+      } else if (ref.month <= 2 && m >= 11) {
+        y -= 1;
+      }
+      final parsed = DateTime(y, m, d);
+      final diff = parsed.difference(today).inDays;
+      final bucket = diff <= 7
+          ? HongguoReleaseBucket.soon
+          : (diff <= 31
+                ? HongguoReleaseBucket.thisMonth
+                : HongguoReleaseBucket.later);
+      return (date: parsed, bucket: bucket);
+    }
+  }
+  final monthMatch = RegExp(r'预计(\d{1,2})月').firstMatch(clean);
+  if (monthMatch != null) {
+    final m = int.tryParse(monthMatch.group(1)!);
+    if (m != null && m >= 1 && m <= 12) {
+      var y = ref.year;
+      if (ref.month >= 11 && m <= 2) {
+        y += 1;
+      }
+      final parsed = DateTime(y, m, 1);
+      final isNearMonth =
+          (y == ref.year && m == ref.month) ||
+          parsed.difference(today).inDays <= 31;
+      return (
+        date: parsed,
+        bucket: isNearMonth
+            ? HongguoReleaseBucket.thisMonth
+            : HongguoReleaseBucket.later,
+      );
+    }
+  }
+  return (date: null, bucket: HongguoReleaseBucket.tba);
 }
 
 /// 3 kho nội dung chính thức của Hồng Quả trên ByteDance App API.

@@ -6,8 +6,13 @@ import 'package:flutter/services.dart';
 import '../../data/repository/settings_repository.dart';
 import '../../domain/media/hongguo/hongguo_auth_service.dart';
 import '../../domain/media/hongguo/hongguo_cloud_account_service.dart';
+import '../../domain/media/hongguo/hongguo_discovery_service.dart';
+import '../../domain/media/hongguo/hongguo_reservation_service.dart';
+import '../notifications/notification_center_sheet.dart';
 import '../theme/app_theme.dart';
 import '../widgets/mlkit_translated_text.dart';
+import 'hongguo_reservation_detail_sheet.dart';
+import 'hongguo_reservations_sheet.dart';
 
 /// Cửa sổ Quản lý & Đăng nhập Tài khoản Đám mây Hồng Quả (QR chính thức, SMS App Passport,
 /// Lịch sử Cloud, Yêu thích 2 chiều & Đặt trước).
@@ -684,6 +689,29 @@ class _HongguoAccountSheetState extends State<HongguoAccountSheet>
                   ],
                 ),
               ),
+              NotificationBellButton(
+                compact: true,
+                onTap: () => NotificationCenterSheet.show(
+                  context,
+                  onNavigatePayload: (payload) {
+                    if (payload.startsWith('hongguo_series:')) {
+                      final sid =
+                          payload.substring('hongguo_series:'.length).trim();
+                      if (sid.isNotEmpty) {
+                        Navigator.of(context).pop();
+                        widget.onOpenSeries?.call(sid);
+                      }
+                    } else if (payload == 'hongguo_reservations') {
+                      HongguoReservationsSheet.show(
+                        context,
+                        isTranslationEnabled: _isTranslateEnabled,
+                        onOpenReleasedDrama: (d) =>
+                            widget.onOpenSeries?.call(d.seriesId),
+                      );
+                    }
+                  },
+                ),
+              ),
               IconButton(
                 tooltip: 'Đồng bộ lại',
                 onPressed: state.isLoading
@@ -724,8 +752,11 @@ class _HongguoAccountSheetState extends State<HongguoAccountSheet>
               ),
               ButtonSegment<int>(
                 value: 2,
-                label: Text(
-                  'Đặt trước (${state.onlineReservations.length + state.upcomingReservations.length})',
+                label: ValueListenableBuilder<HongguoReservationState>(
+                  valueListenable: HongguoReservationService.instance.state,
+                  builder: (_, resState, _) => Text(
+                    'Đặt trước (${resState.totalCount})',
+                  ),
                 ),
               ),
             ],
@@ -902,62 +933,226 @@ class _HongguoAccountSheetState extends State<HongguoAccountSheet>
       );
     }
 
-    final allRes = <HongguoCloudReservation>[
-      ...state.onlineReservations,
-      ...state.upcomingReservations,
-    ];
-    if (allRes.isEmpty) {
-      return Center(
-        child: Text(
-          state.onlineReservationsError ??
-              state.upcomingReservationsError ??
-              'Chưa có phim đặt trước',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: palette.textMuted),
-        ),
-      );
-    }
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: allRes.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final r = allRes[index];
-        return ListTile(
-          tileColor: palette.surfaceAlt,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: palette.border),
-          ),
-          leading: _coverThumb(palette, r.cover),
-          title: r.title.isNotEmpty
-              ? MlKitTranslatedText(
-                  text: r.title,
-                  enabled: _isTranslateEnabled,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: palette.textPrimary, fontSize: 14),
-                )
-              : Text(
-                  'Phim #${r.seriesId}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: palette.textPrimary, fontSize: 14),
+    return ValueListenableBuilder<HongguoReservationState>(
+      valueListenable: HongguoReservationService.instance.state,
+      builder: (_, resState, _) {
+        final online = resState.onlineItems;
+        final upcoming = resState.upcomingItems;
+        final hasOnlineErr = state.onlineReservationsError != null;
+        final hasUpcomingErr = state.upcomingReservationsError != null;
+
+        Widget errorBanner(String msg) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.redAccent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: Colors.redAccent.withValues(alpha: 0.35),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  size: 16,
+                  color: Colors.redAccent,
                 ),
-          subtitle: Text(
-            r.isOnline
-                ? 'Đã lên sóng ${r.badge}'
-                : (r.releaseTimeText.isNotEmpty
-                    ? 'Sắp chiếu: ${r.releaseTimeText}'
-                    : 'Sắp ra mắt'),
-            style: TextStyle(color: palette.textSecondary, fontSize: 12),
-          ),
-          onTap: r.isOnline
-              ? () {
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    msg,
+                    style: TextStyle(color: palette.textPrimary, fontSize: 11.5),
+                  ),
+                ),
+                TextButton(
+                  onPressed: state.isLoading
+                      ? null
+                      : () => HongguoCloudAccountService.instance
+                          .refreshReservations(),
+                  child: const Text('Thử lại', style: TextStyle(fontSize: 11.5)),
+                ),
+              ],
+            ),
+          );
+        }
+
+        Widget buildResTile(UnifiedHongguoReservation r) {
+          final releaseText = formatHongguoExpectedPublishText(
+            r.expectedPublishText,
+          );
+          final syncBadge = r.isCloudSynced ? 'Cloud' : 'Trên máy';
+          final syncColor = r.isCloudSynced
+              ? const Color(0xFF0EA5E9)
+              : const Color(0xFF8B5CF6);
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ListTile(
+              tileColor: palette.surfaceAlt,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: palette.border),
+              ),
+              leading: _coverThumb(palette, r.cover),
+              title: r.title.isNotEmpty
+                  ? MlKitTranslatedText(
+                      text: r.title,
+                      enabled: _isTranslateEnabled,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontSize: 14,
+                      ),
+                    )
+                  : Text(
+                      'Phim #${r.seriesId}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontSize: 14,
+                      ),
+                    ),
+              subtitle: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: syncColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      syncBadge,
+                      style: TextStyle(
+                        color: syncColor,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      r.isOnline
+                          ? (r.totalEpisodes > 0
+                                ? 'Đã lên sóng · ${r.totalEpisodes} tập'
+                                : 'Đã lên sóng')
+                          : (releaseText.isNotEmpty
+                                ? releaseText
+                                : 'Sắp ra mắt'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.textSecondary,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              trailing: r.isOnline
+                  ? Icon(Icons.play_circle_outline_rounded, color: accent)
+                  : IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Hủy đặt trước',
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 19,
+                        color: palette.textMuted,
+                      ),
+                      onPressed: () => HongguoReservationService.instance
+                          .toggleReservation(r.toDramaItem(), reserve: false),
+                    ),
+              onTap: () {
+                if (r.isOnline) {
                   Navigator.of(context).pop();
                   widget.onOpenSeries?.call(r.seriesId);
+                } else {
+                  HongguoReservationDetailSheet.show(
+                    context,
+                    drama: r.toDramaItem(),
+                    isTranslationEnabled: _isTranslateEnabled,
+                    onOpenReleasedDrama: (d) {
+                      Navigator.of(context).pop();
+                      widget.onOpenSeries?.call(d.seriesId);
+                    },
+                  );
                 }
-              : null,
+              },
+            ),
+          );
+        }
+
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => HongguoReservationsSheet.show(
+                context,
+                isTranslationEnabled: _isTranslateEnabled,
+                initialTabIndex: 2,
+                onOpenReleasedDrama: (d) {
+                  Navigator.of(context).pop();
+                  widget.onOpenSeries?.call(d.seriesId);
+                },
+              ),
+              icon: const Icon(Icons.calendar_month_rounded, size: 18),
+              label: const Text('Mở lịch ra mắt & BXH đặt trước'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: accent,
+                side: BorderSide(color: accent.withValues(alpha: 0.45)),
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (hasOnlineErr) errorBanner(state.onlineReservationsError!),
+            if (hasUpcomingErr) errorBanner(state.upcomingReservationsError!),
+            if (online.isEmpty && upcoming.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 42),
+                child: Center(
+                  child: Text(
+                    'Chưa có phim đặt trước nào.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: palette.textMuted),
+                  ),
+                ),
+              )
+            else ...[
+              if (online.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    'Đã lên sóng (${online.length})',
+                    style: TextStyle(
+                      color: const Color(0xFF10B981),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                for (final r in online) buildResTile(r),
+              ],
+              if (upcoming.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, bottom: 6),
+                  child: Text(
+                    'Sắp ra mắt (${upcoming.length})',
+                    style: TextStyle(
+                      color: const Color(0xFFF97316),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                for (final r in upcoming) buildResTile(r),
+              ],
+            ],
+          ],
         );
       },
     );

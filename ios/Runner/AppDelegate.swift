@@ -12,12 +12,14 @@ import VideoToolbox
   private var iosTtsPool: IosTtsAudioPool?
   private var ocrChannelHandler: KsubOcrChannelHandler?
   private var appleTranslationHandler: KsubAppleTranslationHandler?
+  private let notificationDelegate = KsubNotificationDelegate()
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     configurePlaybackAudioSession()
+    UNUserNotificationCenter.current().delegate = notificationDelegate
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -153,6 +155,100 @@ import VideoToolbox
       case "stop":
         self.clearNotifications()
         result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
+    let notificationsChannel = FlutterMethodChannel(
+      name: "com.ksub.app/notifications",
+      binaryMessenger: registrar.messenger()
+    )
+    self.notificationDelegate.channel = notificationsChannel
+    notificationsChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      let center = UNUserNotificationCenter.current()
+      let args = call.arguments as? [String: Any]
+      switch call.method {
+      case "checkPermission":
+        center.getNotificationSettings { settings in
+          let status: String
+          switch settings.authorizationStatus {
+          case .authorized, .provisional, .ephemeral:
+            status = "granted"
+          case .denied:
+            status = "denied"
+          default:
+            status = "unknown"
+          }
+          DispatchQueue.main.async { result(status) }
+        }
+
+      case "requestPermission":
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+          DispatchQueue.main.async { result(granted) }
+        }
+
+      case "showNotification":
+        let id = (args?["id"] as? NSNumber)?.stringValue ?? UUID().uuidString
+        let title = args?["title"] as? String ?? "Ksub"
+        let body = args?["body"] as? String ?? ""
+        let payload = args?["payload"] as? String ?? ""
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        if !payload.isEmpty {
+          content.userInfo = ["payload": payload]
+        }
+        let req = UNNotificationRequest(identifier: "ksub_alert_\(id)", content: content, trigger: nil)
+        center.add(req, withCompletionHandler: nil)
+        result(true)
+
+      case "scheduleNotification":
+        let key = args?["key"] as? String ?? UUID().uuidString
+        let title = args?["title"] as? String ?? "Ksub"
+        let body = args?["body"] as? String ?? ""
+        let payload = args?["payload"] as? String ?? ""
+        let triggerAtMs = (args?["triggerAtMs"] as? NSNumber)?.doubleValue ?? 0
+        let interval = (triggerAtMs / 1000.0) - Date().timeIntervalSince1970
+        guard interval > 5 else {
+          result(false)
+          return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        if !payload.isEmpty {
+          content.userInfo = ["payload": payload]
+        }
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+        let req = UNNotificationRequest(identifier: "ksub_sched_\(key)", content: content, trigger: trigger)
+        center.add(req, withCompletionHandler: nil)
+        result(true)
+
+      case "cancelNotification":
+        if let key = args?["key"] as? String, !key.isEmpty {
+          center.removePendingNotificationRequests(withIdentifiers: ["ksub_sched_\(key)"])
+        }
+        result(true)
+
+      case "openNotificationSettings":
+        DispatchQueue.main.async {
+          if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+          }
+          result(true)
+        }
+
+      case "getInitialNotificationPayload":
+        let payload = self.notificationDelegate.consumePendingPayload()
+        result(payload)
+
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -1788,5 +1884,46 @@ private final class IosTtsAudioPlayer {
     appliedPitch = -1
     appliedEqEnabled = nil
     appliedBandGainsDb = []
+  }
+}
+
+private final class KsubNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+  weak var channel: FlutterMethodChannel?
+  private var pendingPayload: String?
+
+  func consumePendingPayload() -> String? {
+    let val = pendingPayload
+    pendingPayload = nil
+    return val
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    if #available(iOS 14.0, *) {
+      completionHandler([.banner, .list, .sound, .badge])
+    } else {
+      completionHandler([.alert, .sound, .badge])
+    }
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    if let payload = response.notification.request.content.userInfo["payload"] as? String,
+       !payload.isEmpty {
+      if let ch = channel {
+        DispatchQueue.main.async {
+          ch.invokeMethod("onNotificationTap", arguments: payload)
+        }
+      } else {
+        pendingPayload = payload
+      }
+    }
+    completionHandler()
   }
 }

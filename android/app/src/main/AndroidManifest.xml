@@ -21,6 +21,9 @@
             android:name=".AppForegroundService"
             android:foregroundServiceType="dataSync|mediaPlayback"
             android:exported="false" />
+        <receiver
+            android:name=".AppNotificationReceiver"
+            android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

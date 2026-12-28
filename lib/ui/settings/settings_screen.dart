@@ -5,7 +5,9 @@ import '../../data/api/gemini_key_checker.dart';
 import '../../data/repository/settings_repository.dart';
 import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/font/custom_font_manager.dart';
+import '../../domain/notification/app_notification_service.dart';
 import '../../domain/ocr/hongguo_ocr_service.dart';
+import '../notifications/notification_center_sheet.dart';
 import '../storage/storage_cleaner_screen.dart';
 import '../theme/app_theme.dart';
 import '../widgets/interactive_ocr_roi_editor.dart';
@@ -277,6 +279,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onToggle: () => setState(() => _expandCdn = !_expandCdn),
                   child: _buildCdnSectionBody(palette, accent),
                 ),
+                const SizedBox(height: 12),
+
+                // Card 5b: Thông báo & Nhắc lịch ra mắt
+                _buildNotificationsCard(palette, accent),
                 const SizedBox(height: 12),
 
                 // Card 6: Quản lý bộ nhớ & Dọn dẹp rác
@@ -2306,6 +2312,80 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         ),
       ],
+    );
+  }
+
+  Widget _buildNotificationsCard(AppThemePalette palette, Color accent) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: palette.border),
+        boxShadow: palette.cardShadows,
+      ),
+      child: ValueListenableBuilder<AppNotificationSettings>(
+        valueListenable: AppNotificationService.instance.settings,
+        builder: (_, nSettings, _) {
+          return Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  nSettings.enabled
+                      ? Icons.notifications_active_rounded
+                      : Icons.notifications_off_outlined,
+                  color: accent,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Thông báo & Nhắc lịch',
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      nSettings.enabled
+                          ? 'Báo phim đặt trước lên sóng, kết quả AI & nghỉ ngơi'
+                          : 'Đang tạm tắt thông báo',
+                      style: TextStyle(
+                        color: palette.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: () => NotificationCenterSheet.show(
+                  context,
+                  openSettingsInitially: true,
+                ),
+                child: Text(
+                  'Cấu hình',
+                  style: TextStyle(
+                    color: accent,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 

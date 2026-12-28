@@ -10,13 +10,19 @@ import 'data/repository/settings_repository.dart';
 import 'domain/ai/offline_mlkit_translator.dart';
 import 'domain/font/custom_font_manager.dart';
 import 'domain/media/hongguo/hongguo_feed_warmup_service.dart';
+import 'domain/media/hongguo/hongguo_reservation_service.dart';
+import 'domain/media/hongguo_resolver.dart';
 import 'domain/media/media_storage.dart';
+import 'domain/notification/app_notification_service.dart';
 import 'domain/tts/voice_catalog_service.dart';
 import 'player/app_player_controller.dart';
 import 'player/global_player_manager.dart';
 import 'player/pip_manager.dart';
 import 'ui/bilibili/bilibili_screen.dart';
 import 'ui/history/history_screen.dart';
+import 'ui/hongguo/feed/hongguo_feed_screen.dart';
+import 'ui/hongguo/hongguo_reservation_detail_sheet.dart';
+import 'ui/hongguo/hongguo_reservations_sheet.dart';
 import 'ui/hongguo/hongguo_screen.dart';
 import 'ui/player/global_player_overlay.dart';
 import 'ui/settings/settings_screen.dart';
@@ -37,6 +43,8 @@ Future<void> _initializeAppServices() async {
   await CustomFontManager.loadAllSavedFonts(settings);
   await VoiceCatalogService.instance.loadCachedVoices(settings);
   await OfflineMlKitTranslator.loadPersistentCache();
+  await AppNotificationService.instance.initialize();
+  await HongguoReservationService.instance.initialize(startPeriodicTimer: true);
   unawaited(VoiceCatalogService.instance.refreshVoices(settings: settings));
 }
 
@@ -127,6 +135,8 @@ class _GlobalKeyboardCoordinatorState extends State<_GlobalKeyboardCoordinator>
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       unawaited(OfflineMlKitTranslator.flushPersistentCache());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(HongguoReservationService.instance.checkForReleases());
     }
   }
 
@@ -248,9 +258,89 @@ class _MainNavigationState extends State<MainNavigation> {
   @override
   void initState() {
     super.initState();
+    AppNotificationService.instance.onNotificationTap = _handleNotificationRoute;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(HongguoFeedSessionCache.instance.warmupOnAppStart());
+      unawaited(HongguoReservationService.instance.checkForReleases());
+      final pending = AppNotificationService.instance.consumePendingTapPayload();
+      if (pending != null && pending.isNotEmpty) {
+        _handleNotificationRoute(pending);
+      }
     });
+  }
+
+  @override
+  void dispose() {
+    if (AppNotificationService.instance.onNotificationTap ==
+        _handleNotificationRoute) {
+      AppNotificationService.instance.onNotificationTap = null;
+    }
+    super.dispose();
+  }
+
+  void _handleNotificationRoute(String payload) {
+    if (!mounted) return;
+    if (payload == 'history') {
+      setState(() => _currentIndex = 3);
+      return;
+    }
+    if (payload == 'hongguo_reservations') {
+      setState(() => _currentIndex = 1);
+      unawaited(
+        HongguoReservationsSheet.show(
+          context,
+          onOpenReleasedDrama: _openReleasedHongguoDrama,
+          onNotificationNavigate: _handleNotificationRoute,
+        ),
+      );
+      return;
+    }
+    if (payload.startsWith('hongguo_series:')) {
+      final sid = payload.substring('hongguo_series:'.length).trim();
+      if (sid.isNotEmpty) {
+        setState(() => _currentIndex = 1);
+        final existing =
+            HongguoReservationService.instance.state.value.findById(sid);
+        unawaited(
+          HongguoReservationDetailSheet.show(
+            context,
+            drama: existing?.toDramaItem() ??
+                HongguoDramaItem(
+                  seriesId: sid,
+                  title: '',
+                  cover: '',
+                  episodeCount: 0,
+                  reservationOnly: true,
+                ),
+            onOpenReleasedDrama: _openReleasedHongguoDrama,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _openReleasedHongguoDrama(HongguoDramaItem drama) async {
+    try {
+      final detail = await HongguoResolver().getDramaDetail(
+        drama.seriesId,
+        fallbackItem: drama,
+      );
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => HongguoFeedScreen(
+            initialDrama: detail,
+            initialEpisodeIndex: 1,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không mở được phim: $e')),
+      );
+    }
   }
 
   @override
@@ -260,9 +350,11 @@ class _MainNavigationState extends State<MainNavigation> {
       StudioScreen(
         key: _studioKey,
         onNavigateToSettings: () => Navigator.pushNamed(context, '/settings'),
+        onNotificationNavigate: _handleNotificationRoute,
       ),
       // Tab 2: Phim Hồng Quả
       HongguoScreen(
+        onNotificationNavigate: _handleNotificationRoute,
         onStartTranslation: (videoUrl, title, durationMs) {
           setState(() {
             _currentIndex = 0; // Chuyển về Tab Studio

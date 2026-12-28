@@ -22,6 +22,7 @@ import '../../domain/media/media_storage.dart';
 import '../../domain/media/multi_thread_downloader.dart';
 import '../../domain/media/network_header_helper.dart';
 import '../../domain/media/video_cache_manager.dart';
+import '../../domain/notification/app_notification_service.dart';
 import '../../domain/pipeline/subtitling_pipeline.dart';
 import '../../domain/service/foreground_service_manager.dart';
 import '../theme/app_theme.dart';
@@ -863,11 +864,30 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (mounted) {
         widget.onProcessCompleted?.call(resultDoc, finalPlayableVideo, effectiveTitle);
       }
+      unawaited(
+        AppNotificationService.instance.push(
+          title: '✅ Tạo phụ đề hoàn tất',
+          body: 'Đã xong "$effectiveTitle" (${resultDoc.items.length} câu phụ đề).',
+          type: AppNotificationType.processingDone,
+          payloadRoute: 'history',
+          badgeText: '${resultDoc.items.length} câu',
+        ),
+      );
     } catch (e) {
       if (mounted && Navigator.of(context, rootNavigator: true).canPop()) {
         Navigator.of(context, rootNavigator: true).pop();
       }
       await _checkPendingDraft();
+      if (!_cancelRequested) {
+        unawaited(
+          AppNotificationService.instance.push(
+            title: '⚠️ Tạo phụ đề gặp lỗi',
+            body: 'Không hoàn tất "${_fileName.isNotEmpty ? _fileName : "video"}": $e',
+            type: AppNotificationType.processingError,
+            badgeText: 'Lỗi AI',
+          ),
+        );
+      }
       if (mounted && !_cancelRequested) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

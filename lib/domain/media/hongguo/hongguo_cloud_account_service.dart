@@ -91,6 +91,14 @@ class HongguoCloudReservation {
   final String badge;
   final bool isOnline;
   final String releaseTimeText;
+  final String intro;
+  final List<String> tags;
+  final String subscribeText;
+  final String metricText;
+  final String favoriteText;
+  final int totalEpisodes;
+  final List<String> categoryIds;
+  final String sourceCategory;
 
   const HongguoCloudReservation({
     required this.seriesId,
@@ -99,7 +107,48 @@ class HongguoCloudReservation {
     this.badge = '',
     required this.isOnline,
     this.releaseTimeText = '',
+    this.intro = '',
+    this.tags = const <String>[],
+    this.subscribeText = '',
+    this.metricText = '',
+    this.favoriteText = '',
+    this.totalEpisodes = 0,
+    this.categoryIds = const <String>[],
+    this.sourceCategory = '',
   });
+
+  HongguoCloudReservation copyWith({
+    String? title,
+    String? cover,
+    String? badge,
+    bool? isOnline,
+    String? releaseTimeText,
+    String? intro,
+    List<String>? tags,
+    String? subscribeText,
+    String? metricText,
+    String? favoriteText,
+    int? totalEpisodes,
+    List<String>? categoryIds,
+    String? sourceCategory,
+  }) {
+    return HongguoCloudReservation(
+      seriesId: seriesId,
+      title: title ?? this.title,
+      cover: cover ?? this.cover,
+      badge: badge ?? this.badge,
+      isOnline: isOnline ?? this.isOnline,
+      releaseTimeText: releaseTimeText ?? this.releaseTimeText,
+      intro: intro ?? this.intro,
+      tags: tags ?? this.tags,
+      subscribeText: subscribeText ?? this.subscribeText,
+      metricText: metricText ?? this.metricText,
+      favoriteText: favoriteText ?? this.favoriteText,
+      totalEpisodes: totalEpisodes ?? this.totalEpisodes,
+      categoryIds: categoryIds ?? this.categoryIds,
+      sourceCategory: sourceCategory ?? this.sourceCategory,
+    );
+  }
 }
 
 class HongguoCloudAccountState {
@@ -111,6 +160,8 @@ class HongguoCloudAccountState {
   final Set<String> favoritePendingIds;
   final List<HongguoCloudReservation> onlineReservations;
   final List<HongguoCloudReservation> upcomingReservations;
+  final Set<String> reservationPendingIds;
+  final int? lastReservationsSyncAtMs;
   final String? historyError;
   final String? onlineReservationsError;
   final String? upcomingReservationsError;
@@ -126,6 +177,8 @@ class HongguoCloudAccountState {
     this.favoritePendingIds = const <String>{},
     this.onlineReservations = const <HongguoCloudReservation>[],
     this.upcomingReservations = const <HongguoCloudReservation>[],
+    this.reservationPendingIds = const <String>{},
+    this.lastReservationsSyncAtMs,
     this.historyError,
     this.onlineReservationsError,
     this.upcomingReservationsError,
@@ -140,6 +193,13 @@ class HongguoCloudAccountState {
 
   bool isFavoritePending(String seriesId) =>
       favoritePendingIds.contains(seriesId);
+
+  bool isReserved(String seriesId) =>
+      upcomingReservations.any((r) => r.seriesId == seriesId) ||
+      onlineReservations.any((r) => r.seriesId == seriesId);
+
+  bool isReservationPending(String seriesId) =>
+      reservationPendingIds.contains(seriesId);
 
   HongguoCloudProgress? progressForSeries(String seriesId) {
     for (final p in history) {
@@ -159,6 +219,8 @@ class HongguoCloudAccountState {
     Set<String>? favoritePendingIds,
     List<HongguoCloudReservation>? onlineReservations,
     List<HongguoCloudReservation>? upcomingReservations,
+    Set<String>? reservationPendingIds,
+    int? lastReservationsSyncAtMs,
     String? historyError,
     bool clearHistoryError = false,
     String? onlineReservationsError,
@@ -179,6 +241,10 @@ class HongguoCloudAccountState {
       favoritePendingIds: favoritePendingIds ?? this.favoritePendingIds,
       onlineReservations: onlineReservations ?? this.onlineReservations,
       upcomingReservations: upcomingReservations ?? this.upcomingReservations,
+      reservationPendingIds:
+          reservationPendingIds ?? this.reservationPendingIds,
+      lastReservationsSyncAtMs:
+          lastReservationsSyncAtMs ?? this.lastReservationsSyncAtMs,
       historyError:
           clearHistoryError ? null : (historyError ?? this.historyError),
       onlineReservationsError: clearOnlineError
@@ -707,6 +773,237 @@ class HongguoCloudAccountService {
 
   // ==================== ĐẶT TRƯỚC (RESERVATIONS) ====================
 
+  static String _normalizeCoverUrl(String raw) {
+    var clean = raw
+        .replaceAll(r'\u002F', '/')
+        .replaceAll(r'\u0026', '&')
+        .replaceAll(r'\/', '/')
+        .replaceAll('&amp;', '&')
+        .trim();
+    if (clean.isEmpty) return '';
+    if (clean.startsWith('//')) {
+      clean = 'https:$clean';
+    } else if (clean.startsWith('http://')) {
+      clean = clean.replaceFirst('http://', 'https://');
+    }
+    return clean;
+  }
+
+  static dynamic _extractReservationRows(Map<String, dynamic> root) {
+    final top = root['subscribe_items'] ?? root['subscribe_list'];
+    if (top is List) return top;
+
+    final data = root['data'];
+    if (data == null) return const <dynamic>[];
+    if (data is List) return data;
+    if (data is Map) {
+      if (data.isEmpty) return const <dynamic>[];
+      final direct = data['subscribe_items'] ??
+          data['subscribe_list'] ??
+          data['items'] ??
+          data['list'] ??
+          data['video_data'] ??
+          data['video_list'] ??
+          data['calendar_items'];
+      if (direct is List) return direct;
+      if (direct == null &&
+          (data.containsKey('subscribe_items') ||
+              data.containsKey('subscribe_list') ||
+              data.containsKey('items') ||
+              data.containsKey('list') ||
+              data.containsKey('has_more'))) {
+        return const <dynamic>[];
+      }
+      return null;
+    }
+    return null;
+  }
+
+  static List<String> _extractReservationTags(Map<dynamic, dynamic> map) {
+    final tags = <String>[];
+    final seen = <String>{};
+    void addTag(dynamic raw) {
+      final s = (raw ?? '').toString().trim();
+      if (s.isNotEmpty && s != 'null' && seen.add(s)) {
+        tags.add(s);
+      }
+    }
+
+    final rawTags = map['tags'];
+    if (rawTags is List) {
+      for (final t in rawTags) {
+        addTag(t);
+      }
+    }
+    final rawCats = map['category_list'];
+    if (rawCats is List) {
+      for (final c in rawCats) {
+        if (c is Map) addTag(c['name']);
+      }
+    }
+    final rawSchema = map['category_schema'];
+    List? schemaList;
+    if (rawSchema is List) {
+      schemaList = rawSchema;
+    } else if (rawSchema is String && rawSchema.trim().startsWith('[')) {
+      try {
+        final decoded = jsonDecode(rawSchema);
+        if (decoded is List) schemaList = decoded;
+      } catch (_) {}
+    }
+    if (schemaList != null) {
+      for (final entry in schemaList) {
+        if (entry is Map) addTag(entry['name']);
+      }
+    }
+    return tags;
+  }
+
+  static List<String> _extractCategoryIds(Map<dynamic, dynamic> map) {
+    final ids = <String>[];
+    final seen = <String>{};
+    void addId(dynamic raw) {
+      final s = (raw ?? '').toString().trim();
+      if (s.isNotEmpty && s != '0' && s != 'null' && seen.add(s)) {
+        ids.add(s);
+      }
+    }
+
+    final rawCats = map['category_list'];
+    if (rawCats is List) {
+      for (final c in rawCats) {
+        if (c is Map) addId(c['category_id'] ?? c['id']);
+      }
+    }
+    final rawSchema = map['category_schema'];
+    List? schemaList;
+    if (rawSchema is List) {
+      schemaList = rawSchema;
+    } else if (rawSchema is String && rawSchema.trim().startsWith('[')) {
+      try {
+        final decoded = jsonDecode(rawSchema);
+        if (decoded is List) schemaList = decoded;
+      } catch (_) {}
+    }
+    if (schemaList != null) {
+      for (final entry in schemaList) {
+        if (entry is Map) addId(entry['category_id'] ?? entry['id']);
+      }
+    }
+    return ids;
+  }
+
+  @visibleForTesting
+  static List<HongguoCloudReservation> parseReservationRows(
+    dynamic items, {
+    required bool online,
+  }) {
+    if (items is! List) return const <HongguoCloudReservation>[];
+    final parsed = <HongguoCloudReservation>[];
+    final seen = <String>{};
+    for (final row in items) {
+      if (row is! Map) continue;
+      final sub = row['subscribe_data'] is Map
+          ? row['subscribe_data'] as Map
+          : (row['video_data'] is Map
+                ? row['video_data'] as Map
+                : (row['book_data'] is Map ? row['book_data'] as Map : row));
+      final sid = (sub['series_id'] ??
+              sub['book_id'] ??
+              sub['item_id'] ??
+              row['series_id'] ??
+              row['book_id'] ??
+              row['item_id'] ??
+              '')
+          .toString()
+          .trim();
+      if (sid.isEmpty || !seen.add(sid)) continue;
+      final title = (sub['title'] ??
+              sub['series_title'] ??
+              sub['series_name'] ??
+              sub['book_name'] ??
+              row['series_title'] ??
+              row['title'] ??
+              row['book_name'] ??
+              '')
+          .toString()
+          .trim();
+      final cover = _normalizeCoverUrl(
+        (sub['cover'] ??
+                sub['series_cover'] ??
+                sub['series_cover_url'] ??
+                sub['cover_url'] ??
+                sub['thumb_url'] ??
+                row['series_cover_url'] ??
+                row['thumb_url'] ??
+                row['cover'] ??
+                '')
+            .toString(),
+      );
+      final epCnt = _readEpisodeCount(sub) > 0
+          ? _readEpisodeCount(sub)
+          : _readEpisodeCount(row);
+      final releaseText = (sub['release_time_str'] ??
+              sub['expected_publish_text'] ??
+              sub['expectedPublishText'] ??
+              sub['publish_time_str'] ??
+              sub['online_time_str'] ??
+              sub['sub_title'] ??
+              row['release_time_str'] ??
+              row['expected_publish_text'] ??
+              '')
+          .toString()
+          .trim();
+      final intro = (sub['series_intro'] ??
+              sub['abstract'] ??
+              sub['description'] ??
+              sub['intro'] ??
+              row['abstract'] ??
+              '')
+          .toString()
+          .trim();
+      final tags = _extractReservationTags(sub);
+      final fallbackTags =
+          tags.isNotEmpty ? tags : _extractReservationTags(row);
+      final catIds = _extractCategoryIds(sub);
+      final fallbackCatIds =
+          catIds.isNotEmpty ? catIds : _extractCategoryIds(row);
+      final subscribeText = (sub['subscribe_text'] ??
+              sub['subscribe_count_str'] ??
+              row['subscribe_text'] ??
+              '')
+          .toString()
+          .trim();
+      final metricText = (sub['primary_metric_text'] ??
+              sub['heat_text'] ??
+              sub['rec_text'] ??
+              '')
+          .toString()
+          .trim();
+      final favoriteText =
+          (sub['favorite_text'] ?? row['favorite_text'] ?? '').toString().trim();
+
+      parsed.add(
+        HongguoCloudReservation(
+          seriesId: sid,
+          title: title,
+          cover: cover,
+          badge: epCnt > 0 ? 'Trọn bộ $epCnt tập' : '',
+          isOnline: online,
+          releaseTimeText: releaseText,
+          intro: intro,
+          tags: fallbackTags,
+          subscribeText: subscribeText,
+          metricText: metricText,
+          favoriteText: favoriteText,
+          totalEpisodes: epCnt,
+          categoryIds: fallbackCatIds,
+        ),
+      );
+    }
+    return parsed;
+  }
+
   Future<void> refreshReservations() async {
     final gen = state.value.generation;
     final creds = state.value.credentials;
@@ -716,6 +1013,11 @@ class HongguoCloudAccountService {
       _fetchReservationsCategory(creds, online: true, generation: gen),
       _fetchReservationsCategory(creds, online: false, generation: gen),
     ]);
+    if (gen == state.value.generation) {
+      state.value = state.value.copyWith(
+        lastReservationsSyncAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
   }
 
   Future<void> _fetchReservationsCategory(
@@ -724,69 +1026,107 @@ class HongguoCloudAccountService {
     required int generation,
   }) async {
     try {
-      final raw = await _signedRequest(
-        creds,
-        '/reading/user/subscribe/list/v0/',
-        query: <String, String>{
-          'offset': '0',
-          'limit': '20',
-          'is_online': online.toString(),
-          'tab_type': '13',
-          'subscribe_order_type': '0',
-          'swipe_type': '0',
-          'need_calendar_schema': 'false',
-          'subscribe_offset': '0',
-        },
-      );
-      final data = raw['data'];
-      if (data is! Map || !data.containsKey('subscribe_items')) {
-        throw const HongguoAuthException('Danh sách đặt trước có định dạng lạ');
-      }
-      final items = data['subscribe_items'];
-      var parsed = <HongguoCloudReservation>[];
-      if (items is List) {
-        for (final row in items) {
-          if (row is! Map) continue;
-          final sub = row['subscribe_data'] ?? row['video_data'] ?? row;
-          if (sub is! Map) continue;
-          final sid = (sub['series_id'] ?? row['series_id'] ?? row['book_id'] ?? '')
-              .toString()
-              .trim();
-          if (sid.isEmpty) continue;
-          final title = (sub['title'] ?? sub['series_title'] ?? '').toString();
-          final cover = (sub['cover'] ?? sub['thumb_url'] ?? '').toString();
-          final epCnt = _readEpisodeCount(sub);
-          parsed.add(
-            HongguoCloudReservation(
-              seriesId: sid,
-              title: title,
-              cover: cover,
-              badge: epCnt > 0 ? 'Trọn bộ $epCnt tập' : '',
-              isOnline: online,
-              releaseTimeText: sub['release_time_str']?.toString() ?? '',
-            ),
+      const pageSize = 20;
+      const maxPages = 5;
+      var offset = 0;
+      var subscribeOffset = 0;
+      final collected = <HongguoCloudReservation>[];
+      final seenIds = <String>{};
+
+      for (var page = 0; page < maxPages; page++) {
+        final raw = await _signedRequest(
+          creds,
+          '/reading/user/subscribe/list/v0/',
+          query: <String, String>{
+            'offset': offset.toString(),
+            'limit': pageSize.toString(),
+            'is_online': online.toString(),
+            'tab_type': '13',
+            'subscribe_order_type': '0',
+            'swipe_type': '0',
+            'need_calendar_schema': 'false',
+            'subscribe_offset': subscribeOffset.toString(),
+          },
+        );
+        final items = _extractReservationRows(raw);
+        if (items == null) {
+          final data = raw['data'];
+          final keys = data is Map ? data.keys.toList() : raw.keys.toList();
+          debugPrint(
+            '[HongguoCloud] subscribe/list(online=$online) schema lạ: keys=$keys',
+          );
+          throw HongguoAuthException(
+            'Danh sách đặt trước có định dạng lạ (keys=${keys.join(",")})',
           );
         }
+
+        final pageItems = parseReservationRows(items, online: online);
+        var addedThisPage = 0;
+        for (final item in pageItems) {
+          if (seenIds.add(item.seriesId)) {
+            collected.add(item);
+            addedThisPage++;
+          }
+        }
+
+        final dataMap = raw['data'] is Map ? raw['data'] as Map : const {};
+        final hasMoreRaw = dataMap['has_more'];
+        final hasMore = hasMoreRaw == true ||
+            hasMoreRaw?.toString() == 'true' ||
+            hasMoreRaw?.toString() == '1';
+        final nextOffset = _readInt(
+          dataMap['next_offset'] ?? dataMap['offset'],
+          offset + pageItems.length,
+        );
+        final nextSubOffset = _readInt(
+          dataMap['next_subscribe_offset'] ?? dataMap['subscribe_offset'],
+          subscribeOffset + pageItems.length,
+        );
+
+        if (addedThisPage == 0 ||
+            !hasMore ||
+            (pageItems.length < pageSize && hasMoreRaw == null)) {
+          break;
+        }
+        if (nextOffset <= offset && nextSubOffset <= subscribeOffset) {
+          break;
+        }
+        offset = nextOffset > offset ? nextOffset : offset + pageSize;
+        subscribeOffset = nextSubOffset > subscribeOffset
+            ? nextSubOffset
+            : subscribeOffset + pageSize;
       }
 
-      if (online && parsed.isNotEmpty) {
+      var parsed = collected;
+      if (parsed.isNotEmpty) {
         final missing = parsed
-            .where((r) => r.badge.isEmpty && _numericIdRegex.hasMatch(r.seriesId))
+            .where(
+              (r) =>
+                  (r.title.isEmpty ||
+                      r.cover.isEmpty ||
+                      (online && r.badge.isEmpty)) &&
+                  _numericIdRegex.hasMatch(r.seriesId),
+            )
             .map((r) => r.seriesId)
+            .toSet()
             .toList(growable: false);
         if (missing.isNotEmpty) {
           try {
             final details = await _fetchMultiDetails(creds, missing);
             parsed = parsed.map((r) {
               final d = details[r.seriesId];
-              if (d == null || d.episodeCount <= 0) return r;
-              return HongguoCloudReservation(
-                seriesId: r.seriesId,
+              if (d == null) return r;
+              final epCnt =
+                  r.totalEpisodes > 0 ? r.totalEpisodes : d.episodeCount;
+              return r.copyWith(
                 title: r.title.isNotEmpty ? r.title : d.title,
-                cover: r.cover.isNotEmpty ? r.cover : d.cover,
-                badge: 'Trọn bộ ${d.episodeCount} tập',
-                isOnline: r.isOnline,
-                releaseTimeText: r.releaseTimeText,
+                cover: r.cover.isNotEmpty
+                    ? r.cover
+                    : _normalizeCoverUrl(d.cover),
+                totalEpisodes: epCnt,
+                badge: r.badge.isNotEmpty
+                    ? r.badge
+                    : (epCnt > 0 ? 'Trọn bộ $epCnt tập' : ''),
               );
             }).toList(growable: false);
           } catch (_) {}
@@ -816,25 +1156,58 @@ class HongguoCloudAccountService {
     }
   }
 
+  /// Đặt trước trên tài khoản Hồng Quả Cloud (`op_type = 1`) và đọc kiểm chứng lại danh sách.
   Future<bool> reserveSeries(String seriesId) async {
+    return setReservation(seriesId, reserve: true);
+  }
+
+  /// Hủy đặt trước trên tài khoản Hồng Quả Cloud (`op_type = 2`) và đọc kiểm chứng lại danh sách.
+  Future<bool> unreserveSeries(String seriesId) async {
+    return setReservation(seriesId, reserve: false);
+  }
+
+  /// Gửi thao tác đặt trước (`reserve: true`) hoặc hủy đặt trước (`reserve: false`).
+  /// Trả về `true` nếu trạng thái trên server đã khớp sau khi đọc lại danh sách.
+  Future<bool> setReservation(
+    String seriesId, {
+    required bool reserve,
+  }) async {
     final creds = state.value.credentials;
-    if (creds == null || !creds.isValid) return false;
-    final idInt = int.tryParse(seriesId);
+    if (creds == null || !creds.isValid) {
+      if (!reserve) return false;
+      throw const HongguoAuthException(
+        'Chưa đăng nhập tài khoản Hồng Quả để đồng bộ đặt trước',
+      );
+    }
+    final cleanId = seriesId.trim();
+    final idInt = int.tryParse(cleanId);
     if (idInt == null) return false;
-    await _signedRequest(
-      creds,
-      '/reading/bookapi/search/uncover_subscribe/v1/',
-      jsonBody: <String, dynamic>{
-        'item_id': idInt,
-        'item_type': 3,
-        'op_type': 1,
-        'subscribe_source': 0,
-      },
-      gzipBody: true,
-    );
-    await refreshReservations();
-    return state.value.upcomingReservations.any((r) => r.seriesId == seriesId) ||
-        state.value.onlineReservations.any((r) => r.seriesId == seriesId);
+    if (state.value.isReservationPending(cleanId)) {
+      return state.value.isReserved(cleanId) == reserve;
+    }
+
+    final pending = <String>{...state.value.reservationPendingIds, cleanId};
+    state.value = state.value.copyWith(reservationPendingIds: pending);
+    try {
+      await _signedRequest(
+        creds,
+        '/reading/bookapi/search/uncover_subscribe/v1/',
+        jsonBody: <String, dynamic>{
+          'item_id': idInt,
+          'item_type': 3,
+          'op_type': reserve ? 1 : 2,
+          'subscribe_source': 0,
+        },
+        gzipBody: true,
+      );
+      await refreshReservations();
+      final exists = state.value.isReserved(cleanId);
+      return reserve ? exists : !exists;
+    } finally {
+      final cleared = <String>{...state.value.reservationPendingIds}
+        ..remove(cleanId);
+      state.value = state.value.copyWith(reservationPendingIds: cleared);
+    }
   }
 
   // ==================== ĐỒNG BỘ TIẾN ĐỘ XEM (DEBOUNCED UPLOAD) ====================
@@ -1058,6 +1431,8 @@ class HongguoCloudAccountService {
       '/reading/user/info/v1/' => 'Hồ sơ tài khoản',
       '/reading/bookapi/read_progress/list/v1/' => 'Lịch sử xem đám mây',
       '/reading/bookapi/multi-detail/v1/' => 'Chi tiết phim đám mây',
+      '/reading/user/subscribe/list/v0/' => 'Danh sách đặt trước',
+      '/reading/bookapi/search/uncover_subscribe/v1/' => 'Thao tác đặt trước',
       _ => 'Tài khoản đám mây',
     };
     if (text.trim().isEmpty) {
@@ -1078,7 +1453,18 @@ class HongguoCloudAccountService {
     final root = Map<String, dynamic>.from(decoded);
     final code = _readInt(root['code']);
     if (code != 0) {
-      throw HongguoAuthException('$stage bị từ chối (mã lỗi $code)', errorCode: code);
+      if (code == 101144) {
+        throw const HongguoAuthException(
+          'Máy chủ Hồng Quả chặn đồng bộ ghi (HIT_SHARK_RULE • mã 101144). Bạn vẫn có thể lưu nhắc lịch trên máy.',
+          errorCode: 101144,
+        );
+      }
+      final serverMsg = (root['message'] ?? root['msg'] ?? '').toString().trim();
+      final detail = serverMsg.isNotEmpty ? ' • $serverMsg' : '';
+      throw HongguoAuthException(
+        '$stage bị từ chối (mã lỗi $code$detail)',
+        errorCode: code,
+      );
     }
     return root;
   }

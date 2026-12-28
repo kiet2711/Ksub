@@ -2,13 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../domain/ai/offline_mlkit_translator.dart';
-import '../../domain/media/hongguo/hongguo_cloud_account_service.dart';
 import '../../domain/media/hongguo/hongguo_discovery_service.dart';
+import '../../domain/media/hongguo/hongguo_reservation_service.dart';
 import '../../domain/media/hongguo/hongguo_similar_engine.dart';
 import '../../domain/media/hongguo_resolver.dart';
 import '../../domain/media/network_header_helper.dart';
 import '../theme/app_theme.dart';
 import '../widgets/mlkit_translated_text.dart';
+import 'hongguo_reservation_detail_sheet.dart';
 
 /// BottomSheet "Phim tương tự & Đề xuất liên quan (`相关推荐`)" dùng chung cho cả Shorts Feed và Chi tiết phim.
 /// Gọi trực tiếp API ByteDance `/reading/bookapi/plan/v:version/` (`show_type == 547` + `506`),
@@ -56,7 +57,6 @@ class HongguoRelatedDramaSheet extends StatefulWidget {
 class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
   bool _isLoading = true;
   SimilarBundleResult _bundle = const SimilarBundleResult();
-  final Set<String> _reservedIds = <String>{};
 
   @override
   void initState() {
@@ -80,28 +80,13 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
     }
   }
 
-  Future<void> _reserveSeason(HongguoRelatedSeasonItem item) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final ok = await HongguoCloudAccountService.instance
-          .reserveSeries(item.drama.seriesId);
-      if (!mounted) return;
-      if (ok) {
-        setState(() => _reservedIds.add(item.drama.seriesId));
-      }
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            ok
-                ? 'Đã đặt lịch hẹn phần mới "${item.drama.title}"'
-                : 'Không thể đặt lịch lúc này',
-          ),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text(e.toString())));
-    }
+  Future<void> _openUpcomingSeason(HongguoRelatedSeasonItem item) async {
+    await HongguoReservationDetailSheet.show(
+      context,
+      drama: item.drama.copyWith(reservationOnly: true, rankType: 'subscribe'),
+      isTranslationEnabled: widget.isTranslationEnabled,
+      onOpenReleasedDrama: widget.onSelectDrama,
+    );
   }
 
   @override
@@ -426,7 +411,6 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
 
   Widget _buildSeasonCard(HongguoRelatedSeasonItem season) {
     final drama = season.drama;
-    final reserved = _reservedIds.contains(drama.seriesId);
     final localizedLabel = translateHongguoTag(season.seasonLabel);
     final needsLabelFallback = widget.isTranslationEnabled &&
         OfflineMlKitTranslator.containsChinese(localizedLabel);
@@ -435,83 +419,89 @@ class _HongguoRelatedDramaSheetState extends State<HongguoRelatedDramaSheet> {
       fontSize: 9.5,
       fontWeight: FontWeight.bold,
     );
-    return SizedBox(
-      width: 98,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: season.upcoming
-            ? () => _reserveSeason(season)
-            : () => widget.onSelectDrama(drama),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: _buildPosterImage(drama.cover),
-                  ),
-                  if (season.seasonLabel.isNotEmpty)
-                    Positioned(
-                      top: 5,
-                      left: 5,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: needsLabelFallback
-                            ? MlKitTranslatedText(
-                                text: localizedLabel,
-                                enabled: true,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: labelStyle,
-                              )
-                            : Text(
-                                localizedLabel,
-                                style: labelStyle,
-                              ),
+    return ValueListenableBuilder<HongguoReservationState>(
+      valueListenable: HongguoReservationService.instance.state,
+      builder: (_, resState, _) {
+        final reserved = resState.isReserved(drama.seriesId);
+        return SizedBox(
+          width: 98,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: season.upcoming
+                ? () => _openUpcomingSeason(season)
+                : () => widget.onSelectDrama(drama),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: _buildPosterImage(drama.cover),
                       ),
-                    ),
-                  if (season.upcoming)
-                    Positioned(
-                      bottom: 5,
-                      left: 5,
-                      right: 5,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: reserved
-                              ? Colors.white24
-                              : const Color(0xFFFF6A00),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(
-                          reserved ? 'Đã hẹn' : 'Đặt lịch',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
+                      if (season.seasonLabel.isNotEmpty)
+                        Positioned(
+                          top: 5,
+                          left: 5,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: needsLabelFallback
+                                ? MlKitTranslatedText(
+                                    text: localizedLabel,
+                                    enabled: true,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: labelStyle,
+                                  )
+                                : Text(
+                                    localizedLabel,
+                                    style: labelStyle,
+                                  ),
                           ),
                         ),
-                      ),
-                    ),
-                ],
-              ),
+                      if (season.upcoming)
+                        Positioned(
+                          bottom: 5,
+                          left: 5,
+                          right: 5,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 3),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: reserved
+                                  ? const Color(0xFF059669)
+                                  : const Color(0xFFFF6A00),
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              reserved ? 'Đã hẹn' : 'Đặt lịch',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 5),
+                _buildDramaTitle(drama.title),
+              ],
             ),
-            const SizedBox(height: 5),
-            _buildDramaTitle(drama.title),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 

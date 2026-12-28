@@ -25,6 +25,11 @@ class HongguoDramaItem {
   final List<String> statusTags;
   final String sourceCategory;
   final List<String> categoryIds;
+  final bool reservationOnly;
+  final String rankType;
+  final String subscribeText;
+  final String expectedPublishText;
+  final String favoriteText;
 
   const HongguoDramaItem({
     required this.seriesId,
@@ -39,7 +44,26 @@ class HongguoDramaItem {
     this.statusTags = const [],
     this.sourceCategory = '',
     this.categoryIds = const [],
+    this.reservationOnly = false,
+    this.rankType = '',
+    this.subscribeText = '',
+    this.expectedPublishText = '',
+    this.favoriteText = '',
   });
+
+  bool get isUpcomingReservation =>
+      reservationOnly ||
+      rankType == 'subscribe' ||
+      statusTags.any(
+        (t) =>
+            t.contains('即将上线') ||
+            t.contains('敬请期待') ||
+            t.contains('预告') ||
+            t.contains('预约'),
+      ) ||
+      (episodeCount <= 0 &&
+          vidList.isEmpty &&
+          (expectedPublishText.isNotEmpty || subscribeText.isNotEmpty));
 
   HongguoDramaItem copyWith({
     String? seriesId,
@@ -54,6 +78,11 @@ class HongguoDramaItem {
     List<String>? statusTags,
     String? sourceCategory,
     List<String>? categoryIds,
+    bool? reservationOnly,
+    String? rankType,
+    String? subscribeText,
+    String? expectedPublishText,
+    String? favoriteText,
   }) {
     return HongguoDramaItem(
       seriesId: seriesId ?? this.seriesId,
@@ -68,6 +97,11 @@ class HongguoDramaItem {
       statusTags: statusTags ?? this.statusTags,
       sourceCategory: sourceCategory ?? this.sourceCategory,
       categoryIds: categoryIds ?? this.categoryIds,
+      reservationOnly: reservationOnly ?? this.reservationOnly,
+      rankType: rankType ?? this.rankType,
+      subscribeText: subscribeText ?? this.subscribeText,
+      expectedPublishText: expectedPublishText ?? this.expectedPublishText,
+      favoriteText: favoriteText ?? this.favoriteText,
     );
   }
 }
@@ -1702,6 +1736,25 @@ class HongguoResolver {
                   processList(content['recommendList']);
                   processList(content['dramaList']);
                   processList(content['rankList']);
+                  final contentPagination = content['pagination'];
+                  if (contentPagination is Map<String, dynamic>) {
+                    totalPages =
+                        int.tryParse(
+                          (contentPagination['totalPages'] ?? totalPages)
+                              .toString(),
+                        ) ??
+                        totalPages;
+                    totalItems =
+                        int.tryParse(
+                          (contentPagination['total'] ?? totalItems).toString(),
+                        ) ??
+                        totalItems;
+                    pageNum =
+                        int.tryParse(
+                          (contentPagination['pageNum'] ?? pageNum).toString(),
+                        ) ??
+                        pageNum;
+                  }
                 }
               }
             });
@@ -2055,6 +2108,35 @@ class HongguoResolver {
       }
     }
 
+    final rankType = _cleanJsonString(
+      (raw['rankType'] ?? raw['rank_type'] ?? '').toString(),
+    ).toLowerCase();
+    final reservationOnlyRaw = raw['reservationOnly'] ?? raw['reservation_only'];
+    final reservationOnly =
+        reservationOnlyRaw == true ||
+        reservationOnlyRaw?.toString().toLowerCase() == 'true' ||
+        reservationOnlyRaw?.toString() == '1' ||
+        rankType == 'subscribe';
+    final subscribeText = _cleanJsonString(
+      (raw['subscribeText'] ??
+              raw['subscribe_text'] ??
+              raw['subscribe_count_str'] ??
+              '')
+          .toString(),
+    );
+    final expectedPublishText = _cleanJsonString(
+      (raw['expectedPublishText'] ??
+              raw['expected_publish_text'] ??
+              raw['release_time_str'] ??
+              raw['releaseTimeStr'] ??
+              raw['online_time_str'] ??
+              '')
+          .toString(),
+    );
+    final favoriteText = _cleanJsonString(
+      (raw['favoriteText'] ?? raw['favorite_text'] ?? '').toString(),
+    );
+
     return HongguoDramaItem(
       seriesId: sid,
       title: title,
@@ -2068,6 +2150,11 @@ class HongguoResolver {
       statusTags: statusTags,
       sourceCategory: resolvedSource,
       categoryIds: categoryIds,
+      reservationOnly: reservationOnly,
+      rankType: rankType,
+      subscribeText: subscribeText,
+      expectedPublishText: expectedPublishText,
+      favoriteText: favoriteText,
     );
   }
 

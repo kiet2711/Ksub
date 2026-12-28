@@ -4,15 +4,18 @@ import 'package:flutter/services.dart';
 import '../../data/model/subtitle_document.dart';
 import '../../main.dart' show dismissAppKeyboard;
 import '../home/home_screen.dart';
+import '../notifications/notification_center_sheet.dart';
 import '../theme/app_theme.dart';
 import '../tts/tts_studio_screen.dart';
 
 class StudioScreen extends StatefulWidget {
   final VoidCallback? onNavigateToSettings;
+  final void Function(String payloadRoute)? onNotificationNavigate;
 
   const StudioScreen({
     super.key,
     this.onNavigateToSettings,
+    this.onNotificationNavigate,
   });
 
   @override
@@ -124,6 +127,14 @@ class StudioScreenState extends State<StudioScreen> {
                       ],
                     ),
                   ),
+                  NotificationBellButton(
+                    bordered: true,
+                    onTap: () => NotificationCenterSheet.show(
+                      context,
+                      onNavigatePayload: widget.onNotificationNavigate,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Material(
                     color: palette.surface,
                     shape: RoundedRectangleBorder(

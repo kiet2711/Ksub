@@ -43,6 +43,7 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.ksub.app/media"
     private val FOREGROUND_CHANNEL = "com.ksub.app/foreground_service"
+    private val NOTIFICATIONS_CHANNEL = "com.ksub.app/notifications"
     private val PIP_CHANNEL = "com.ksub.app/pip"
     private val LIVE_AUDIO_CHANNEL = "com.ksub.app/live_audio"
     private val mediaExecutor = Executors.newSingleThreadExecutor()
@@ -50,11 +51,14 @@ class MainActivity : FlutterActivity() {
     private val pcmReaders = ConcurrentHashMap<String, PcmStreamReader>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingMediaPickResult: MethodChannel.Result? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private var pipMethodChannel: MethodChannel? = null
+    private var notificationMethodChannel: MethodChannel? = null
     private var livePcmPlayer: AndroidLivePcmPlayer? = null
 
     companion object {
         private const val REQUEST_PICK_MEDIA = 42017
+        private const val REQUEST_POST_NOTIFICATIONS = 42019
         private const val ACTION_PIP_PLAY_PAUSE = "com.ksub.app.PIP_PLAY_PAUSE"
         private const val ACTION_PIP_REWIND = "com.ksub.app.PIP_REWIND"
         private const val ACTION_PIP_FORWARD = "com.ksub.app.PIP_FORWARD"
@@ -355,6 +359,75 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        notificationMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NOTIFICATIONS_CHANNEL).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "checkPermission" -> {
+                        val granted = AppNotificationHelper.isPermissionGranted(applicationContext)
+                        result.success(if (granted) "granted" else "denied")
+                    }
+                    "requestPermission" -> {
+                        if (AppNotificationHelper.isPermissionGranted(applicationContext)) {
+                            result.success(true)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pendingNotificationPermissionResult?.success(false)
+                            pendingNotificationPermissionResult = result
+                            requestPermissions(
+                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                                REQUEST_POST_NOTIFICATIONS,
+                            )
+                        } else {
+                            AppNotificationHelper.openNotificationSettings(this@MainActivity)
+                            result.success(AppNotificationHelper.isPermissionGranted(applicationContext))
+                        }
+                    }
+                    "showNotification" -> {
+                        val id = call.argument<Int>("id") ?: (System.currentTimeMillis() and 0x7fffffff).toInt()
+                        val title = call.argument<String>("title") ?: "Ksub"
+                        val body = call.argument<String>("body") ?: ""
+                        val payload = call.argument<String>("payload") ?: ""
+                        AppNotificationHelper.showNotification(applicationContext, id, title, body, payload)
+                        result.success(true)
+                    }
+                    "scheduleNotification" -> {
+                        val id = call.argument<Int>("id") ?: (System.currentTimeMillis() and 0x7fffffff).toInt()
+                        val title = call.argument<String>("title") ?: "Ksub"
+                        val body = call.argument<String>("body") ?: ""
+                        val payload = call.argument<String>("payload") ?: ""
+                        val triggerAtMs = (call.argument<Number>("triggerAtMs")?.toLong()) ?: 0L
+                        if (triggerAtMs > System.currentTimeMillis()) {
+                            AppNotificationHelper.scheduleNotification(
+                                applicationContext,
+                                id,
+                                title,
+                                body,
+                                triggerAtMs,
+                                payload,
+                            )
+                        }
+                        result.success(true)
+                    }
+                    "cancelNotification" -> {
+                        val id = call.argument<Int>("id") ?: 0
+                        AppNotificationHelper.cancelScheduledNotification(applicationContext, id)
+                        result.success(true)
+                    }
+                    "openNotificationSettings" -> {
+                        AppNotificationHelper.openNotificationSettings(this@MainActivity)
+                        result.success(true)
+                    }
+                    "getInitialNotificationPayload" -> {
+                        val payload = intent?.getStringExtra(AppNotificationHelper.EXTRA_NOTIFICATION_PAYLOAD)
+                        if (!payload.isNullOrEmpty()) {
+                            intent?.removeExtra(AppNotificationHelper.EXTRA_NOTIFICATION_PAYLOAD)
+                        }
+                        result.success(payload)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
         pipMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PIP_CHANNEL).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -644,6 +717,31 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val payload = intent.getStringExtra(AppNotificationHelper.EXTRA_NOTIFICATION_PAYLOAD)
+        if (!payload.isNullOrEmpty()) {
+            intent.removeExtra(AppNotificationHelper.EXTRA_NOTIFICATION_PAYLOAD)
+            mainHandler.post {
+                notificationMethodChannel?.invokeMethod("onNotificationTap", payload)
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            val granted = AppNotificationHelper.isPermissionGranted(applicationContext)
+            pendingNotificationPermissionResult?.success(granted)
+            pendingNotificationPermissionResult = null
+        }
+    }
+
     override fun onDestroy() {
         if (isPipReceiverRegistered) {
             try {
@@ -652,6 +750,8 @@ class MainActivity : FlutterActivity() {
             isPipReceiverRegistered = false
         }
         AppForegroundService.stop(applicationContext)
+        pendingNotificationPermissionResult?.success(false)
+        pendingNotificationPermissionResult = null
         pendingMediaPickResult?.error(
             "ACTIVITY_DESTROYED",
             "Activity đã đóng khi đang chọn media",
