@@ -369,8 +369,6 @@ class GeminiLiveClient {
     bool enableCompression = true,
     int compressionTriggerTokens = 32768,
     int compressionTargetTokens = 16384,
-    String? translationTargetLanguageCode,
-    bool echoTargetLanguage = false,
     LiveSetupProfile profile = LiveSetupProfile.full,
     bool includeNonBlockingBehavior = false,
   }) {
@@ -378,11 +376,6 @@ class GeminiLiveClient {
         ? modelId
         : 'models/$modelId';
     final isExtendedThinking = modelId.toLowerCase().contains('extended-thinking');
-    final targetLang = translationTargetLanguageCode?.trim() ?? '';
-    final isLiveTranslate =
-        modelId.toLowerCase().contains('live-translate') ||
-        targetLang.isNotEmpty;
-    final effectiveTargetLang = targetLang.isNotEmpty ? targetLang : 'vi';
 
     final preparedDecls = functionDeclarations.map((decl) {
       final copy = Map<String, dynamic>.from(decl);
@@ -396,14 +389,7 @@ class GeminiLiveClient {
 
     final generationConfig = <String, dynamic>{
       'responseModalities': ['AUDIO'],
-      if (isLiveTranslate)
-        'translationConfig': {
-          'targetLanguageCode': effectiveTargetLang,
-          'echoTargetLanguage': echoTargetLanguage,
-        },
-      if (!isLiveTranslate &&
-          profile == LiveSetupProfile.full &&
-          voiceName.trim().isNotEmpty)
+      if (profile == LiveSetupProfile.full && voiceName.trim().isNotEmpty)
         'speechConfig': {
           'voiceConfig': {
             'prebuiltVoiceConfig': {'voiceName': voiceName.trim()},
@@ -414,13 +400,12 @@ class GeminiLiveClient {
     final setupMap = <String, dynamic>{
       'model': cleanModel,
       'generationConfig': generationConfig,
-      if (!isLiveTranslate || systemPrompt.trim().isNotEmpty)
-        'systemInstruction': {
-          'parts': [
-            {'text': systemPrompt},
-          ],
-        },
-      if (!isLiveTranslate && preparedDecls.isNotEmpty)
+      'systemInstruction': {
+        'parts': [
+          {'text': systemPrompt},
+        ],
+      },
+      if (preparedDecls.isNotEmpty)
         'tools': [
           {'functionDeclarations': preparedDecls},
         ],
@@ -430,10 +415,8 @@ class GeminiLiveClient {
       setupMap['inputAudioTranscription'] = <String, dynamic>{};
       setupMap['outputAudioTranscription'] = <String, dynamic>{};
       if (resumptionHandle != null && resumptionHandle.trim().isNotEmpty) {
-        if (!isLiveTranslate || profile == LiveSetupProfile.full) {
-          setupMap['sessionResumption'] = {'handle': resumptionHandle.trim()};
-        }
-      } else if (!isLiveTranslate) {
+        setupMap['sessionResumption'] = {'handle': resumptionHandle.trim()};
+      } else {
         setupMap['sessionResumption'] = <String, dynamic>{};
       }
     }
@@ -464,8 +447,6 @@ class GeminiLiveClient {
     bool enableCompression = true,
     int compressionTriggerTokens = 32768,
     int compressionTargetTokens = 16384,
-    String? translationTargetLanguageCode,
-    bool echoTargetLanguage = false,
     bool forceRefreshModelDiscovery = false,
   }) async {
     final validKeys = apiKeys
@@ -615,8 +596,6 @@ class GeminiLiveClient {
                   enableCompression: enableCompression,
                   compressionTriggerTokens: compressionTriggerTokens,
                   compressionTargetTokens: compressionTargetTokens,
-                  translationTargetLanguageCode: translationTargetLanguageCode,
-                  echoTargetLanguage: echoTargetLanguage,
                 );
                 sw.stop();
                 _activeApiKey = apiKey;
@@ -771,8 +750,6 @@ class GeminiLiveClient {
     bool enableCompression = true,
     int compressionTriggerTokens = 32768,
     int compressionTargetTokens = 16384,
-    String? translationTargetLanguageCode,
-    bool echoTargetLanguage = false,
     String? resumptionHandle,
   }) async {
     final baseUrl = wsUrlForVersion(apiVersion);
@@ -850,8 +827,6 @@ class GeminiLiveClient {
       enableCompression: enableCompression,
       compressionTriggerTokens: compressionTriggerTokens,
       compressionTargetTokens: compressionTargetTokens,
-      translationTargetLanguageCode: translationTargetLanguageCode,
-      echoTargetLanguage: echoTargetLanguage,
       profile: profile,
       includeNonBlockingBehavior: includeNonBlockingBehavior,
     );

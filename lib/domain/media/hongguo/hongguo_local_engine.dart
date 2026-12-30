@@ -199,16 +199,14 @@ class HongguoLocalEngine {
   /// Xác định thời lượng thực tế tốt nhất (ms) theo thứ tự độ tin cậy:
   /// 1. Native `AudioExtractor.probeDuration` (trên file cục bộ)
   /// 2. `HongguoCencDecryptor.probeMp4FileMetadata` (đọc hộp `moov`/`mdhd`/`stts`)
-  /// 3. `HongguoStreamProxyServer.instance.getSessionDurationMs(vid)` (qua Stream Proxy)
-  /// 4. `videoInfo.durationMs` / cache `getCachedDurationMs(vid)` / `apiDurationRaw`
-  /// 5. `playerDurationMs` -> Fallback `120000` nếu mọi probe đều trả 0.
+  /// 3. `videoInfo.durationMs` / cache `getCachedDurationMs(vid)` / `apiDurationRaw`
+  /// 4. `playerDurationMs` -> Fallback `120000` nếu mọi probe đều trả 0.
   static Future<int> resolveEffectiveDurationMs({
     String? localFilePath,
     String? vid,
     HongguoVideoInfo? videoInfo,
     dynamic apiDurationRaw,
     int? playerDurationMs,
-    int proxySessionDurationMs = 0,
     Future<int> Function(String path)? probeAudioFn,
   }) async {
     if (localFilePath != null &&
@@ -236,12 +234,6 @@ class HongguoLocalEngine {
       }
     }
 
-    if (proxySessionDurationMs > 0) {
-      if (vid != null && vid.isNotEmpty) {
-        rememberDurationMs(vid, proxySessionDurationMs);
-      }
-      return proxySessionDurationMs;
-    }
     if (videoInfo != null && videoInfo.durationMs > 0) {
       return videoInfo.durationMs;
     }

@@ -19,8 +19,6 @@ import '../../../data/repository/history_repository.dart';
 import '../../../data/repository/settings_repository.dart';
 import '../../../data/repository/watch_later_repository.dart';
 import '../../../domain/ai/hongguo_prompt_presets.dart';
-import '../../../domain/ai/live/live_pcm_stream_extractor.dart';
-import '../../../domain/ai/live/live_stream_translator.dart';
 import '../../../domain/ai/offline_mlkit_translator.dart';
 import '../../../domain/media/audio_extractor.dart';
 import '../../../domain/media/hongguo/feed_byte_cache_server.dart';
@@ -30,7 +28,6 @@ import '../../../domain/media/hongguo/hongguo_feed_warmup_service.dart';
 import '../../../domain/media/hongguo/hongguo_local_engine.dart';
 import '../../../domain/media/hongguo/hongguo_remote_video.dart';
 import '../../../domain/media/hongguo/hongguo_similar_engine.dart';
-import '../../../domain/media/hongguo/hongguo_stream_proxy_server.dart';
 import '../hongguo_related_sheet.dart';
 import '../hongguo_resolver_mode_selector.dart';
 import '../../../domain/media/hongguo_resolver.dart';
@@ -46,10 +43,8 @@ import '../../../domain/tts/tts_generation_manager.dart';
 import '../../../player/app_player_controller.dart';
 import '../../../player/tts_audio_scheduler.dart';
 import '../../player/dual_volume_sheet.dart';
-import '../../player/live_translate_sheet.dart';
 import '../../player/subtitle_control_sheet.dart';
 import '../../player/subtitle_overlay.dart';
-import '../../settings/settings_screen.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/custom_prompt_editor_sheet.dart';
 import '../../widgets/interactive_ocr_roi_editor.dart';
@@ -292,7 +287,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   }
 
   bool _isTranslationEnabled = true;
-  bool _showLiveBtnOutside = false;
   bool _showSaveBtnOutside = false;
   bool _showSimilarBtnOutside = false;
   bool _showHideBtnOutside = false;
@@ -308,9 +302,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   TtsAudioScheduler? _ttsScheduler;
   final TtsBackgroundRetryCoordinator _ttsRetryCoordinator =
       TtsBackgroundRetryCoordinator();
-  LiveStreamTranslator? _liveTranslator;
-  bool _waitingLiveWarmupResume = false;
-  Timer? _liveWarmupTimeoutTimer;
 
   // Trạng thái dịch trực tiếp của tập hiện tại
   bool _isTranslatingCurrent = false;
@@ -644,15 +635,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     setState(() {
       _settings = settings;
       _isTranslationEnabled = settings.hongguoTranslateEnabled;
-      _showLiveBtnOutside = settings.hongguoFeedShowLiveButton;
       _showSaveBtnOutside = settings.hongguoFeedShowSaveButton;
       _showSimilarBtnOutside = settings.hongguoFeedShowSimilarButton;
       _showHideBtnOutside = settings.hongguoFeedShowHideButton;
       _preferredQuality = settings.hongguoPreferredQuality;
       _resolverEngine = settings.hongguoVideoResolverEngine;
       _playbackSpeed = settings.hongguoPlaybackSpeed;
-      _liveTranslator?.dispose();
-      _liveTranslator = _createLiveTranslator(settings);
       _isAutoNextEpisode = resolveHongguoFeedAutoNextOnBootstrap(
         isDramaEpisodeMode: _isDramaEpisodeMode,
         persistedSetting: settings.hongguoAutoNextEpisode,
@@ -995,22 +983,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             playbackSpeed: _playbackSpeed,
           );
         }
-        if (_liveTranslator != null &&
-            _liveTranslator!.isEnabled &&
-            _activeController != null) {
-          final isPlaying =
-              _activeController!.value.isPlaying && !_isManuallyPaused;
-          if (_waitingLiveWarmupResume && isPlaying) {
-            _cancelLiveWarmupPause(finishTranslatorWarmup: true);
-          }
-          _liveTranslator!.onVideoStateUpdate(
-            positionMs: pos.inMilliseconds,
-            isPlaying: _waitingLiveWarmupResume ? true : isPlaying,
-            isBuffering: _isPlayerBuffering,
-            isScrubbing: _isScrubbing,
-            playbackSpeed: _playbackSpeed,
-          );
-        }
       }
     });
 
@@ -1029,19 +1001,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         _ttsScheduler!.onVideoStateUpdate(
           positionMs: _currentPos.inMilliseconds,
           isPlaying: _activeController!.value.isPlaying && !_isManuallyPaused,
-          isBuffering: buffering,
-          isScrubbing: _isScrubbing,
-          playbackSpeed: _playbackSpeed,
-        );
-      }
-      if (_liveTranslator != null &&
-          _liveTranslator!.isEnabled &&
-          _activeController != null) {
-        _liveTranslator!.onVideoStateUpdate(
-          positionMs: _currentPos.inMilliseconds,
-          isPlaying: _waitingLiveWarmupResume
-              ? true
-              : (_activeController!.value.isPlaying && !_isManuallyPaused),
           isBuffering: buffering,
           isScrubbing: _isScrubbing,
           playbackSpeed: _playbackSpeed,
@@ -1075,7 +1034,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _stallWatchdog?.cancel();
     unawaited(HongguoCloudAccountService.instance.flushPendingProgress());
     _loadingIndicatorTimer?.cancel();
-    _liveWarmupTimeoutTimer?.cancel();
     _landscapeControlsTimer?.cancel();
     _landscapeControlsAnimController.dispose();
     _landscapeChromeMounted.dispose();
@@ -1086,8 +1044,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _ttsScheduler?.dispose();
     _ttsScheduler = null;
     _ttsRetryCoordinator.dispose();
-    _liveTranslator?.dispose();
-    _liveTranslator = null;
     _disposeStandbyPlayers();
     _activeController?.dispose();
     _activeController = null;
@@ -1299,14 +1255,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
     if (!_isDramaEpisodeMode && index >= 0 && index < _feedItems.length) {
       _settings?.addHongguoSeenSeriesId(_feedItems[index].detail.seriesId);
-    }
-
-    if (_liveTranslator?.isEnabled == true) {
-      final startMs = _pendingInitialSeekMs ?? _currentPos.inMilliseconds;
-      unawaited(_syncLiveTranslatorForIndex(index, startPosMs: startMs));
-      unawaited(
-        _activeController?.setVolume(_settings?.originalVideoVolume ?? 0.25),
-      );
     }
 
     _maintainFeedWindow(index);
@@ -1599,46 +1547,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       if (source != null && !source.isFresh) {
         source = null;
       }
-      if (source != null &&
-          source.videoInfo != null &&
-          source.videoInfo!.isDrmProtected) {
-        final info = source.videoInfo!;
-        if (_liveTranslator?.isEnabled == true) {
-          HongguoStreamProxyServer.instance.registerVideoInfo(
-            vid: item.vid,
-            info: info,
-            seriesId: item.detail.seriesId,
-            episodeIndex: item.episodeIndex,
-          );
-          await HongguoStreamProxyServer.instance.ensureStarted();
-          source = HongguoFeedPreparedSource(
-            url: HongguoStreamProxyServer.instance.getStreamUrl(
-              vid: item.vid,
-              seriesId: item.detail.seriesId,
-              episodeIndex: item.episodeIndex,
-            ),
-            videoInfo: info,
-            vid: item.vid,
-            seriesId: item.detail.seriesId,
-            episodeIndex: item.episodeIndex,
-            resolvedAt: source.resolvedAt,
-          );
-          _preloadedSources[mediaKey] = source;
-        } else if (source.url.startsWith('http://127.0.0.1:') &&
-            info.realMainUrl.isNotEmpty) {
-          source = HongguoFeedPreparedSource(
-            url: info.realMainUrl,
-            decryptionKey: info.contentKeyHex,
-            videoInfo: info,
-            vid: item.vid,
-            seriesId: item.detail.seriesId,
-            episodeIndex: item.episodeIndex,
-            headers: HongguoFeedSessionCache.defaultStreamHeaders,
-            resolvedAt: source.resolvedAt,
-          );
-          _preloadedSources[mediaKey] = source;
-        }
-      }
       if (source == null || source.url.isEmpty) {
         source = await _resolveEpisodeStreamSource(
           item,
@@ -1750,9 +1658,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               Duration(milliseconds: seekMs),
             );
             _ttsScheduler?.onSeek(seekMs);
-            if (_liveTranslator?.isEnabled == true) {
-              unawaited(_liveTranslator!.onSeek(seekMs));
-            }
           } catch (e) {
             debugPrint('[HongguoFeedScreen] initial seek error: $e');
           }
@@ -1953,29 +1858,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         preferredQuality: _preferredQuality,
       );
       if (info.realMainUrl.isNotEmpty) {
-        if (info.isDrmProtected) {
-          HongguoStreamProxyServer.instance.registerVideoInfo(
-            vid: item.vid,
-            info: info,
-            seriesId: item.detail.seriesId,
-            episodeIndex: item.episodeIndex,
-          );
-          if (_liveTranslator?.isEnabled == true) {
-            await HongguoStreamProxyServer.instance.ensureStarted();
-            final proxyUrl = HongguoStreamProxyServer.instance.getStreamUrl(
-              vid: item.vid,
-              seriesId: item.detail.seriesId,
-              episodeIndex: item.episodeIndex,
-            );
-            return HongguoFeedPreparedSource(
-              url: proxyUrl,
-              videoInfo: info,
-              vid: item.vid,
-              seriesId: item.detail.seriesId,
-              episodeIndex: item.episodeIndex,
-            );
-          }
-        }
         return HongguoFeedPreparedSource(
           url: info.realMainUrl,
           decryptionKey: info.isDrmProtected ? info.contentKeyHex : null,
@@ -2984,16 +2866,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     if (_activeController == null) return;
     if (_activeController!.value.isPlaying) {
       _flushCurrentFeedPlaybackPosition();
-      _cancelLiveWarmupPause(finishTranslatorWarmup: false);
       _activeController!.player.pause();
       _ttsScheduler?.pause();
-      _liveTranslator?.onVideoStateUpdate(
-        positionMs: _currentPos.inMilliseconds,
-        isPlaying: false,
-        isBuffering: _isPlayerBuffering,
-        isScrubbing: _isScrubbing,
-        playbackSpeed: _playbackSpeed,
-      );
       setState(() {
         _isManuallyPaused = true;
         _showPlayPauseAnim = true;
@@ -3002,16 +2876,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         _cancelLandscapeControlsTimer();
       }
     } else {
-      _cancelLiveWarmupPause(finishTranslatorWarmup: true);
       _activeController!.player.play();
       _ttsScheduler?.resume();
-      _liveTranslator?.onVideoStateUpdate(
-        positionMs: _currentPos.inMilliseconds,
-        isPlaying: true,
-        isBuffering: _isPlayerBuffering,
-        isScrubbing: _isScrubbing,
-        playbackSpeed: _playbackSpeed,
-      );
       setState(() {
         _isManuallyPaused = false;
         _showPlayPauseAnim = true;
@@ -3069,16 +2935,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         playbackSpeed: speed,
       );
     }
-    _liveTranslator?.onVideoStateUpdate(
-      positionMs: _currentPos.inMilliseconds,
-      isPlaying: _waitingLiveWarmupResume
-          ? true
-          : ((_activeController?.value.isPlaying ?? false) &&
-                !_isManuallyPaused),
-      isBuffering: _isPlayerBuffering,
-      isScrubbing: _isScrubbing,
-      playbackSpeed: speed,
-    );
   }
 
   Future<void> _applyPlaybackSpeed(double speed) async {
@@ -3391,7 +3247,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     );
   }
 
-  /// Mở bảng cài đặt nhanh khi nhấn giữ vào video (gồm 4 tác vụ nhanh + Tốc độ, Chất lượng & Dịch ML Kit).
+  /// Mở bảng cài đặt nhanh khi nhấn giữ vào video (gồm 3 tác vụ nhanh + Tốc độ, Chất lượng & Dịch ML Kit).
   Future<void> _showFeedQuickSettingsSheet() async {
     HapticFeedback.mediumImpact();
     final quickSettings = _settings ?? await SettingsRepository.getInstance();
@@ -3442,73 +3298,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            // 0. Hàng 4 tác vụ nhanh gọn: Dịch Live · Lưu lại · Tương tự · Ẩn nút
+                            // 0. Hàng 3 tác vụ nhanh gọn: Lưu lại · Tương tự · Ẩn nút
                             if (currentItem != null) ...[
                               Row(
                                 children: [
-                                  Builder(
-                                    builder: (_) {
-                                      final translator = _liveTranslator;
-                                      if (translator == null) {
-                                        return _buildQuickActionTile(
-                                          icon: Icons.spatial_audio_rounded,
-                                          label: 'Dịch Live',
-                                          highlightColor: const Color(
-                                            0xFF64B5F6,
-                                          ),
-                                          onTap: () {
-                                            Navigator.of(ctx).pop();
-                                            _openLiveTranslateSheet();
-                                          },
-                                          onLongPress: () {
-                                            HapticFeedback.mediumImpact();
-                                            _toggleLiveTranslate(true);
-                                            if (sheetCtx.mounted) {
-                                              setSheetState(() {});
-                                            }
-                                          },
-                                        );
-                                      }
-                                      return Expanded(
-                                        child: AnimatedBuilder(
-                                          animation: translator,
-                                          builder: (_, _) {
-                                            final isActive =
-                                                translator.isEnabled;
-                                            return Row(
-                                              children: [
-                                                _buildQuickActionTile(
-                                                  icon: Icons
-                                                      .spatial_audio_rounded,
-                                                  label: isActive
-                                                      ? '+${translator.leadSeconds.toStringAsFixed(1)}s'
-                                                      : 'Dịch Live',
-                                                  highlightColor: const Color(
-                                                    0xFF64B5F6,
-                                                  ),
-                                                  isActive: isActive,
-                                                  onTap: () {
-                                                    Navigator.of(ctx).pop();
-                                                    _openLiveTranslateSheet();
-                                                  },
-                                                  onLongPress: () {
-                                                    HapticFeedback.mediumImpact();
-                                                    _toggleLiveTranslate(
-                                                      !isActive,
-                                                    );
-                                                    if (sheetCtx.mounted) {
-                                                      setSheetState(() {});
-                                                    }
-                                                  },
-                                                ),
-                                              ],
-                                            );
-                                          },
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                  const SizedBox(width: 8),
                                   Expanded(
                                     child:
                                         ValueListenableBuilder<
@@ -3733,7 +3526,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                                           Flexible(
                                             child: Text(
                                               _outsideButtonCount > 0
-                                                  ? 'Hiện nút ($_outsideButtonCount/4)'
+                                                  ? 'Hiện nút ($_outsideButtonCount/3)'
                                                   : 'Hiện nút',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
@@ -4337,7 +4130,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   }
 
   int get _outsideButtonCount =>
-      (_showLiveBtnOutside ? 1 : 0) +
       (_showSaveBtnOutside ? 1 : 0) +
       (_showSimilarBtnOutside ? 1 : 0) +
       (_showHideBtnOutside ? 1 : 0);
@@ -4345,12 +4137,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   void _setAllOutsideButtons(bool visible) {
     HapticFeedback.lightImpact();
     setState(() {
-      _showLiveBtnOutside = visible;
       _showSaveBtnOutside = visible;
       _showSimilarBtnOutside = visible;
       _showHideBtnOutside = visible;
     });
-    _settings?.hongguoFeedShowLiveButton = visible;
     _settings?.hongguoFeedShowSaveButton = visible;
     _settings?.hongguoFeedShowSimilarButton = visible;
     _settings?.hongguoFeedShowHideButton = visible;
@@ -4468,11 +4258,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                           ),
                           TextButton(
                             onPressed: () {
-                              _setAllOutsideButtons(_outsideButtonCount < 4);
+                              _setAllOutsideButtons(_outsideButtonCount < 3);
                               if (sheetCtx.mounted) setSheetState(() {});
                             },
                             child: Text(
-                              _outsideButtonCount < 4 ? 'Hiện cả 4' : 'Thu gọn',
+                              _outsideButtonCount < 3 ? 'Hiện cả 3' : 'Thu gọn',
                               style: const TextStyle(
                                 color: AppColors.primaryEmerald,
                                 fontSize: 12.5,
@@ -4496,18 +4286,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            buildButtonSwitch(
-                              icon: Icons.spatial_audio_rounded,
-                              iconColor: const Color(0xFF64B5F6),
-                              title: 'Dịch Live',
-                              subtitle: 'Nút nghe dịch trực tiếp Gemini Live',
-                              value: _showLiveBtnOutside,
-                              onChanged: (v) {
-                                setState(() => _showLiveBtnOutside = v);
-                                _settings?.hongguoFeedShowLiveButton = v;
-                              },
-                            ),
-                            const Divider(height: 1, color: Colors.white10),
                             buildButtonSwitch(
                               icon: Icons.star_rounded,
                               iconColor: const Color(0xFFFFB800),
@@ -5062,21 +4840,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                         ),
                       ],
                     ),
-                  ),
-                ),
-              ),
-
-            // 5b. Phụ đề Live Translate tạm thời trên Feed
-            if (_liveTranslator != null && !_isCleanMode)
-              Positioned(
-                left: 14,
-                right: 76,
-                bottom: MediaQuery.of(context).padding.bottom + 148,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: LiveTranslateCaptionBanner(
-                    translator: _liveTranslator!,
-                    onTap: _openLiveTranslateSheet,
                   ),
                 ),
               ),
@@ -6387,10 +6150,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  ..._buildCoreRightActionButtons(
-                    item,
-                    includeOptionalLiveButton: true,
-                  ),
+                  ..._buildCoreRightActionButtons(item),
 
                   if (_showSaveBtnOutside) ...[
                     const SizedBox(height: 14),
@@ -6494,7 +6254,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   List<Widget> _buildCoreRightActionButtons(
     FeedDramaPageItem item, {
     double spacing = 14,
-    bool includeOptionalLiveButton = false,
   }) {
     return [
       // 1. Nút Vietsub Trực Tiếp
@@ -6502,10 +6261,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       SizedBox(height: spacing),
       // 2. Nút Lồng Tiếng AI Trực Tiếp
       _buildDubbingButton(item),
-      if (includeOptionalLiveButton && _showLiveBtnOutside) ...[
-        SizedBox(height: spacing),
-        _buildOutsideLiveTranslateButton(),
-      ],
       SizedBox(height: spacing),
       // 3. Nút Tự động chuyển tập (kèm Dịch & Lồng tiếng trước trong nền)
       _buildAutoNextEpisodeButton(item),
@@ -6563,46 +6318,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     );
   }
 
-  Widget _buildOutsideLiveTranslateButton() {
-    final translator = _liveTranslator;
-    if (translator == null) {
-      return _buildOutsideActionButton(
-        icon: Icons.spatial_audio_rounded,
-        label: 'Dịch Live',
-        onTap: () {
-          HapticFeedback.lightImpact();
-          _openLiveTranslateSheet();
-        },
-        onLongPress: () {
-          HapticFeedback.mediumImpact();
-          _toggleLiveTranslate(true);
-        },
-      );
-    }
-    return AnimatedBuilder(
-      animation: translator,
-      builder: (_, _) {
-        final isActive = translator.isEnabled;
-        return _buildOutsideActionButton(
-          icon: Icons.spatial_audio_rounded,
-          iconColor: isActive ? const Color(0xFF64B5F6) : Colors.white,
-          label: isActive
-              ? '+${translator.leadSeconds.toStringAsFixed(1)}s'
-              : 'Dịch Live',
-          isActive: isActive,
-          onTap: () {
-            HapticFeedback.lightImpact();
-            _openLiveTranslateSheet();
-          },
-          onLongPress: () {
-            HapticFeedback.mediumImpact();
-            _toggleLiveTranslate(!isActive);
-          },
-        );
-      },
-    );
-  }
-
   /// Thanh tua tiến trình dạng Scrubber với thanh trượt mượt mà (Hongguo Style)
   Widget _buildProgressScrubber() {
     final durMs = _currentDur.inMilliseconds;
@@ -6620,13 +6335,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           onHorizontalDragStart: (details) {
             _cancelLandscapeControlsTimer();
             _ttsScheduler?.pause();
-            _liveTranslator?.onVideoStateUpdate(
-              positionMs: _currentPos.inMilliseconds,
-              isPlaying: false,
-              isBuffering: _isPlayerBuffering,
-              isScrubbing: true,
-              playbackSpeed: _playbackSpeed,
-            );
             setState(() {
               _isScrubbing = true;
               _scrubValue = (details.localPosition.dx / totalWidth).clamp(
@@ -6648,18 +6356,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               final targetPos = Duration(
                 milliseconds: (_scrubValue * durMs).toInt(),
               );
-              final wasPlaying =
-                  (_activeController!.value.isPlaying && !_isManuallyPaused) ||
-                  _waitingLiveWarmupResume;
               _activeController!.player.seek(targetPos);
               _ttsScheduler?.onSeek(targetPos.inMilliseconds);
-              if (_liveTranslator?.isEnabled == true) {
-                if (wasPlaying &&
-                    (_liveTranslator?.pauseVideoOnWarmup ?? false)) {
-                  unawaited(_beginLiveWarmupPauseIfNeeded());
-                }
-                unawaited(_liveTranslator!.onSeek(targetPos.inMilliseconds));
-              }
             }
             setState(() {
               _isScrubbing = false;
@@ -6882,244 +6580,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  LiveStreamTranslator _createLiveTranslator(SettingsRepository settings) {
-    final translator = LiveStreamTranslator(settings: settings);
-    translator.onFirstOutputArrived = _handleLiveTranslatorFirstOutput;
-    return translator;
-  }
-
-  void _cancelLiveWarmupPause({bool finishTranslatorWarmup = false}) {
-    _liveWarmupTimeoutTimer?.cancel();
-    _liveWarmupTimeoutTimer = null;
-    _waitingLiveWarmupResume = false;
-    if (finishTranslatorWarmup) {
-      _liveTranslator?.finishWarmup();
-    }
-  }
-
-  void _handleLiveTranslatorFirstOutput() {
-    if (!mounted) return;
-    _liveWarmupTimeoutTimer?.cancel();
-    _liveWarmupTimeoutTimer = null;
-    if (!_waitingLiveWarmupResume) return;
-    _waitingLiveWarmupResume = false;
-    _liveTranslator?.finishWarmup();
-    if (!_isManuallyPaused &&
-        _activeController != null &&
-        !_activeController!.value.isPlaying) {
-      unawaited(_activeController!.player.play());
-    }
-    setState(() {});
-  }
-
-  Future<bool> _beginLiveWarmupPauseIfNeeded() async {
-    final controller = _activeController;
-    final translator = _liveTranslator;
-    if (!mounted ||
-        controller == null ||
-        _isManuallyPaused ||
-        !controller.value.isPlaying ||
-        translator == null ||
-        !translator.pauseVideoOnWarmup) {
-      return false;
-    }
-    _waitingLiveWarmupResume = true;
-    _liveWarmupTimeoutTimer?.cancel();
-    _liveWarmupTimeoutTimer = Timer(
-      const Duration(milliseconds: 2800),
-      _handleLiveTranslatorFirstOutput,
-    );
-    await controller.player.pause();
-    return true;
-  }
-
-  Future<LiveAudioSource?> _resolveLiveAudioSourceForIndex(int index) async {
-    if (index < 0 || index >= _feedItems.length) return null;
-    final item = _feedItems[index];
-    final label = '${item.detail.title} - Tập ${item.episodeIndex}';
-
-    try {
-      final cached = await VideoCacheManager.findCachedFile(
-        url: '',
-        seriesId: item.detail.seriesId,
-        episodeIndex: item.episodeIndex,
-      );
-      if (cached != null &&
-          cached.existsSync() &&
-          cached.lengthSync() > 1024 * 50) {
-        return LiveAudioSource(mediaPath: cached.path, sourceLabel: label);
-      }
-    } catch (_) {}
-
-    final mediaKey = _mediaKey(item);
-    var source = _preloadedSources[mediaKey];
-    if (source == null || source.url.isEmpty) {
-      try {
-        source = await _resolveEpisodeStreamSource(item);
-        _preloadedSources[mediaKey] = source;
-      } catch (e) {
-        debugPrint('[HongguoFeed] Không phân giải được luồng live audio: $e');
-        return null;
-      }
-    }
-
-    // Video Hồng Quả có CENC DRM -> đẩy qua HongguoStreamProxyServer (giải mã sạch trên RAM + dùng chung cache)
-    if (source.decryptionKey != null && source.decryptionKey!.isNotEmpty) {
-      await HongguoStreamProxyServer.instance.ensureStarted();
-      final resolvedVid = source.vid.isNotEmpty ? source.vid : item.vid;
-      if (source.videoInfo != null) {
-        HongguoStreamProxyServer.instance.registerVideoInfo(
-          vid: resolvedVid,
-          info: source.videoInfo!,
-          seriesId: item.detail.seriesId,
-          episodeIndex: item.episodeIndex,
-        );
-      }
-      final proxyUrl = HongguoStreamProxyServer.instance.getStreamUrl(
-        vid: resolvedVid,
-        seriesId: item.detail.seriesId,
-        episodeIndex: item.episodeIndex,
-      );
-      return LiveAudioSource(mediaPath: proxyUrl, sourceLabel: label);
-    }
-
-    return LiveAudioSource(
-      mediaPath: source.url,
-      headers: source.headers,
-      sourceLabel: label,
-    );
-  }
-
-  Future<void> _syncLiveTranslatorForIndex(
-    int index, {
-    int startPosMs = 0,
-  }) async {
-    final translator = _liveTranslator;
-    final settings = _settings;
-    if (translator == null || !translator.isEnabled || settings == null) {
-      return;
-    }
-    _cancelLiveWarmupPause(finishTranslatorWarmup: false);
-    final liveSourceFuture = _resolveLiveAudioSourceForIndex(index);
-    await translator.prepareForSourceSwitch();
-    final liveSource = await liveSourceFuture;
-    if (!mounted ||
-        index != _currentIndex ||
-        !translator.isEnabled ||
-        liveSource == null ||
-        !liveSource.isValid) {
-      return;
-    }
-    await translator.updateSource(
-      source: liveSource,
-      positionMs: startPosMs,
-      apiKeys: settings.geminiApiKeys,
-      playbackSpeed: _playbackSpeed,
-    );
-  }
-
-  Future<void> _toggleLiveTranslate(bool enabled) async {
-    final settings = _settings ?? await SettingsRepository.getInstance();
-    _settings = settings;
-    final translator = _liveTranslator ?? _createLiveTranslator(settings);
-    _liveTranslator = translator;
-
-    if (!enabled) {
-      _cancelLiveWarmupPause(finishTranslatorWarmup: true);
-      await translator.stop();
-      if (!_isTtsActive) {
-        await _activeController?.setVolume(1.0);
-      }
-      if (mounted) setState(() {});
-      return;
-    }
-
-    if (settings.geminiApiKeys.isEmpty) {
-      await translator.start(
-        source: const LiveAudioSource(mediaPath: ''),
-        apiKeys: const [],
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text(
-              'Chưa có Gemini API Key. Hãy thêm key trong Cài đặt để bật Nghe Dịch Live.',
-            ),
-            backgroundColor: Colors.orangeAccent.shade700,
-          ),
-        );
-        setState(() {});
-      }
-      return;
-    }
-
-    final liveSource = await _resolveLiveAudioSourceForIndex(_currentIndex);
-    if (liveSource == null || !liveSource.isValid) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Chưa sẵn sàng luồng âm thanh để nghe dịch live.'),
-            backgroundColor: Colors.orangeAccent,
-          ),
-        );
-      }
-      return;
-    }
-
-    if (_isTtsActive) {
-      await _stopTtsPlayback();
-    }
-
-    final wasPlaying =
-        (_activeController?.value.isPlaying ?? false) && !_isManuallyPaused;
-    final posMs = _currentPos.inMilliseconds;
-    if (wasPlaying) {
-      await _beginLiveWarmupPauseIfNeeded();
-    }
-
-    await translator.start(
-      source: liveSource,
-      apiKeys: settings.geminiApiKeys,
-      initialPositionMs: posMs,
-      playbackSpeed: _playbackSpeed,
-      isPlaying: wasPlaying,
-    );
-    await _activeController?.setVolume(settings.originalVideoVolume);
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _openLiveTranslateSheet() async {
-    final settings = _settings ?? await SettingsRepository.getInstance();
-    _settings = settings;
-    final translator = _liveTranslator ?? _createLiveTranslator(settings);
-    _liveTranslator = translator;
-    if (!mounted) return;
-    await showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) => LiveTranslateSheet(
-        translator: translator,
-        settings: settings,
-        originalVideoVolume: settings.originalVideoVolume,
-        hasGeminiKeys: settings.geminiApiKeys.isNotEmpty,
-        onOriginalVideoVolumeChanged: (val) {
-          settings.originalVideoVolume = val;
-          if (_isTtsActive || translator.isEnabled) {
-            _activeController?.setVolume(val);
-          }
-          if (mounted) setState(() {});
-        },
-        onToggleEnabled: _toggleLiveTranslate,
-        onOpenGeminiSettings: () async {
-          await Navigator.of(context)
-              .push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-          if (mounted) setState(() {});
-        },
       ),
     );
   }
@@ -8486,10 +7946,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   /// Bắt đầu phát âm thanh lồng tiếng AI đồng bộ với video
   Future<void> _startTtsPlayback(SubtitleDocument doc) async {
-    if (_liveTranslator?.isEnabled == true) {
-      _cancelLiveWarmupPause(finishTranslatorWarmup: true);
-      await _liveTranslator!.stop();
-    }
     final pitch = _settings?.ttsVoicePitch ?? 1.0;
     final warmth = _settings?.ttsVoiceWarmth ?? 0.0;
     final brightness = _settings?.ttsVoiceBrightness ?? 0.0;
@@ -8524,9 +7980,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       await _ttsScheduler!.setEnabled(false);
     }
     _isTtsActive = false;
-    if (!(_liveTranslator?.isEnabled ?? false)) {
-      await _activeController?.setVolume(1.0);
-    }
+    await _activeController?.setVolume(1.0);
     if (mounted) setState(() {});
   }
 
