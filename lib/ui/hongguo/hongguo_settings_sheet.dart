@@ -11,6 +11,7 @@ import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
 import '../widgets/interactive_ocr_roi_editor.dart';
 import '../widgets/online_ai_provider_selector.dart';
+import '../widgets/tinyasr_model_manager_sheet.dart';
 import 'hongguo_resolver_mode_selector.dart';
 
 class HongguoSettingsSheet extends StatefulWidget {
@@ -413,6 +414,18 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                           cardShadows: cardShadows,
                           accent: accent,
                           readableAccent: readableAccent,
+                        ),
+                      ],
+                      if (_subtitleSourceMode == 'tinyasr_local') ...[
+                        const SizedBox(height: 10),
+                        _buildHongguoTinyAsrQuickCard(
+                          palette: palette,
+                          cardBg: cardBg,
+                          cardShadows: cardShadows,
+                          accent: const Color(0xFF0EA5E9),
+                          readableAccent: palette.readableAccent(
+                            const Color(0xFF0EA5E9),
+                          ),
                         ),
                       ],
                       const SizedBox(height: 14),
@@ -1056,6 +1069,12 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
         badge: 'MẶC ĐỊNH',
       ),
       (
+        key: 'tinyasr_local',
+        label: 'TinyASR Local',
+        sub: 'Nghe offline iOS (0 cloud)',
+        badge: 'OFFLINE',
+      ),
+      (
         key: 'gemini_audio',
         label: 'Gemini Audio',
         sub: isGemma ? 'Cần Gemini Flash' : 'Nghe thẳng Audio',
@@ -1068,6 +1087,88 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
         badge: null,
       ),
     ];
+
+    Widget buildSourceTile(({String key, String label, String sub, String? badge}) m) {
+      final selected = _subtitleSourceMode == m.key;
+      final disabled = m.key == 'gemini_audio' && isGemma;
+      final tileAccent = m.key == 'tinyasr_local'
+          ? const Color(0xFF0EA5E9)
+          : accent;
+      final tileReadable = palette.readableAccent(tileAccent);
+      return Expanded(
+        child: GestureDetector(
+          key: Key('hongguo_source_mode_${m.key}'),
+          onTap: disabled
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _subtitleSourceMode = m.key);
+                  _persistSettings();
+                },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+            decoration: BoxDecoration(
+              color: selected ? tileAccent.withValues(alpha: 0.14) : cardBg,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: selected ? tileAccent : palette.border,
+                width: selected ? 1.5 : 1.0,
+              ),
+              boxShadow: cardShadows,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (m.badge != null) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tileAccent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      m.badge!,
+                      style: TextStyle(
+                        color: tileReadable,
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                ],
+                Text(
+                  m.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: disabled
+                        ? palette.textMuted
+                        : (selected ? tileReadable : palette.textPrimary),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  m.sub,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 10,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1083,97 +1184,89 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
         ),
         const SizedBox(height: 6),
         Row(
-          children: modes.map((m) {
-            final selected = _subtitleSourceMode == m.key;
-            final disabled = m.key == 'gemini_audio' && isGemma;
-            return Expanded(
-              child: Padding(
-                padding: EdgeInsets.only(
-                  right: m.key == 'capcut_stt' ? 0 : 6,
-                ),
-                child: GestureDetector(
-                  key: Key('hongguo_source_mode_${m.key}'),
-                  onTap: disabled
-                      ? null
-                      : () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _subtitleSourceMode = m.key);
-                          _persistSettings();
-                        },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? accent.withValues(alpha: 0.14)
-                          : cardBg,
-                      borderRadius: BorderRadius.circular(11),
-                      border: Border.all(
-                        color: selected ? accent : palette.border,
-                        width: selected ? 1.5 : 1.0,
-                      ),
-                      boxShadow: cardShadows,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (m.badge != null) ...[
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              m.badge!,
-                              style: TextStyle(
-                                color: readableAccent,
-                                fontSize: 8.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                        ],
-                        Text(
-                          m.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: disabled
-                                ? palette.textMuted
-                                : (selected
-                                      ? readableAccent
-                                      : palette.textPrimary),
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          m.sub,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: palette.textSecondary,
-                            fontSize: 10,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }).toList(growable: false),
+          children: [
+            buildSourceTile(modes[0]),
+            const SizedBox(width: 6),
+            buildSourceTile(modes[1]),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            buildSourceTile(modes[2]),
+            const SizedBox(width: 6),
+            buildSourceTile(modes[3]),
+          ],
         ),
       ],
+    );
+  }
+
+  Widget _buildHongguoTinyAsrQuickCard({
+    required AppThemePalette palette,
+    required Color cardBg,
+    required List<BoxShadow> cardShadows,
+    required Color accent,
+    required Color readableAccent,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+        boxShadow: cardShadows,
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.memory_rounded, color: readableAccent, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'TinyASR Offline (Tiếng Trung zh)',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Nghe trực tiếp trên iPhone (tự tải model zh ~37 MB ở lần chạy đầu)',
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 11,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.tonal(
+            style: FilledButton.styleFrom(
+              backgroundColor: accent.withValues(alpha: 0.15),
+              foregroundColor: readableAccent,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: const Size(0, 32),
+            ),
+            onPressed: () {
+              TinyAsrModelManagerSheet.show(
+                context,
+                accentColor: accent,
+                highlightPackId: 'zh',
+              );
+            },
+            child: const Text(
+              'Model',
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
     );
   }
 

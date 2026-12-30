@@ -26,6 +26,7 @@ import '../../domain/notification/app_notification_service.dart';
 import '../../domain/pipeline/subtitling_pipeline.dart';
 import '../../domain/service/foreground_service_manager.dart';
 import '../theme/app_theme.dart';
+import '../widgets/tinyasr_model_manager_sheet.dart';
 import 'progress_bottom_sheet.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -80,6 +81,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? _douyinDownloadMessage;
 
   String _selectedSourceLang = 'zh-CN';
+  String _selectedSttEngine = 'capcut';
   String _selectedEngine = 'gemini-3.5-flash-lite';
   String _selectedTargetLang = 'vi-VN';
   final _customPromptController = TextEditingController();
@@ -97,6 +99,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     MapEntry('vi-VN', '🇻🇳 Tiếng Việt (vi-VN)'),
     MapEntry('ja-JP', '🇯🇵 Tiếng Nhật (ja-JP)'),
     MapEntry('ko-KR', '🇰🇷 Tiếng Hàn (ko-KR)'),
+    MapEntry('auto', '✨ Tự nhận diện (TinyLID)'),
   ];
 
   static const _targetLanguageOptions = [
@@ -131,6 +134,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _settings = s;
       _selectedSourceLang = s.defaultSourceLanguage;
+      _selectedSttEngine = s.sttEngine;
       _selectedEngine = s.selectedModel;
       _selectedTargetLang = s.targetLanguage;
       _customPromptController.text = s.geminiCustomPrompt;
@@ -442,6 +446,9 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (_settings?.bilibiliSubtitleSource == 'capcut_always') {
               _probeStatusMessage =
                   '⚡ Video$partInfo có phụ đề Bilibili (${subs.first.languageName}) nhưng bạn đã cài đặt bỏ qua để luôn nhận diện qua CapCut STT.';
+            } else if (_settings?.bilibiliSubtitleSource == 'tinyasr_always') {
+              _probeStatusMessage =
+                  '⚡ Video$partInfo có phụ đề Bilibili (${subs.first.languageName}) nhưng bạn đã cài đặt bỏ qua để nghe offline qua TinyASR Local.';
             } else {
               _probeStatusMessage =
                   '✨ Video$partInfo có sẵn phụ đề Bilibili (${subs.first.languageName})! (Chọn AI để dịch nhanh từ phụ đề, hoặc chọn CapCut để nghe lại âm thanh).';
@@ -626,6 +633,10 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (_settings?.bilibiliSubtitleSource == 'capcut_always') {
                 _probeStatusMessage =
                     '⚡ Video (P$pageIndex) có phụ đề Bilibili (${subs.first.languageName}) nhưng bạn đã cài đặt bỏ qua để luôn nhận diện qua CapCut STT.';
+              } else if (_settings?.bilibiliSubtitleSource ==
+                  'tinyasr_always') {
+                _probeStatusMessage =
+                    '⚡ Video (P$pageIndex) có phụ đề Bilibili (${subs.first.languageName}) nhưng bạn đã cài đặt bỏ qua để nghe offline qua TinyASR Local.';
               } else {
                 _probeStatusMessage =
                     '✨ Video (P$pageIndex) có sẵn phụ đề Bilibili (${subs.first.languageName})! (Chọn AI để dịch nhanh từ phụ đề, hoặc chọn CapCut để nghe lại âm thanh).';
@@ -680,6 +691,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     _settings!
       ..defaultSourceLanguage = _selectedSourceLang
+      ..sttEngine = _selectedSttEngine
       ..selectedModel = _selectedEngine
       ..targetLanguage = _selectedTargetLang
       ..selectedStyle = effectiveStyle
@@ -706,6 +718,8 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       targetLanguage: _selectedTargetLang,
       geminiThreadCount: _settings!.geminiThreadCount,
       geminiBatchSize: _settings!.geminiBatchSize,
+      useTinyAsrLocal:
+          _selectedEngine != 'capcut' && _selectedSttEngine == 'tinyasr_local',
     );
     _activePipeline = pipeline;
 
@@ -2007,6 +2021,101 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _buildLanguagePairRow(palette, accent),
                   const SizedBox(height: 14),
 
+                  // Bộ máy nghe giọng & bóc tách lời thoại (STT -> SRT)
+                  if (_selectedEngine != 'capcut') ...[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '🎙️ Bộ máy tạo phụ đề (STT):',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: palette.textSecondary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (_selectedSttEngine == 'tinyasr_local')
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () {
+                              TinyAsrModelManagerSheet.show(
+                                context,
+                                accentColor: const Color(0xFF0EA5E9),
+                              );
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.download_rounded,
+                                    size: 14,
+                                    color: palette.readableAccent(
+                                      const Color(0xFF0EA5E9),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'Model',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: palette.readableAccent(
+                                        const Color(0xFF0EA5E9),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _buildStudioSttChoice(
+                            palette: palette,
+                            accent: accent,
+                            title: 'CapCut Cloud',
+                            subtitle: 'Online • Nhanh',
+                            icon: Icons.cloud_outlined,
+                            selected: _selectedSttEngine == 'capcut',
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _selectedSttEngine = 'capcut');
+                              _settings?.sttEngine = 'capcut';
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _buildStudioSttChoice(
+                            palette: palette,
+                            accent: const Color(0xFF0EA5E9),
+                            title: 'TinyASR Local',
+                            subtitle: 'Offline iOS • 0 Cloud',
+                            icon: Icons.memory_rounded,
+                            selected: _selectedSttEngine == 'tinyasr_local',
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(
+                                () => _selectedSttEngine = 'tinyasr_local',
+                              );
+                              _settings?.sttEngine = 'tinyasr_local';
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+
                   // Bộ máy Dịch thuật phụ đề
                   Text(
                     '🤖 Bộ máy Dịch thuật phụ đề:',
@@ -2162,6 +2271,69 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return widget.hideAppBar
         ? scaffold
         : AppTabBackdrop(tab: AppTabId.studio, child: scaffold);
+  }
+
+  Widget _buildStudioSttChoice({
+    required AppThemePalette palette,
+    required Color accent,
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final readable = palette.readableAccent(accent);
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? accent.withValues(alpha: 0.13) : palette.surfaceAlt,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? accent : palette.border,
+            width: selected ? 1.4 : 1.0,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: selected ? readable : palette.textMuted,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: selected ? readable : palette.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: palette.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   String _shortLanguageLabel(String fullLabel) =>

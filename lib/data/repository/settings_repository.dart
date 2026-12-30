@@ -492,9 +492,44 @@ class SettingsRepository {
 
   static const List<String> validHongguoSubtitleSourceModes = <String>[
     'ocr',
+    'tinyasr_local',
     'gemini_audio',
     'capcut_stt',
   ];
+
+  static const List<String> validSttEngines = <String>[
+    'capcut',
+    'tinyasr_local',
+  ];
+
+  static String normalizeSttEngine(String? raw) {
+    final clean = raw?.trim().toLowerCase() ?? '';
+    return validSttEngines.contains(clean) ? clean : 'capcut';
+  }
+
+  /// Bộ máy bóc tách lời thoại (STT) mặc định cho Studio, Video Player và Bilibili fallback:
+  /// `'capcut'` (CapCut Cloud) | `'tinyasr_local'` (TinyASR Offline cục bộ trên iOS).
+  String get sttEngine => normalizeSttEngine(prefs.getString('stt_engine'));
+  set sttEngine(String v) =>
+      prefs.setString('stt_engine', normalizeSttEngine(v));
+
+  /// Beam width cho TinyASR (1 = Nhanh nhất, 4 = Chuẩn xác mặc định).
+  int get tinyAsrBeamWidth =>
+      (prefs.getInt('tinyasr_beam_width') ?? 4).clamp(1, 4);
+  set tinyAsrBeamWidth(int v) =>
+      prefs.setInt('tinyasr_beam_width', v.clamp(1, 4));
+
+  /// Độ dài tối đa gợi ý cho mỗi dòng SRT chữ CJK (Trung, Nhật, Thái...) khi gom từ TinyASR.
+  int get tinyAsrMaxCharsCjk =>
+      (prefs.getInt('tinyasr_max_chars_cjk') ?? 20).clamp(10, 36);
+  set tinyAsrMaxCharsCjk(int v) =>
+      prefs.setInt('tinyasr_max_chars_cjk', v.clamp(10, 36));
+
+  /// Độ dài tối đa gợi ý cho mỗi dòng SRT chữ Latin / Tiếng Việt khi gom từ TinyASR.
+  int get tinyAsrMaxCharsLatin =>
+      (prefs.getInt('tinyasr_max_chars_latin') ?? 42).clamp(20, 70);
+  set tinyAsrMaxCharsLatin(int v) =>
+      prefs.setInt('tinyasr_max_chars_latin', v.clamp(20, 70));
 
   static const List<String> validHongguoOcrModels = <String>[
     'paddle_v6_tiny',
@@ -610,6 +645,15 @@ class SettingsRepository {
       return false;
     }
     if (hongguoSubtitleSourceMode != 'ocr') return false;
+    return AiModelRegistry.isGeminiFamily(engine);
+  }
+
+  /// Kiểm tra xem phiên Hồng Quả hiện tại có dùng TinyASR Offline (nhận diện giọng nói cục bộ) không.
+  bool shouldUseHongguoTinyAsr(String engine) {
+    if (hongguoTranslationMode.trim().toLowerCase() != 'api_online') {
+      return false;
+    }
+    if (hongguoSubtitleSourceMode != 'tinyasr_local') return false;
     return AiModelRegistry.isGeminiFamily(engine);
   }
 
@@ -785,8 +829,9 @@ class SettingsRepository {
       prefs.setInt('player_buffer_size_mb', v.clamp(32, 256));
 
   /// Nguồn lấy phụ đề gốc cho video Bilibili:
-  /// 'bilibili_first': Ưu tiên phụ đề gốc Bilibili (nếu có, nếu không mới qua CapCut) - mặc định
+  /// 'bilibili_first': Ưu tiên phụ đề gốc Bilibili (nếu có, nếu không mới qua STT) - mặc định
   /// 'capcut_always': Bỏ qua phụ đề Bilibili, luôn nhận diện âm thanh trực tiếp qua CapCut STT
+  /// 'tinyasr_always': Bỏ qua phụ đề Bilibili, luôn nhận diện âm thanh offline qua TinyASR Local
   String get bilibiliSubtitleSource =>
       prefs.getString('bilibili_subtitle_source') ?? 'bilibili_first';
   set bilibiliSubtitleSource(String v) =>

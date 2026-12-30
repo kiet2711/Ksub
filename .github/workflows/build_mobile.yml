@@ -113,6 +113,25 @@ jobs:
       - name: Run Tests
         run: flutter test
 
+      - name: Cache TinyASR Rust build (iOS)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/
+            ios/KsubTinyAsr/.build/
+            ios/KsubTinyAsr/Vendor/libtinyasr.a
+          key: tinyasr-ios-c2e03f26-${{ hashFiles('ios/KsubTinyAsr/build_ios.sh') }}
+
+      - name: Build TinyASR static library (iOS ARM64)
+        run: |
+          if [[ ! -f ios/KsubTinyAsr/Vendor/libtinyasr.a ]]; then
+            bash ios/KsubTinyAsr/build_ios.sh
+          else
+            echo "Using cached ios/KsubTinyAsr/Vendor/libtinyasr.a"
+            ls -lh ios/KsubTinyAsr/Vendor/libtinyasr.a
+          fi
+
       - name: Build iOS (No Codesign)
         run: flutter build ios --release --no-codesign
 

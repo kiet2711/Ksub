@@ -317,11 +317,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     bool useGeminiDirectAudio = false;
     bool useHongguoOcr = false;
+    bool useTinyAsrLocal = false;
     String hongguoGenrePreset = 'auto';
     var effectiveSourceLang = _settings.defaultSourceLanguage;
 
     if (isBilibili) {
       translationEngine = _settings.resolveBilibiliTranslationEngine();
+      useTinyAsrLocal =
+          Platform.isIOS &&
+          translationEngine != 'capcut' &&
+          (_settings.bilibiliSubtitleSource == 'tinyasr_always' ||
+              _settings.sttEngine == 'tinyasr_local');
     } else if (isHongguo) {
       customPrompt = _settings.resolveHongguoPromptForSeries(
         widget.dramaDetail?.seriesId,
@@ -329,13 +335,23 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       stylePreset = 'Auto';
       translationEngine = _settings.resolveHongguoTranslationEngine();
       useHongguoOcr = Platform.isIOS && _settings.shouldUseHongguoOcr(translationEngine);
+      useTinyAsrLocal =
+          !useHongguoOcr &&
+          Platform.isIOS &&
+          _settings.shouldUseHongguoTinyAsr(translationEngine);
       useGeminiDirectAudio =
           !useHongguoOcr &&
+          !useTinyAsrLocal &&
           _settings.shouldUseHongguoGeminiDirectAudio(translationEngine);
       hongguoGenrePreset = _settings.hongguoGenrePreset;
       if (useHongguoOcr) {
         effectiveSourceLang = _settings.hongguoOcrSourceLanguageCode;
       }
+    } else {
+      useTinyAsrLocal =
+          Platform.isIOS &&
+          translationEngine != 'capcut' &&
+          _settings.sttEngine == 'tinyasr_local';
     }
 
     try {
@@ -349,6 +365,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         geminiBatchSize: _settings.geminiBatchSize,
         useGeminiDirectAudio: useGeminiDirectAudio,
         useHongguoOcr: useHongguoOcr,
+        useTinyAsrLocal: useTinyAsrLocal,
         hongguoGenrePreset: hongguoGenrePreset,
       );
 

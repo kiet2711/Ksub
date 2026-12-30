@@ -23,6 +23,8 @@ import '../media/douyin_resolver.dart';
 import '../media/hongguo_resolver.dart';
 import '../media/video_cache_manager.dart';
 import '../ocr/hongguo_ocr_service.dart';
+import '../stt/tinyasr_srt_builder.dart';
+import '../stt/tinyasr_stt_service.dart';
 
 class SubtitlingPipeline {
   final List<String> apiKeys;
@@ -34,9 +36,11 @@ class SubtitlingPipeline {
   final int? geminiBatchSize;
   final bool useGeminiDirectAudio;
   final bool useHongguoOcr;
+  final bool useTinyAsrLocal;
   final String hongguoGenrePreset;
   final GeminiAudioSrtClient? geminiAudioClient;
   final HongguoOcrService? ocrService;
+  final TinyAsrSttService? tinyAsrService;
   final Dio? translatorDio;
 
   final _progressController = StreamController<ProcessProgress>.broadcast();
@@ -57,9 +61,11 @@ class SubtitlingPipeline {
     this.geminiBatchSize,
     this.useGeminiDirectAudio = false,
     this.useHongguoOcr = false,
+    this.useTinyAsrLocal = false,
     this.hongguoGenrePreset = 'auto',
     this.geminiAudioClient,
     this.ocrService,
+    this.tinyAsrService,
     this.translatorDio,
   });
 
@@ -67,6 +73,9 @@ class SubtitlingPipeline {
     _isCancelled = true;
     if (useHongguoOcr) {
       unawaited((ocrService ?? HongguoOcrService.instance).cancelScan());
+    }
+    if (useTinyAsrLocal) {
+      unawaited((tinyAsrService ?? TinyAsrSttService.instance).cancelActive());
     }
     _emit(
       const ProcessProgress(
@@ -263,12 +272,16 @@ class SubtitlingPipeline {
 
         // Tự động kiểm tra phụ đề có sẵn:
         // - Nếu cấu hình bilibiliSubtitleSource == 'capcut_always': Luôn bỏ qua phụ đề Bilibili để nhận diện trực tiếp qua CapCut STT.
+        // - Nếu cấu hình bilibiliSubtitleSource == 'tinyasr_always': Luôn bỏ qua phụ đề Bilibili để nhận diện offline qua TinyASR Local.
         // - Nếu chọn AI (Gemini) hoặc 'none': Dùng phụ đề Bilibili có sẵn để dịch siêu tốc mà không cần tải audio.
         // - Nếu chọn 'capcut': Vì CapCut chỉ dịch được khi nghe audio (không hỗ trợ dịch text thuần),
         //   ta bỏ qua phụ đề text có sẵn và tải audio DASH để CapCut STT bóc tách và dịch song ngữ sang tiếng Việt.
         final forceCapcut = settings.bilibiliSubtitleSource == 'capcut_always';
+        final forceTinyAsr =
+            settings.bilibiliSubtitleSource == 'tinyasr_always' &&
+            translationEngine != 'capcut';
         final shouldUseExistingSubtitles =
-            !forceCapcut && translationEngine != 'capcut';
+            !forceCapcut && !forceTinyAsr && translationEngine != 'capcut';
         if (shouldUseExistingSubtitles) {
           try {
             final subtitles = await resolver.getSubtitles(
@@ -301,6 +314,15 @@ class SubtitlingPipeline {
               ),
             );
           } catch (_) {}
+        } else if (forceTinyAsr) {
+          _emit(
+            const ProcessProgress(
+              stage: ProcessStage.extractingAudio,
+              progress: 0.03,
+              message:
+                  'Đã chọn TinyASR Local: Đang tải luồng âm thanh để nghe & tạo phụ đề offline...',
+            ),
+          );
         } else if (forceCapcut) {
           _emit(
             const ProcessProgress(
@@ -455,7 +477,7 @@ class SubtitlingPipeline {
 
         lastLocalVideoPath = localSourcePath;
 
-        if (useHongguoOcr) {
+        if (useHongguoOcr || useTinyAsrLocal) {
           extractionPath = localSourcePath;
         } else {
           final downloadedAudio = File(
@@ -566,6 +588,14 @@ class SubtitlingPipeline {
           }
         }
       }
+
+      final effectiveUseTinyAsr =
+          !useGeminiDirectAudio &&
+          !useHongguoOcr &&
+          translationEngine != 'capcut' &&
+          (useTinyAsrLocal ||
+              (bilibiliDetails != null &&
+                  settings.bilibiliSubtitleSource == 'tinyasr_always'));
 
       final allItems = <SubtitleItem>[];
       var completedByDirectGeminiAudio = false;
@@ -737,6 +767,83 @@ class SubtitlingPipeline {
           },
         );
         allItems.addAll(ocrDoc.items);
+      } else if (effectiveUseTinyAsr) {
+        if (_isCancelled) throw Exception('Đã huỷ tác vụ');
+        if (NetworkHeaderHelper.isRemoteUrl(extractionPath)) {
+          final cachedVideo = await VideoCacheManager.getCachedVideoFile(
+            url: extractionPath,
+          );
+          final isAlreadyCached = await VideoCacheManager.hasValidCache(
+            url: extractionPath,
+          );
+          if (!isAlreadyCached) {
+            _emit(
+              const ProcessProgress(
+                stage: ProcessStage.extractingAudio,
+                progress: 0.04,
+                message: 'Đang tải video trực tuyến để nhận diện TinyASR Local...',
+              ),
+            );
+            final partFile = File('${cachedVideo.path}.part');
+            final headers = NetworkHeaderHelper.getHeadersForUrl(
+              extractionPath,
+              settings.bilibiliSessData,
+            );
+            await MultiThreadDownloader.downloadFile(
+              url: extractionPath,
+              outputFile: partFile,
+              headers: headers,
+              concurrency: settings.downloadThreadCount,
+              progressCallback: (pct, msg) {
+                _emit(
+                  ProcessProgress(
+                    stage: ProcessStage.extractingAudio,
+                    progress: (0.04 + pct * 0.14).clamp(0.04, 0.18),
+                    message: msg,
+                  ),
+                );
+              },
+            );
+            if (await partFile.exists() && await partFile.length() > 1024 * 50) {
+              if (await cachedVideo.exists()) await cachedVideo.delete();
+              await partFile.rename(cachedVideo.path);
+            }
+          }
+          lastLocalVideoPath = cachedVideo.path;
+          extractionPath = cachedVideo.path;
+        }
+
+        final activeTinyAsr = tinyAsrService ?? TinyAsrSttService.instance;
+        _emit(
+          const ProcessProgress(
+            stage: ProcessStage.sttTranscribing,
+            progress: 0.18,
+            message: 'Đang khởi chạy TinyASR Local (Offline)...',
+          ),
+        );
+
+        final tinyDoc = await activeTinyAsr.transcribeToSubtitleDocument(
+          mediaPath: extractionPath,
+          sourceLanguage: sourceLanguage,
+          contextTitle: title ?? lastResolvedTitle,
+          beam: settings.tinyAsrBeamWidth,
+          srtConfig: TinyAsrSrtConfig(
+            maxCharsCjk: settings.tinyAsrMaxCharsCjk,
+            maxCharsLatin: settings.tinyAsrMaxCharsLatin,
+          ),
+          isCancelled: () => _isCancelled,
+          onProgress: (p, msg) {
+            final overall = (0.18 + p * 0.50).clamp(0.18, 0.68);
+            _emit(
+              ProcessProgress(
+                stage: ProcessStage.sttTranscribing,
+                progress: overall,
+                message: msg,
+              ),
+            );
+          },
+        );
+        allItems.addAll(tinyDoc.items);
       } else {
         // Nếu là URL video online thông thường (không phải Bilibili), tải trước qua MultiThreadDownloader
         if (NetworkHeaderHelper.isRemoteUrl(extractionPath)) {

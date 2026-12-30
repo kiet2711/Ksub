@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
 import '../widgets/custom_prompt_editor_sheet.dart';
 import '../widgets/online_ai_provider_selector.dart';
+import '../widgets/tinyasr_model_manager_sheet.dart';
 
 class BilibiliSettingsSheet extends StatefulWidget {
   final VoidCallback? onRecreateSubtitles;
@@ -413,7 +414,7 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                               badgeColor: secondary,
                               icon: Icons.subtitles_rounded,
                               iconColor: secondary,
-                              description: 'Lấy phụ đề có sẵn\nKhông có mới qua CapCut',
+                              description: 'Lấy phụ đề có sẵn\nKhông có mới chạy STT',
                               isSelected: _subtitleSource == 'bilibili_first',
                               onTap: () {
                                 HapticFeedback.selectionClick();
@@ -435,7 +436,7 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                               badgeColor: const Color(0xFFD97706),
                               icon: Icons.graphic_eq_rounded,
                               iconColor: const Color(0xFFD97706),
-                              description: 'Bỏ qua phụ đề Bilibili (tránh sai)\nNhận diện thẳng âm thanh qua CapCut',
+                              description: 'Bỏ qua phụ đề Bilibili\nNghe trực tiếp qua CapCut',
                               isSelected: _subtitleSource == 'capcut_always',
                               onTap: () {
                                 HapticFeedback.selectionClick();
@@ -447,6 +448,50 @@ class _BilibiliSettingsSheetState extends State<BilibiliSettingsSheet> {
                         ],
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    _buildModeOption(
+                      palette: palette,
+                      cardBg: cardBg,
+                      cardShadows: cardShadows,
+                      activeColor: const Color(0xFF0EA5E9),
+                      mode: 'tinyasr_always',
+                      title: 'TinyASR Local (Offline iOS)',
+                      badge: 'OFFLINE',
+                      badgeColor: const Color(0xFF0EA5E9),
+                      icon: Icons.memory_rounded,
+                      iconColor: const Color(0xFF0EA5E9),
+                      description:
+                          'Bỏ qua phụ đề Bilibili • Nghe & tách SRT trực tiếp trên iPhone (0 cloud)',
+                      isSelected: _subtitleSource == 'tinyasr_always',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _subtitleSource = 'tinyasr_always');
+                        _persistSettings();
+                      },
+                    ),
+                    if (_subtitleSource == 'tinyasr_always') ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            TinyAsrModelManagerSheet.show(
+                              context,
+                              accentColor: const Color(0xFF0EA5E9),
+                              highlightPackId: 'zh',
+                            );
+                          },
+                          icon: const Icon(Icons.download_rounded, size: 16),
+                          label: const Text(
+                            'Quản lý model TinyASR',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
 
                     if (widget.onRecreateSubtitles != null) ...[
                       const SizedBox(height: 10),

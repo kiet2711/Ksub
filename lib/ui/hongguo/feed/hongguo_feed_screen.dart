@@ -3678,6 +3678,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       'capcut' => 'CapCut Free',
       _ => switch (sourceMode) {
         'ocr' => 'Gemini + OCR ($ocrShort)',
+        'tinyasr_local' => 'Gemini + TinyASR Local',
         'gemini_audio' => 'Gemini STT • ${quickSettings.selectedGeminiModel}',
         _ => 'Gemini + CapCut STT',
       },
@@ -3810,9 +3811,10 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             ),
             child: Row(
               children: const [
-                (key: 'ocr', label: 'OCR Sub cứng', color: Color(0xFFFF6A00)),
-                (key: 'gemini_audio', label: 'Gemini STT', color: Color(0xFF60A5FA)),
-                (key: 'capcut_stt', label: 'CapCut STT', color: Color(0xFF34D399)),
+                (key: 'ocr', label: 'OCR Sub', color: Color(0xFFFF6A00)),
+                (key: 'tinyasr_local', label: 'TinyASR', color: Color(0xFF0EA5E9)),
+                (key: 'gemini_audio', label: 'Gemini', color: Color(0xFF60A5FA)),
+                (key: 'capcut_stt', label: 'CapCut', color: Color(0xFF34D399)),
               ].map((src) {
                 final selected = sourceMode == src.key;
                 return Expanded(
@@ -7289,8 +7291,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       final settings = _settings ?? await SettingsRepository.getInstance();
       final engine = settings.resolveHongguoTranslationEngine();
       final useOcr = Platform.isIOS && settings.shouldUseHongguoOcr(engine);
+      final useTinyAsr =
+          !useOcr && Platform.isIOS && settings.shouldUseHongguoTinyAsr(engine);
       final useDirectAudio =
-          !useOcr && settings.shouldUseHongguoGeminiDirectAudio(engine);
+          !useOcr &&
+          !useTinyAsr &&
+          settings.shouldUseHongguoGeminiDirectAudio(engine);
 
       final tempDir = await getTemporaryDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
@@ -7496,12 +7502,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         geminiBatchSize: settings.geminiBatchSize,
         useGeminiDirectAudio: useDirectAudio,
         useHongguoOcr: useOcr,
+        useTinyAsrLocal: useTinyAsr,
         hongguoGenrePreset: settings.hongguoGenrePreset,
       );
 
       final doc = await pipeline.execute(
         videoPath: pipelineInputPath,
         totalDurationMs: preRealDurationMs,
+        title: itemToProcess.detail.title,
         sourceLanguage: useOcr ? settings.hongguoOcrSourceLanguageCode : 'zh-CN',
         seriesId: itemToProcess.detail.seriesId,
         episodeIndex: itemToProcess.episodeIndex,
@@ -8183,8 +8191,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     final settings = _settings ?? await SettingsRepository.getInstance();
     final engine = settings.resolveHongguoTranslationEngine();
     final useOcr = Platform.isIOS && settings.shouldUseHongguoOcr(engine);
+    final useTinyAsr =
+        !useOcr && Platform.isIOS && settings.shouldUseHongguoTinyAsr(engine);
     final useDirectAudio =
-        !useOcr && settings.shouldUseHongguoGeminiDirectAudio(engine);
+        !useOcr &&
+        !useTinyAsr &&
+        settings.shouldUseHongguoGeminiDirectAudio(engine);
 
     setState(() {
       _isTranslatingCurrent = true;
@@ -8450,9 +8462,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         _translationProgress = 0.32;
         _translationStatus = useOcr
             ? 'Đang quét OCR phụ đề cứng...'
-            : (useDirectAudio
-                  ? 'Gemini đang nghe & dịch trực tiếp...'
-                  : 'CapCut đang nhận diện giọng nói...');
+            : (useTinyAsr
+                  ? 'TinyASR Local đang nghe offline...'
+                  : (useDirectAudio
+                        ? 'Gemini đang nghe & dịch trực tiếp...'
+                        : 'CapCut đang nhận diện giọng nói...'));
       });
 
       // Bước D: Chạy SubtitlingPipeline
@@ -8466,6 +8480,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         geminiBatchSize: settings.geminiBatchSize,
         useGeminiDirectAudio: useDirectAudio,
         useHongguoOcr: useOcr,
+        useTinyAsrLocal: useTinyAsr,
         hongguoGenrePreset: settings.hongguoGenrePreset,
       );
 

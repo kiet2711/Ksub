@@ -3,6 +3,7 @@ import UIKit
 import AVFoundation
 import UserNotifications
 import VideoToolbox
+import KsubTinyAsr
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -12,6 +13,7 @@ import VideoToolbox
   private var iosTtsPool: IosTtsAudioPool?
   private var ocrChannelHandler: KsubOcrChannelHandler?
   private var appleTranslationHandler: KsubAppleTranslationHandler?
+  private var tinyAsrHandler: KsubTinyAsrChannelHandler?
   private let notificationDelegate = KsubNotificationDelegate()
 
   override func application(
@@ -327,6 +329,7 @@ import VideoToolbox
 
     self.ocrChannelHandler = KsubOcrChannelHandler(messenger: registrar.messenger())
     self.appleTranslationHandler = KsubAppleTranslationHandler(messenger: registrar.messenger())
+    self.tinyAsrHandler = KsubTinyAsrChannelHandler(messenger: registrar.messenger())
   }
 
   private func showOrUpdateNotification(title: String, body: String) {

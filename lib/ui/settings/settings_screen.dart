@@ -12,6 +12,7 @@ import '../storage/storage_cleaner_screen.dart';
 import '../theme/app_theme.dart';
 import '../widgets/interactive_ocr_roi_editor.dart';
 import '../widgets/ksub_logo.dart';
+import '../widgets/tinyasr_model_manager_sheet.dart';
 import 'gemini_key_test_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -33,6 +34,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _expandAppearance = false;
   bool _expandAi = false;
   bool _expandOcr = false;
+  bool _expandTinyAsr = false;
   bool _expandCapcut = false;
   bool _expandFont = false;
   bool _expandCdn = false;
@@ -147,6 +149,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         };
         final ocrSummary =
             '$ocrModelLabel • $ocrEpLabel • ${_settings!.hongguoOcrFps} FPS • $ocrLangLabel';
+        final tinyAsrSummary = _settings!.sttEngine == 'tinyasr_local'
+            ? 'Đang chọn mặc định • Beam ${_settings!.tinyAsrBeamWidth} • CJK ${_settings!.tinyAsrMaxCharsCjk}kt'
+            : 'CapCut mặc định • Chạm để tải model offline';
         final capcutSummary =
             'STT ${_settings!.capcutSttConcurrency}x • Cắt ${_settings!.audioSliceConcurrency}x • ${_settings!.audioChunkDurationMin}p';
         final fontSummary = _settings!.selectedFontFamily.isEmpty
@@ -235,6 +240,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   isExpanded: _expandOcr,
                   onToggle: () => setState(() => _expandOcr = !_expandOcr),
                   child: _buildOcrSectionBody(palette, accent),
+                ),
+                const SizedBox(height: 12),
+
+                // Card 2c (Accordion): STT Offline cục bộ (TinyASR)
+                _buildAccordionCard(
+                  palette: palette,
+                  accent: accent,
+                  icon: Icons.memory_rounded,
+                  iconBgColor: const Color(0xFF0EA5E9),
+                  title: 'STT Offline cục bộ (TinyASR)',
+                  summary: tinyAsrSummary,
+                  isExpanded: _expandTinyAsr,
+                  onToggle: () =>
+                      setState(() => _expandTinyAsr = !_expandTinyAsr),
+                  child: _buildTinyAsrSectionBody(palette, accent),
                 ),
                 const SizedBox(height: 12),
 
@@ -1586,6 +1606,158 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildTinyAsrSectionBody(AppThemePalette palette, Color accent) {
+    final s = _settings!;
+    const tinyBlue = Color(0xFF0EA5E9);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Nhận diện giọng nói & tạo file SRT ngay trên iPhone (Telegram TinyASR Zipformer INT4, không cần mạng, tối ưu Apple GCD):',
+          style: TextStyle(color: palette.textSecondary, fontSize: 12, height: 1.35),
+        ),
+        const SizedBox(height: 12),
+
+        Text(
+          'BỘ MÁY STT MẶC ĐỊNH (STUDIO / PLAYER / BILIBILI):',
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.3,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: tinyBlue,
+              title: 'CapCut Cloud',
+              subtitle: 'Mặc định • Online',
+              selected: s.sttEngine == 'capcut',
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.sttEngine = 'capcut');
+              },
+            ),
+            const SizedBox(width: 8),
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: tinyBlue,
+              title: 'TinyASR Local',
+              subtitle: 'Offline iOS • 0 Cloud',
+              selected: s.sttEngine == 'tinyasr_local',
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.sttEngine = 'tinyasr_local');
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        Text(
+          'CHẾ ĐỘ GIẢI MÃ (BEAM WIDTH):',
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.3,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: tinyBlue,
+              title: 'Chuẩn xác (Beam 4)',
+              subtitle: 'Khuyên dùng • Ít sai chính tả',
+              selected: s.tinyAsrBeamWidth >= 4,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.tinyAsrBeamWidth = 4);
+              },
+            ),
+            const SizedBox(width: 8),
+            _buildOcrChoiceTile(
+              palette: palette,
+              accent: tinyBlue,
+              title: 'Siêu nhanh (Beam 1)',
+              subtitle: 'Greedy • Tốc độ tối đa',
+              selected: s.tinyAsrBeamWidth == 1,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => s.tinyAsrBeamWidth = 1);
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'Độ dài tối đa câu SRT (Trung/Nhật):',
+              style: TextStyle(
+                color: palette.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            Text(
+              '${s.tinyAsrMaxCharsCjk} ký tự',
+              style: const TextStyle(
+                color: tinyBlue,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: s.tinyAsrMaxCharsCjk.toDouble(),
+          min: 12,
+          max: 32,
+          divisions: 20,
+          activeColor: tinyBlue,
+          onChanged: (v) => setState(() => s.tinyAsrMaxCharsCjk = v.round()),
+        ),
+
+        const SizedBox(height: 6),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.tonalIcon(
+            key: const Key('settings_open_tinyasr_models_btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: tinyBlue.withValues(alpha: 0.14),
+              foregroundColor: palette.readableAccent(tinyBlue),
+              padding: const EdgeInsets.symmetric(vertical: 11),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            onPressed: () {
+              TinyAsrModelManagerSheet.show(
+                context,
+                accentColor: tinyBlue,
+                highlightPackId: 'zh',
+              );
+            },
+            icon: const Icon(Icons.download_for_offline_rounded, size: 18),
+            label: const Text(
+              'Quản lý & tải gói ngôn ngữ TinyASR (~35 MB/gói)',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+      ],
     );
   }
 

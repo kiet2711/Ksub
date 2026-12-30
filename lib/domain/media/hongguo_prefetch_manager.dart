@@ -679,14 +679,22 @@ class HongguoPrefetchManager {
 
       final engine = settings.resolveHongguoTranslationEngine();
       final useOcr = Platform.isIOS && settings.shouldUseHongguoOcr(engine);
+      final useTinyAsr =
+          !useOcr && Platform.isIOS && settings.shouldUseHongguoTinyAsr(engine);
       final useDirectAudio =
-          !useOcr && settings.shouldUseHongguoGeminiDirectAudio(engine);
+          !useOcr &&
+          !useTinyAsr &&
+          settings.shouldUseHongguoGeminiDirectAudio(engine);
 
       final modeText = engine == 'capcut'
           ? 'CapCut Free'
           : (useOcr
                 ? 'OCR Hồng Quả'
-                : (useDirectAudio ? 'Gemini Audio' : 'CapCut STT + Gemini'));
+                : (useTinyAsr
+                      ? 'TinyASR Local + Gemini'
+                      : (useDirectAudio
+                            ? 'Gemini Audio'
+                            : 'CapCut STT + Gemini')));
       debugPrint('[Prefetch] Tập $episodeIndex dùng chế độ: $modeText ($engine)');
 
       final pipeline = SubtitlingPipeline(
@@ -699,6 +707,7 @@ class HongguoPrefetchManager {
         geminiBatchSize: settings.geminiBatchSize,
         useGeminiDirectAudio: useDirectAudio,
         useHongguoOcr: useOcr,
+        useTinyAsrLocal: useTinyAsr,
         hongguoGenrePreset: settings.hongguoGenrePreset,
       );
       _activePipelines[episodeIndex] = pipeline;

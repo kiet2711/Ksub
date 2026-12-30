@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../../data/model/subtitle_document.dart';
 import '../../../data/model/subtitle_item.dart';
 import '../../../data/repository/history_repository.dart';
+import '../../../data/repository/settings_repository.dart';
 import '../../ai/smart_stt_orchestrator.dart';
 import '../../pipeline/subtitling_pipeline.dart';
+import '../../stt/tinyasr_srt_builder.dart';
+import '../../stt/tinyasr_stt_service.dart';
 import '../audio_chunker.dart';
 import '../bilibili_resolver.dart';
 
@@ -641,6 +645,53 @@ class BilibiliSrtService {
           onProgress?.call(0.08 + p * 0.25, 'Tải audio: ${(p * 100).round()}%');
         },
       );
+
+      // Nếu người dùng đang chọn TinyASR Local và máy iOS có sẵn native TinyASR -> nhận diện offline trực tiếp
+      if (sttDocExtractor == null && Platform.isIOS) {
+        try {
+          final appSettings = await SettingsRepository.getInstance();
+          final preferTinyAsr =
+              appSettings.bilibiliSubtitleSource == 'tinyasr_always' ||
+              appSettings.sttEngine == 'tinyasr_local';
+          if (preferTinyAsr &&
+              (await TinyAsrSttService.instance.checkAvailability())
+                  .available) {
+            final tinyDoc = await TinyAsrSttService.instance
+                .transcribeToSubtitleDocument(
+                  mediaPath: audioFile.path,
+                  sourceLanguage: sourceLanguage,
+                  contextTitle: details.title,
+                  beam: appSettings.tinyAsrBeamWidth,
+                  srtConfig: TinyAsrSrtConfig(
+                    maxCharsCjk: appSettings.tinyAsrMaxCharsCjk,
+                    maxCharsLatin: appSettings.tinyAsrMaxCharsLatin,
+                  ),
+                  onProgress: (p, msg) {
+                    onProgress?.call(0.35 + p * 0.62, msg);
+                  },
+                );
+            if (tinyDoc.isNotEmpty) {
+              final session = buildAndCacheSession(
+                details: details,
+                document: tinyDoc,
+                sourceKind: BilibiliSrtSourceKind.capcutStt,
+                languageLabel: sourceLanguage,
+              );
+              onProgress?.call(
+                1.0,
+                'Hoàn tất SRT cục bộ (${session.document.size} câu · ${session.totalChunks} đoạn).',
+              );
+              return BilibiliSrtLoadResult(
+                session: session,
+                statusNote:
+                    'Đã tạo phụ đề offline bằng TinyASR Local (${session.document.size} câu).',
+              );
+            }
+          }
+        } catch (e) {
+          debugPrint('[BilibiliSrtService] TinyASR Local fallback sang CapCut: $e');
+        }
+      }
 
       final totalDurationMs =
           (details.durationSeconds > 0 ? details.durationSeconds : 300) * 1000;
