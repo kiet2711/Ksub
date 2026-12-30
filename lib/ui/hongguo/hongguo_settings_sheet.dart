@@ -5,7 +5,6 @@ import '../../data/model/voice_model.dart';
 import '../../data/repository/settings_repository.dart';
 import '../../domain/ai/ai_model_registry.dart';
 import '../../domain/ai/hongguo_prompt_presets.dart';
-import '../../domain/media/hongguo/hongguo_codec_capabilities.dart';
 import '../../domain/ocr/hongguo_ocr_service.dart';
 import '../theme/app_theme.dart';
 import '../tts/voice_selector_sheet.dart';
@@ -55,6 +54,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
   String _translationMode = 'api_online';
   String _selectedGeminiModel = 'gemini-3.5-flash-lite';
   String _subtitleSourceMode = 'ocr';
+  int _tinyAsrBeamWidth = 4;
+  int _tinyAsrMaxCharsCjk = 20;
   String _ocrModel = 'paddle_v6_tiny';
   String _ocrOnnxEp = 'xnnpack';
   int _ocrFps = 3;
@@ -84,6 +85,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
       _translationMode = s.hongguoTranslationMode;
       _selectedGeminiModel = s.selectedGeminiModel;
       _subtitleSourceMode = s.hongguoSubtitleSourceMode;
+      _tinyAsrBeamWidth = s.tinyAsrBeamWidth;
+      _tinyAsrMaxCharsCjk = s.tinyAsrMaxCharsCjk;
       _ocrModel = s.hongguoOcrModel;
       _ocrOnnxEp = s.hongguoOcrOnnxEp;
       _ocrFps = s.hongguoOcrFps;
@@ -117,6 +120,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     s.hongguoTranslationMode = _translationMode;
     s.selectedGeminiModel = _selectedGeminiModel;
     s.hongguoSubtitleSourceMode = _subtitleSourceMode;
+    s.tinyAsrBeamWidth = _tinyAsrBeamWidth;
+    s.tinyAsrMaxCharsCjk = _tinyAsrMaxCharsCjk;
     s.hongguoOcrModel = _ocrModel;
     s.hongguoOcrOnnxEp = _ocrOnnxEp;
     s.hongguoOcrFps = _ocrFps;
@@ -278,39 +283,6 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                         },
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        style: TextButton.styleFrom(
-                          foregroundColor: readableAccent,
-                        ),
-                        onPressed: () async {
-                          await HongguoCodecCapabilities.instance.lessons
-                              .clearAll();
-                          if (!mounted) return;
-                          ScaffoldMessenger.of(this.context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Đã xoá ghi nhớ tránh lỗi giải mã thiết bị',
-                              ),
-                            ),
-                          );
-                          setState(() {});
-                        },
-                        icon: const Icon(
-                          Icons.cleaning_services_outlined,
-                          size: 16,
-                        ),
-                        label: Text(
-                          'Xoá lịch sử hạ cấp codec (${HongguoCodecCapabilities.instance.lessons.count})',
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
                     const SizedBox(height: 16),
 
                     // ===== 1. CHỌN CHẾ ĐỘ DỊCH =====
@@ -321,15 +293,6 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                         fontSize: 12.5,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.4,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Cấu hình độc lập cho phim ngắn Trung ➔ Việt, không phụ thuộc vào trang chủ.',
-                      style: TextStyle(
-                        color: palette.textSecondary,
-                        fontSize: 12,
-                        height: 1.35,
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -1209,6 +1172,58 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     required Color accent,
     required Color readableAccent,
   }) {
+    Widget buildBeamTile({
+      required String title,
+      required String subtitle,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(11),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: selected
+                  ? accent.withValues(alpha: 0.14)
+                  : palette.surfaceAlt,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: selected ? accent : palette.border,
+                width: selected ? 1.3 : 1.0,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: selected ? readableAccent : palette.textPrimary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 10,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -1217,52 +1232,136 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
         border: Border.all(color: accent.withValues(alpha: 0.45)),
         boxShadow: cardShadows,
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.memory_rounded, color: readableAccent, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'TinyASR Offline (Tiếng Trung zh)',
-                  style: TextStyle(
-                    color: palette.textPrimary,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                  ),
+          Row(
+            children: [
+              Icon(Icons.memory_rounded, color: readableAccent, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'TinyASR Offline (Tiếng Trung zh)',
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Nghe trực tiếp trên iPhone (tự tải model zh ~37 MB ở lần chạy đầu)',
+                      style: TextStyle(
+                        color: palette.textSecondary,
+                        fontSize: 11,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  'Nghe trực tiếp trên iPhone (tự tải model zh ~37 MB ở lần chạy đầu)',
-                  style: TextStyle(
-                    color: palette.textSecondary,
-                    fontSize: 11,
-                    height: 1.3,
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                style: FilledButton.styleFrom(
+                  backgroundColor: accent.withValues(alpha: 0.15),
+                  foregroundColor: readableAccent,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
                   ),
+                  minimumSize: const Size(0, 32),
                 ),
-              ],
+                onPressed: () {
+                  TinyAsrModelManagerSheet.show(
+                    context,
+                    accentColor: accent,
+                    highlightPackId: 'zh',
+                  );
+                },
+                child: const Text(
+                  'Model',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'CHẾ ĐỘ GIẢI MÃ (BEAM WIDTH):',
+            style: TextStyle(
+              color: palette.textPrimary,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.3,
             ),
           ),
-          const SizedBox(width: 8),
-          FilledButton.tonal(
-            style: FilledButton.styleFrom(
-              backgroundColor: accent.withValues(alpha: 0.15),
-              foregroundColor: readableAccent,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              minimumSize: const Size(0, 32),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              buildBeamTile(
+                title: 'Chuẩn xác (Beam 4)',
+                subtitle: 'Khuyên dùng • Ít sai chữ',
+                selected: _tinyAsrBeamWidth >= 4,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _tinyAsrBeamWidth = 4);
+                  _persistSettings();
+                },
+              ),
+              const SizedBox(width: 8),
+              buildBeamTile(
+                title: 'Siêu nhanh (Beam 1)',
+                subtitle: 'Greedy • Tốc độ tối đa',
+                selected: _tinyAsrBeamWidth == 1,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _tinyAsrBeamWidth = 1);
+                  _persistSettings();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Độ dài tối đa câu SRT (Trung/Nhật):',
+                style: TextStyle(
+                  color: palette.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Text(
+                '$_tinyAsrMaxCharsCjk ký tự',
+                style: TextStyle(
+                  color: readableAccent,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3.5,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7.5),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
             ),
-            onPressed: () {
-              TinyAsrModelManagerSheet.show(
-                context,
-                accentColor: accent,
-                highlightPackId: 'zh',
-              );
-            },
-            child: const Text(
-              'Model',
-              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+            child: Slider(
+              value: _tinyAsrMaxCharsCjk.toDouble().clamp(12.0, 32.0),
+              min: 12,
+              max: 32,
+              divisions: 20,
+              activeColor: accent,
+              onChanged: (v) {
+                setState(() => _tinyAsrMaxCharsCjk = v.round());
+                _persistSettings();
+              },
             ),
           ),
         ],
