@@ -47,6 +47,8 @@ class _TinyAsrModelManagerSheetState extends State<TinyAsrModelManagerSheet> {
   Set<String> _installedPacks = <String>{};
   bool _vadInstalled = false;
   bool _lidInstalled = false;
+  bool _vadBundled = false;
+  bool _lidBundled = false;
   int _totalBytes = 0;
   TinyAsrAvailability? _availability;
   String? _statusMessage;
@@ -77,6 +79,8 @@ class _TinyAsrModelManagerSheetState extends State<TinyAsrModelManagerSheet> {
         _manager.getInstalledPackIds(),
         _manager.isVadInstalled(),
         _manager.isLidInstalled(),
+        _manager.isVadBundled(),
+        _manager.isLidBundled(),
         _manager.getTotalInstalledBytes(),
         TinyAsrSttService.instance.checkAvailability(),
       ]);
@@ -85,8 +89,10 @@ class _TinyAsrModelManagerSheetState extends State<TinyAsrModelManagerSheet> {
         _installedPacks = results[0] as Set<String>;
         _vadInstalled = results[1] as bool;
         _lidInstalled = results[2] as bool;
-        _totalBytes = results[3] as int;
-        _availability = results[4] as TinyAsrAvailability;
+        _vadBundled = results[3] as bool;
+        _lidBundled = results[4] as bool;
+        _totalBytes = results[5] as int;
+        _availability = results[6] as TinyAsrAvailability;
         _loading = false;
       });
     } catch (_) {
@@ -446,7 +452,11 @@ class _TinyAsrModelManagerSheetState extends State<TinyAsrModelManagerSheet> {
                         ),
                       ),
                       Text(
-                        _vadInstalled ? 'Đã có (1.9 MB)' : 'Tự tải kèm',
+                        _vadBundled
+                            ? 'Tích hợp sẵn (1.9 MB)'
+                            : (_vadInstalled ? 'Đã có (1.9 MB)' : 'Tự tải kèm'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: palette.textSecondary,
                           fontSize: 10.5,
@@ -463,7 +473,7 @@ class _TinyAsrModelManagerSheetState extends State<TinyAsrModelManagerSheet> {
         Expanded(
           child: InkWell(
             borderRadius: BorderRadius.circular(11),
-            onTap: lidBusy
+            onTap: (lidBusy || _lidBundled)
                 ? null
                 : () async {
                     if (_lidInstalled) {
@@ -510,7 +520,11 @@ class _TinyAsrModelManagerSheetState extends State<TinyAsrModelManagerSheet> {
                         Text(
                           lidBusy
                               ? 'Đang tải ${((lidProgress ?? 0) * 100).round()}%'
-                              : (_lidInstalled ? 'Đã có • Chạm để xóa' : '3.8 MB • Chạm để tải'),
+                              : (_lidBundled
+                                    ? 'Tích hợp sẵn (3.8 MB)'
+                                    : (_lidInstalled
+                                          ? 'Đã có • Chạm để xóa'
+                                          : '3.8 MB • Chạm để tải')),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

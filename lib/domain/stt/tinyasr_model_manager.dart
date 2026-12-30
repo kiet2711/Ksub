@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'tinyasr_models.dart';
 
-/// Quản lý tải về, giải nén `.gz`, kiểm tra và dọn dẹp các gói model TinyASR cục bộ.
+/// Quản lý giải nén asset tích hợp sẵn, tải về (hỗ trợ HTTP Range Resume),
+/// kiểm tra và dọn dẹp các gói model TinyASR cục bộ.
 class TinyAsrModelManager {
   TinyAsrModelManager._();
 
@@ -18,6 +20,8 @@ class TinyAsrModelManager {
 
   final Map<String, Future<File>> _inFlightDownloads = <String, Future<File>>{};
   final Map<String, double> _activeProgress = <String, double>{};
+  final Map<String, bool> _bundledAssetCache = <String, bool>{};
+  Set<String>? _assetManifestKeys;
 
   @visibleForTesting
   Directory? testStorageDirectoryOverride;
@@ -25,12 +29,16 @@ class TinyAsrModelManager {
   @visibleForTesting
   Dio? testDioOverride;
 
+  /// Dùng trong unit test khi muốn kiểm thử luồng tải HTTP cho VAD/LID thay vì giải nén từ asset.
+  @visibleForTesting
+  bool testDisableBundledAssets = false;
+
   Dio _createDio() {
     if (testDioOverride != null) return testDioOverride!;
     return Dio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 25),
-        receiveTimeout: const Duration(minutes: 5),
+        receiveTimeout: const Duration(minutes: 3),
         followRedirects: true,
         maxRedirects: 5,
       ),
@@ -43,6 +51,65 @@ class TinyAsrModelManager {
 
   bool isDownloading(String localFileName) =>
       _inFlightDownloads.containsKey(localFileName);
+
+  Future<bool> _hasBundledAsset(String assetPath) async {
+    if (testDisableBundledAssets) return false;
+    final cached = _bundledAssetCache[assetPath];
+    if (cached != null) return cached;
+    try {
+      _assetManifestKeys ??= (await AssetManifest.loadFromAssetBundle(
+        rootBundle,
+      )).listAssets().toSet();
+      final ok = _assetManifestKeys!.contains(assetPath);
+      _bundledAssetCache[assetPath] = ok;
+      return ok;
+    } catch (_) {
+      try {
+        final data = await rootBundle.load(assetPath);
+        final ok = data.lengthInBytes > 1024;
+        _bundledAssetCache[assetPath] = ok;
+        return ok;
+      } catch (_) {
+        _bundledAssetCache[assetPath] = false;
+        return false;
+      }
+    }
+  }
+
+  Future<bool> isVadBundled() => _hasBundledAsset(TinyAsrCatalog.vadAssetPath);
+
+  Future<bool> isLidBundled() => _hasBundledAsset(TinyAsrCatalog.lidAssetPath);
+
+  Future<File?> _extractBundledAsset({
+    required String assetPath,
+    required File target,
+    required int minUnpackedBytes,
+  }) async {
+    if (testDisableBundledAssets) return null;
+    try {
+      final data = await rootBundle.load(assetPath);
+      if (data.lengthInBytes <= 1024) return null;
+      _bundledAssetCache[assetPath] = true;
+
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      final isGzip = bytes.length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B;
+      final unpacked = isGzip ? gzip.decode(bytes) : bytes;
+      if (unpacked.length < minUnpackedBytes) return null;
+
+      final tmp = File('${target.path}.asset.tmp');
+      if (await tmp.exists()) await tmp.delete();
+      await tmp.writeAsBytes(unpacked, flush: true);
+      if (await target.exists()) await target.delete();
+      await tmp.rename(target.path);
+      return target;
+    } catch (_) {
+      _bundledAssetCache[assetPath] = false;
+      return null;
+    }
+  }
 
   Future<Directory> getModelsDirectory() async {
     if (testStorageDirectoryOverride != null) {
@@ -77,12 +144,14 @@ class TinyAsrModelManager {
 
   Future<bool> isVadInstalled() async {
     final f = await getModelFile(TinyAsrCatalog.vadLocalFileName);
-    return _isValidFile(f, minBytes: 512 * 1024);
+    if (await _isValidFile(f, minBytes: 512 * 1024)) return true;
+    return isVadBundled();
   }
 
   Future<bool> isLidInstalled() async {
     final f = await getModelFile(TinyAsrCatalog.lidLocalFileName);
-    return _isValidFile(f, minBytes: 1024 * 1024);
+    if (await _isValidFile(f, minBytes: 1024 * 1024)) return true;
+    return isLidBundled();
   }
 
   Future<bool> isPackInstalled(String packId) async {
@@ -125,7 +194,9 @@ class TinyAsrModelManager {
     var total = 0;
     try {
       for (final entity in dir.listSync()) {
-        if (entity is File && !entity.path.endsWith('.part') && !entity.path.endsWith('.tmp')) {
+        if (entity is File &&
+            !entity.path.endsWith('.part') &&
+            !entity.path.endsWith('.tmp')) {
           total += entity.statSync().size;
         }
       }
@@ -141,6 +212,16 @@ class TinyAsrModelManager {
     if (await _isValidFile(target, minBytes: 512 * 1024)) {
       onProgress?.call(1.0);
       return target;
+    }
+    final extracted = await _extractBundledAsset(
+      assetPath: TinyAsrCatalog.vadAssetPath,
+      target: target,
+      minUnpackedBytes: 512 * 1024,
+    );
+    if (extracted != null) {
+      onProgress?.call(1.0);
+      revision.value++;
+      return extracted;
     }
     return _downloadAndGunzip(
       gzFileName: TinyAsrCatalog.vadGzFileName,
@@ -160,6 +241,16 @@ class TinyAsrModelManager {
       onProgress?.call(1.0);
       return target;
     }
+    final extracted = await _extractBundledAsset(
+      assetPath: TinyAsrCatalog.lidAssetPath,
+      target: target,
+      minUnpackedBytes: 1024 * 1024,
+    );
+    if (extracted != null) {
+      onProgress?.call(1.0);
+      revision.value++;
+      return extracted;
+    }
     return _downloadAndGunzip(
       gzFileName: TinyAsrCatalog.lidGzFileName,
       localFileName: TinyAsrCatalog.lidLocalFileName,
@@ -177,13 +268,6 @@ class TinyAsrModelManager {
   }) async {
     final hasVad = await isVadInstalled();
     final hasPack = await isPackInstalled(pack.id);
-    if (hasVad && hasPack) {
-      onProgress?.call(1.0, 'Đã sẵn sàng model ${pack.displayName}');
-      return (
-        asrFile: await getModelFile(pack.localFileName),
-        vadFile: await getModelFile(TinyAsrCatalog.vadLocalFileName),
-      );
-    }
 
     final vadFile = await ensureVadReady(
       onProgress: (p) {
@@ -196,6 +280,14 @@ class TinyAsrModelManager {
       },
       cancelToken: cancelToken,
     );
+
+    if (hasPack) {
+      onProgress?.call(1.0, 'Đã sẵn sàng model ${pack.displayName}');
+      return (
+        asrFile: await getModelFile(pack.localFileName),
+        vadFile: vadFile,
+      );
+    }
 
     final baseOffset = hasVad ? 0.0 : 0.12;
     final span = 1.0 - baseOffset;
@@ -274,6 +366,163 @@ class TinyAsrModelManager {
     return future;
   }
 
+  int _parseTotalBytesFromHeaders(
+    Headers headers, {
+    required int statusCode,
+    required int startOffset,
+    required int fallbackExpected,
+  }) {
+    if (statusCode == 206) {
+      final range = headers.value(HttpHeaders.contentRangeHeader);
+      if (range != null) {
+        final m = RegExp(r'/(\d+)$').firstMatch(range.trim());
+        if (m != null) {
+          final parsed = int.tryParse(m.group(1)!);
+          if (parsed != null && parsed > 0) return parsed;
+        }
+      }
+      final cl = int.tryParse(headers.value(Headers.contentLengthHeader) ?? '');
+      if (cl != null && cl > 0) return startOffset + cl;
+    } else {
+      final cl = int.tryParse(headers.value(Headers.contentLengthHeader) ?? '');
+      if (cl != null && cl > 0) return cl;
+    }
+    return fallbackExpected;
+  }
+
+  Future<bool> _downloadUrlWithResume({
+    required Dio dio,
+    required String url,
+    required File gzPart,
+    required String localFileName,
+    required int expectedCompressedBytes,
+    void Function(double progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    const maxAttempts = 6;
+    var lastProgressNotifyMs = 0;
+
+    void reportProgress(int received, int total) {
+      final denom = total > 0 ? total : expectedCompressedBytes;
+      final frac = denom > 0
+          ? (received / denom).clamp(0.0, 1.0) * 0.88
+          : 0.0;
+      _activeProgress[localFileName] = frac;
+      onProgress?.call(frac);
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (nowMs - lastProgressNotifyMs >= 120) {
+        lastProgressNotifyMs = nowMs;
+        revision.value++;
+      }
+    }
+
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      if (cancelToken?.isCancelled == true) {
+        throw DioException.requestCancelled(
+          requestOptions: RequestOptions(path: url),
+          reason: 'Cancelled by user',
+        );
+      }
+
+      var existingBytes = await gzPart.exists() ? await gzPart.length() : 0;
+      final headers = existingBytes > 0
+          ? <String, dynamic>{'Range': 'bytes=$existingBytes-'}
+          : null;
+
+      try {
+        final response = await dio.get<ResponseBody>(
+          url,
+          cancelToken: cancelToken,
+          options: Options(
+            responseType: ResponseType.stream,
+            headers: headers,
+            validateStatus: (code) =>
+                code != null && (code == 200 || code == 206 || code == 416),
+          ),
+        );
+
+        final statusCode = response.statusCode ?? 200;
+        if (statusCode == 416) {
+          if (existingBytes > 1024) {
+            return true;
+          }
+          if (await gzPart.exists()) await gzPart.delete();
+          continue;
+        }
+
+        final isResume = statusCode == 206 && existingBytes > 0;
+        final startOffset = isResume ? existingBytes : 0;
+        final totalBytes = _parseTotalBytesFromHeaders(
+          response.headers,
+          statusCode: statusCode,
+          startOffset: startOffset,
+          fallbackExpected: expectedCompressedBytes,
+        );
+
+        final body = response.data;
+        if (body == null) {
+          throw StateError('Empty stream body from $url');
+        }
+
+        var received = startOffset;
+        final sink = gzPart.openWrite(
+          mode: isResume ? FileMode.append : FileMode.write,
+        );
+        try {
+          await for (final chunk in body.stream) {
+            if (cancelToken?.isCancelled == true) {
+              throw DioException.requestCancelled(
+                requestOptions: RequestOptions(path: url),
+                reason: 'Cancelled by user',
+              );
+            }
+            sink.add(chunk);
+            received += chunk.length;
+            reportProgress(received, totalBytes);
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+
+        final finalSize = await gzPart.exists() ? await gzPart.length() : 0;
+        if (totalBytes > 0 && finalSize < totalBytes) {
+          // Kết nối bị đóng sớm giữa chừng -> tiếp tục vòng lặp để tải nối tiếp bằng HTTP Range
+          if (attempt < maxAttempts - 1) {
+            await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
+            continue;
+          }
+          throw StateError(
+            'Tải chưa hoàn tất ($finalSize / $totalBytes bytes) từ $url',
+          );
+        }
+
+        if (finalSize > 1024) {
+          reportProgress(finalSize, totalBytes > 0 ? totalBytes : finalSize);
+          revision.value++;
+          return true;
+        }
+      } on DioException catch (e) {
+        if (CancelToken.isCancel(e) || cancelToken?.isCancelled == true) {
+          rethrow;
+        }
+        final code = e.response?.statusCode;
+        // Lỗi vĩnh viễn (404/403/410) -> bỏ qua nguồn này ngay, chuyển sang mirror kế tiếp
+        if (code == 404 || code == 403 || code == 410) {
+          rethrow;
+        }
+        if (attempt >= maxAttempts - 1) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 300 * (attempt + 1)));
+      } catch (_) {
+        if (cancelToken?.isCancelled == true) rethrow;
+        if (attempt >= maxAttempts - 1) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 300 * (attempt + 1)));
+      }
+    }
+
+    return false;
+  }
+
   Future<File> _doDownloadAndGunzip({
     required String gzFileName,
     required String localFileName,
@@ -293,22 +542,18 @@ class TinyAsrModelManager {
 
       for (final url in urls) {
         try {
+          // Xóa file tạm khi chuyển sang mirror khác để tránh ghép lệch 2 bản gzip khác nhau
           if (await gzPart.exists()) await gzPart.delete();
-          await dio.download(
-            url,
-            gzPart.path,
+          final ok = await _downloadUrlWithResume(
+            dio: dio,
+            url: url,
+            gzPart: gzPart,
+            localFileName: localFileName,
+            expectedCompressedBytes: expectedCompressedBytes,
+            onProgress: onProgress,
             cancelToken: cancelToken,
-            onReceiveProgress: (received, total) {
-              final denom = total > 0 ? total : expectedCompressedBytes;
-              final frac = denom > 0
-                  ? (received / denom).clamp(0.0, 1.0) * 0.88
-                  : 0.0;
-              _activeProgress[localFileName] = frac;
-              onProgress?.call(frac);
-              revision.value++;
-            },
           );
-          if (await gzPart.exists() && await gzPart.length() > 1024) {
+          if (ok && await gzPart.exists() && await gzPart.length() > 1024) {
             downloaded = true;
             break;
           }
@@ -328,15 +573,29 @@ class TinyAsrModelManager {
       onProgress?.call(0.92);
       revision.value++;
 
-      // Giải nén luồng GZip sang file tạm để tránh tốn RAM gấp đôi kích thước model
+      // Giải nén luồng GZip sang file tạm để tránh tốn RAM gấp đôi kích thước model.
+      // Nếu CDN/proxy đã tự giải nén sẵn (không bắt đầu bằng magic 0x1F 0x8B), dùng thẳng file tải về.
+      final headerBytes = await gzPart.openRead(0, 2).fold<List<int>>(
+        <int>[],
+        (acc, chunk) => acc..addAll(chunk),
+      );
+      final isGzip =
+          headerBytes.length >= 2 &&
+          headerBytes[0] == 0x1F &&
+          headerBytes[1] == 0x8B;
+
       if (await tmpUnpacked.exists()) await tmpUnpacked.delete();
-      final sink = tmpUnpacked.openWrite();
-      try {
-        await gzPart.openRead().transform(gzip.decoder).pipe(sink);
-      } finally {
+      if (isGzip) {
+        final sink = tmpUnpacked.openWrite();
         try {
-          await sink.close();
-        } catch (_) {}
+          await gzPart.openRead().transform(gzip.decoder).pipe(sink);
+        } finally {
+          try {
+            await sink.close();
+          } catch (_) {}
+        }
+      } else {
+        await gzPart.rename(tmpUnpacked.path);
       }
 
       if (await target.exists()) {

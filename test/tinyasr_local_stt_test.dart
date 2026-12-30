@@ -16,8 +16,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeGzipHttpAdapter implements HttpClientAdapter {
   final Map<String, List<int>> gzPayloads;
+  final int? truncateFirstAttemptBytes;
+  int requestCount = 0;
+  final List<String?> seenRanges = <String?>[];
 
-  _FakeGzipHttpAdapter(this.gzPayloads);
+  _FakeGzipHttpAdapter(this.gzPayloads, {this.truncateFirstAttemptBytes});
 
   @override
   Future<ResponseBody> fetch(
@@ -25,11 +28,47 @@ class _FakeGzipHttpAdapter implements HttpClientAdapter {
     Stream<List<int>>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    requestCount++;
+    final rangeHeader = options.headers['Range']?.toString();
+    seenRanges.add(rangeHeader);
+
     final fileName = options.uri.pathSegments.last;
     final bytes = gzPayloads[fileName];
     if (bytes == null) {
       return ResponseBody.fromString('not found', 404);
     }
+
+    if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
+      final start =
+          int.tryParse(rangeHeader.substring(6).replaceAll('-', '')) ?? 0;
+      if (start >= bytes.length) {
+        return ResponseBody.fromString('range not satisfiable', 416);
+      }
+      final slice = bytes.sublist(start);
+      return ResponseBody.fromBytes(
+        slice,
+        206,
+        headers: {
+          Headers.contentLengthHeader: [slice.length.toString()],
+          HttpHeaders.contentRangeHeader: [
+            'bytes $start-${bytes.length - 1}/${bytes.length}',
+          ],
+        },
+      );
+    }
+
+    if (truncateFirstAttemptBytes != null && requestCount == 1) {
+      final cut = math.min(truncateFirstAttemptBytes!, bytes.length);
+      final partial = bytes.sublist(0, cut);
+      return ResponseBody.fromBytes(
+        partial,
+        200,
+        headers: {
+          Headers.contentLengthHeader: [bytes.length.toString()],
+        },
+      );
+    }
+
     return ResponseBody.fromBytes(
       bytes,
       200,
@@ -88,6 +127,15 @@ void main() {
 
       final csv = TinyAsrCatalog.buildLidCandidatesCsv();
       expect(csv.split(','), containsAll(['zh', 'vi', 'en', 'ja', 'ko', 'yue']));
+
+      final urls = TinyAsrCatalog.downloadUrlsFor('zh.tzf.gz');
+      expect(
+        urls.first,
+        equals(
+          'https://huggingface.co/buckets/kietno1/TinyASR-bucket/resolve/zh.tzf.gz',
+        ),
+      );
+      expect(urls.length, equals(3));
     });
   });
 
@@ -164,12 +212,34 @@ void main() {
     tearDown(() async {
       TinyAsrModelManager.instance.testStorageDirectoryOverride = null;
       TinyAsrModelManager.instance.testDioOverride = null;
+      TinyAsrModelManager.instance.testDisableBundledAssets = false;
       if (await tempDir.exists()) {
         await tempDir.delete(recursive: true);
       }
     });
 
+    test('extracts bundled silero_vad and tinylid from assets without HTTP requests', () async {
+      final adapter = _FakeGzipHttpAdapter(const {});
+      TinyAsrModelManager.instance.testDioOverride = Dio()
+        ..httpClientAdapter = adapter;
+
+      expect(await TinyAsrModelManager.instance.isVadBundled(), isTrue);
+      expect(await TinyAsrModelManager.instance.isLidBundled(), isTrue);
+      expect(await TinyAsrModelManager.instance.isVadInstalled(), isTrue);
+      expect(await TinyAsrModelManager.instance.isLidInstalled(), isTrue);
+
+      final vadFile = await TinyAsrModelManager.instance.ensureVadReady();
+      final lidFile = await TinyAsrModelManager.instance.ensureLidReady();
+
+      expect(await vadFile.exists(), isTrue);
+      expect(await lidFile.exists(), isTrue);
+      expect(await vadFile.length(), greaterThan(2 * 1024 * 1024));
+      expect(await lidFile.length(), greaterThan(4 * 1024 * 1024));
+      expect(adapter.requestCount, equals(0));
+    });
+
     test('downloads and gunzips silero_vad + zh pack atomically and tracks storage', () async {
+      TinyAsrModelManager.instance.testDisableBundledAssets = true;
       final rawVad = _randomBytes(600 * 1024, 101);
       final rawZh = _randomBytes(5200 * 1024, 202);
       final dio = Dio()
@@ -200,6 +270,26 @@ void main() {
 
       await TinyAsrModelManager.instance.deleteAllModels();
       expect(await TinyAsrModelManager.instance.getTotalInstalledBytes(), equals(0));
+    });
+
+    test('resumes interrupted download via HTTP 206 Range without restarting from byte 0', () async {
+      final rawZh = _randomBytes(5200 * 1024, 303);
+      final gzZh = gzip.encode(rawZh);
+      final cutAt = gzZh.length ~/ 2;
+      final adapter = _FakeGzipHttpAdapter(
+        {'zh.tzf.gz': gzZh},
+        truncateFirstAttemptBytes: cutAt,
+      );
+      TinyAsrModelManager.instance.testDioOverride = Dio()
+        ..httpClientAdapter = adapter;
+
+      final pack = TinyAsrCatalog.findPackById('zh')!;
+      final files = await TinyAsrModelManager.instance.ensurePackReady(pack);
+
+      expect(await files.asrFile.length(), equals(rawZh.length));
+      expect(adapter.requestCount, equals(2));
+      expect(adapter.seenRanges[0], isNull);
+      expect(adapter.seenRanges[1], equals('bytes=$cutAt-'));
     });
   });
 
@@ -425,6 +515,8 @@ void main() {
       expect(find.text('Model TinyASR Offline'), findsOneWidget);
       expect(find.text('Silero VAD'), findsOneWidget);
       expect(find.text('TinyLID (Auto)'), findsOneWidget);
+      expect(find.text('Tích hợp sẵn (1.9 MB)'), findsOneWidget);
+      expect(find.text('Tích hợp sẵn (3.8 MB)'), findsOneWidget);
       expect(find.text('Tiếng Trung (Phổ thông)'), findsOneWidget);
 
       await tester.enterText(find.byType(TextField), 'Việt');

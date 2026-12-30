@@ -133,16 +133,27 @@ class TinyAsrCatalog {
 
   static const String vadGzFileName = 'silero_vad.onnx.gz';
   static const String vadLocalFileName = 'silero_vad.onnx';
+  static const String vadAssetPath = 'assets/models/silero_vad.onnx.gz';
   static const int vadCompressedBytes = 1936861;
 
   static const String lidGzFileName = 'tinylid.bin.gz';
   static const String lidLocalFileName = 'tinylid.bin';
-  static const int lidCompressedBytes = 3878012;
+  static const String lidAssetPath = 'assets/models/tinylid.bin.gz';
+  static const int lidCompressedBytes = 3877996;
 
-  /// Các nguồn tải model chính thức (Apache-2.0): ưu tiên HuggingFace CDN, fallback GitHub raw.
+  /// Các nguồn tải model (Apache-2.0):
+  /// 1. Mirror riêng trên HuggingFace Bucket của chủ repo (`kietno1/TinyASR-bucket`, cố định đúng bản TZF7)
+  /// 2. HuggingFace CDN chính thức của Telegram
+  /// 3. GitHub raw pin đúng commit tương thích (`c2e03f26`) để tránh lệch format về sau
+  static const String primaryMirrorBaseUrl =
+      'https://huggingface.co/buckets/kietno1/TinyASR-bucket/resolve';
+  static const String pinnedGithubCommit =
+      'c2e03f26442ab2e4b9e14c3919a85eede2f86d84';
+
   static List<String> downloadUrlsFor(String gzFileName) => <String>[
+    '$primaryMirrorBaseUrl/$gzFileName',
     'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/$gzFileName',
-    'https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/$gzFileName',
+    'https://raw.githubusercontent.com/dkaraush/tinyasr/$pinnedGithubCommit/models/$gzFileName',
   ];
 
   static const List<TinyAsrModelPack> packs = <TinyAsrModelPack>[
