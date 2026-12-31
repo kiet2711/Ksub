@@ -532,4 +532,30 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'HongguoFeedScreen does not render cover Image backdrop while video is loading',
+    (tester) async {
+      const dramaWithCover = HongguoDramaItem(
+        seriesId: 'drama-cover-test',
+        title: 'Phim Có Ảnh Bìa',
+        cover: 'https://example.com/poster.jpg',
+        episodeCount: 2,
+        vidList: ['vid-1', 'vid-2'],
+      );
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HongguoFeedScreen(
+            discoverDramas: <HongguoDramaItem>[dramaWithCover],
+            enablePlayer: false,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // Khung bề mặt video phải dùng nền đen thuần, không hiển thị ảnh bìa Image.network.
+      expect(find.byType(Image), findsNothing);
+    },
+  );
 }

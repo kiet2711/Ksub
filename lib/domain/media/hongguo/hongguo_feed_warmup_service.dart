@@ -9,6 +9,7 @@ import '../video_cache_manager.dart';
 import 'hongguo_cloud_account_service.dart';
 import 'hongguo_discovery_service.dart';
 import 'hongguo_local_engine.dart';
+import 'hongguo_playback_routes.dart';
 import 'hongguo_similar_engine.dart';
 
 /// Dữ liệu của một trang trong Feed Shorts / Lướt Hồng Quả.
@@ -24,9 +25,10 @@ class FeedDramaPageItem {
   });
 }
 
-/// Nguồn phát video trực tiếp (URL hoặc file cache + CENC key + VideoInfo).
+/// Nguồn phát video trực tiếp (URL chính + danh sách backup URL + hạn sử dụng CDN + VideoInfo).
 class HongguoFeedPreparedSource {
   final String url;
+  final List<String> backupUrls;
   final String? decryptionKey;
   final Map<String, String> headers;
   final HongguoVideoInfo? videoInfo;
@@ -34,10 +36,15 @@ class HongguoFeedPreparedSource {
   final String seriesId;
   final int episodeIndex;
   final DateTime resolvedAt;
+  final DateTime? expiresAt;
   final bool isLocalFile;
+
+  static const Duration defaultFallbackTtl = Duration(minutes: 12);
+  static const Duration expirySafetyMargin = Duration(seconds: 90);
 
   HongguoFeedPreparedSource({
     required this.url,
+    this.backupUrls = const <String>[],
     this.decryptionKey,
     this.headers = const {},
     this.videoInfo,
@@ -45,8 +52,52 @@ class HongguoFeedPreparedSource {
     this.seriesId = '',
     this.episodeIndex = 1,
     DateTime? resolvedAt,
+    DateTime? expiresAt,
     this.isLocalFile = false,
-  }) : resolvedAt = resolvedAt ?? DateTime.now();
+  }) : resolvedAt = resolvedAt ?? DateTime.now(),
+       expiresAt = expiresAt ?? parseUrlExpiresAt(url);
+
+  /// Tách mốc hết hạn (`expire`, `expires`, `x-expires`, `url_expire`, `url_expired_ts`) từ URL CDN.
+  static DateTime? parseUrlExpiresAt(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.queryParameters.isEmpty) return null;
+
+    const expiryKeys = <String>[
+      'expire',
+      'expires',
+      'x-expires',
+      'url_expire',
+      'url_expired_ts',
+      'l_expire',
+    ];
+    for (final entry in uri.queryParameters.entries) {
+      final k = entry.key.toLowerCase();
+      if (!expiryKeys.contains(k)) continue;
+      final parsed = int.tryParse(entry.value.trim());
+      if (parsed == null) continue;
+      if (parsed >= 1600000000 && parsed <= 4102444800) {
+        return DateTime.fromMillisecondsSinceEpoch(parsed * 1000, isUtc: true)
+            .toLocal();
+      }
+      if (parsed >= 1600000000000 && parsed <= 4102444800000) {
+        return DateTime.fromMillisecondsSinceEpoch(parsed, isUtc: true)
+            .toLocal();
+      }
+    }
+    return null;
+  }
+
+  /// Danh sách đầy đủ URL ứng viên (chính + dự phòng) đã ưu tiên host khỏe qua [HongguoPlaybackRoutes].
+  List<String> get orderedCandidateUrls {
+    final raw = <String>[
+      if (url.isNotEmpty) url,
+      ...backupUrls,
+      ...?videoInfo?.orderedUrls,
+    ];
+    return HongguoPlaybackRoutes.instance.orderUrls(raw);
+  }
 
   bool get isFresh {
     if (url.isEmpty) return false;
@@ -56,7 +107,11 @@ class HongguoFeedPreparedSource {
         url.startsWith('http://localhost:')) {
       return false;
     }
-    return DateTime.now().difference(resolvedAt) < const Duration(minutes: 15);
+    final now = DateTime.now();
+    if (expiresAt != null) {
+      return now.isBefore(expiresAt!.subtract(expirySafetyMargin));
+    }
+    return now.difference(resolvedAt) < defaultFallbackTtl;
   }
 }
 
@@ -402,10 +457,18 @@ class HongguoFeedSessionCache {
         preferredQuality: preferredQuality,
       );
       if (info.realMainUrl.isNotEmpty) {
+        final ordered = info.orderedUrls;
+        final primary = ordered.isNotEmpty ? ordered.first : info.realMainUrl;
+        final backups = ordered.length > 1
+            ? ordered.sublist(1)
+            : (info.realBackupUrl.isNotEmpty && info.realBackupUrl != primary
+                  ? <String>[info.realBackupUrl]
+                  : const <String>[]);
         putPreparedSource(
           key,
           HongguoFeedPreparedSource(
-            url: info.realMainUrl,
+            url: primary,
+            backupUrls: backups,
             decryptionKey: info.isDrmProtected ? info.contentKeyHex : null,
             videoInfo: info,
             vid: targetItem.vid,

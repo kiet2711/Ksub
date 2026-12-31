@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ksub/domain/media/hongguo/feed_byte_cache_server.dart';
+import 'package:ksub/domain/media/hongguo/hongguo_feed_warmup_service.dart';
+import 'package:ksub/domain/media/hongguo/hongguo_playback_routes.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -62,6 +64,7 @@ void main() {
     await FeedByteCacheServer.instance.stopForTesting();
     FeedByteCacheServer.instance.testCacheDirectoryOverride = null;
     FeedByteCacheServer.instance.allowLoopbackUpstreamForTesting = false;
+    HongguoPlaybackRoutes.instance.reset();
     await upstreamServer.close(force: true);
     if (tempDir.existsSync()) {
       await tempDir.delete(recursive: true);
@@ -146,6 +149,117 @@ void main() {
         cancelToken: cancelToken,
       );
       expect(upstreamRangeHits, 0);
+    },
+  );
+
+  test(
+    'automatically fails over to backupUrl when primary returns 403 and streams cold cache pass-through cleanly',
+    () async {
+      final failingServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var failingHits = 0;
+      failingServer.listen((HttpRequest req) async {
+        failingHits++;
+        req.response.statusCode = HttpStatus.forbidden;
+        await req.response.close();
+      });
+
+      addTearDown(() async {
+        await failingServer.close(force: true);
+      });
+
+      final server = FeedByteCacheServer.instance;
+      final primaryUrl =
+          'http://127.0.0.1:${failingServer.port}/expired/ep2.mp4?expire=1';
+      final backupUrl =
+          'http://127.0.0.1:${upstreamServer.port}/backup/ep2.mp4?expire=9999999999';
+
+      final localUrl = await server.registerStreamReady(
+        url: primaryUrl,
+        backupUrls: <String>[backupUrl],
+        cacheKeyHint: 'failover_ep2',
+      );
+
+      final client = HttpClient();
+      try {
+        final req = await client.getUrl(Uri.parse(localUrl));
+        final res = await req.close();
+        expect(res.statusCode, HttpStatus.ok);
+        final bytes = await res.fold<List<int>>([], (a, b) => a..addAll(b));
+        expect(bytes.length, payload.length);
+        expect(bytes, equals(payload));
+        expect(failingHits, greaterThanOrEqualTo(1));
+        expect(upstreamRangeHits, 5);
+      } finally {
+        client.close(force: true);
+      }
+    },
+  );
+
+  test(
+    'returns HTTP 403 immediately when all candidate URLs are expired instead of redirecting to dead URL',
+    () async {
+      final deadServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      deadServer.listen((HttpRequest req) async {
+        req.response.statusCode = HttpStatus.forbidden;
+        await req.response.close();
+      });
+      addTearDown(() async {
+        await deadServer.close(force: true);
+      });
+
+      final localUrl = await FeedByteCacheServer.instance.registerStreamReady(
+        url: 'http://127.0.0.1:${deadServer.port}/dead/ep3.mp4',
+        cacheKeyHint: 'dead_ep3',
+      );
+
+      final client = HttpClient();
+      try {
+        final req = await client.getUrl(Uri.parse(localUrl));
+        req.followRedirects = false;
+        final res = await req.close();
+        await res.drain<void>();
+        expect(res.statusCode, HttpStatus.forbidden);
+      } finally {
+        client.close(force: true);
+      }
+    },
+  );
+
+  test(
+    'HongguoFeedPreparedSource parses CDN expire timestamp and respects safety margin',
+    () {
+      final futureTs =
+          (DateTime.now().add(const Duration(minutes: 10)).millisecondsSinceEpoch ~/
+              1000);
+      final nearExpiryTs =
+          (DateTime.now().add(const Duration(seconds: 30)).millisecondsSinceEpoch ~/
+              1000);
+      final pastTs =
+          (DateTime.now().subtract(const Duration(minutes: 5)).millisecondsSinceEpoch ~/
+              1000);
+
+      final freshSrc = HongguoFeedPreparedSource(
+        url: 'https://v3-reading.qznovelvod.com/a.mp4?expire=$futureTs',
+        backupUrls: const <String>[
+          'https://v11-reading.qznovelvod.com/a.mp4?expire=9999999999',
+        ],
+      );
+      expect(freshSrc.expiresAt, isNotNull);
+      expect(freshSrc.isFresh, isTrue);
+      expect(freshSrc.orderedCandidateUrls, hasLength(2));
+
+      final nearExpirySrc = HongguoFeedPreparedSource(
+        url: 'https://v3-reading.qznovelvod.com/b.mp4?url_expire=$nearExpiryTs',
+      );
+      expect(nearExpirySrc.isFresh, isFalse);
+
+      final expiredSrc = HongguoFeedPreparedSource(
+        url: 'https://v3-reading.qznovelvod.com/c.mp4?expires=$pastTs',
+      );
+      expect(expiredSrc.isFresh, isFalse);
+
+      HongguoPlaybackRoutes.instance.markFailed(freshSrc.url);
+      expect(freshSrc.orderedCandidateUrls.first, freshSrc.backupUrls.first);
     },
   );
 }

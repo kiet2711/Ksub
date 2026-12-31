@@ -750,7 +750,67 @@ class HongguoResolver {
     String cleanId, {
     HongguoDramaItem? fallbackItem,
   }) async {
-    // Mở trang player để lấy metadata/vid_list web (nếu có)
+    // 0. Ưu tiên API mobile `directory/all_items/v/` trước (trả đủ toàn bộ danh sách tập 1..N
+    // + tên/bìa/mô tả/tags trong ĐÚNG 1 lượt JSON, bỏ hẳn vòng tải trang HTML web thừa tốn 0.5-1.5s).
+    try {
+      final directory = await HongguoLocalEngine.fetchSeriesDirectory(
+        cleanId,
+        dio: _hasCustomDio ? dio : null,
+      );
+      if (directory != null && directory.episodes.isNotEmpty) {
+        final episodes = directory.episodes
+            .map(
+              (ep) => HongguoEpisodeItem(
+                index: ep.index,
+                vid: ep.vid,
+                title: ep.title,
+                isAccessible: true,
+              ),
+            )
+            .toList(growable: false);
+        final title = directory.title.isNotEmpty
+            ? directory.title
+            : ((fallbackItem?.title ?? '').isNotEmpty
+                  ? fallbackItem!.title
+                  : 'Phim Hồng Quả #$cleanId');
+        final cover = directory.cover.isNotEmpty
+            ? _normalizeImageUrl(directory.cover)
+            : (fallbackItem?.cover ?? '');
+        final intro = directory.intro.isNotEmpty
+            ? directory.intro
+            : (fallbackItem?.intro ?? '');
+        final tags = directory.tags.isNotEmpty
+            ? directory.tags
+            : (fallbackItem?.tags ?? const <String>[]);
+        final catIds = fallbackItem?.categoryIds ?? const <String>[];
+        var sourceCat = fallbackItem?.sourceCategory ?? '';
+        if (sourceCat.isEmpty) {
+          sourceCat = inferSourceCategoryFromIds(catIds, tags: tags);
+        }
+        var totalEp = directory.totalEpisodes;
+        if (episodes.length > totalEp) totalEp = episodes.length;
+        final fallbackEp = fallbackItem?.episodeCount ?? 0;
+        if (fallbackEp > totalEp) totalEp = fallbackEp;
+        return HongguoDramaDetail(
+          seriesId: cleanId,
+          title: title,
+          cover: cover,
+          intro: intro,
+          totalEpisodes: totalEp,
+          episodes: episodes,
+          tags: tags,
+          sourceCategory: sourceCat,
+          categoryIds: catIds,
+          accessibleEpisodes: episodes.length,
+        );
+      }
+    } catch (e) {
+      debugPrint(
+        '[HongguoResolver] directory-first cho $cleanId thất bại, fallback web HTML: $e',
+      );
+    }
+
+    // Fallback: Mở trang player web để lấy metadata/vid_list khi mobile directory API không khả dụng
     final url = '$siteOrigin/player/$cleanId';
     var html = '';
     Object? webError;

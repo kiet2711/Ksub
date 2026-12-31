@@ -165,6 +165,41 @@ class HongguoLocalEngine {
   // Bộ nhớ tạm thời lượng thực tế (ms) theo `vid` (tối đa 128 mục gần nhất).
   static final Map<String, int> _durationCacheMs = <String, int>{};
 
+  // Bộ nhớ đệm `video_model` ngắn hạn + chống gọi trùng request đang bay
+  // (tương đương `FQVShortVideoVideoModelCacheManager` + `FQVShortVideoDataLoadReuseConfig` của app gốc).
+  static const Duration _videoModelCacheTtl = Duration(minutes: 8);
+  static const int _maxVideoModelCacheEntries = 64;
+  static final Map<String, ({Map<String, dynamic> model, DateTime fetchedAt})>
+      _videoModelCache =
+      <String, ({Map<String, dynamic> model, DateTime fetchedAt})>{};
+  static final Map<String, Future<Map<String, dynamic>>>
+      _inFlightVideoModelRequests = <String, Future<Map<String, dynamic>>>{};
+
+  @visibleForTesting
+  static void clearVideoModelCacheForTesting() {
+    _videoModelCache.clear();
+    _inFlightVideoModelRequests.clear();
+  }
+
+  static Map<String, dynamic>? _getCachedVideoModel(String videoId) {
+    final entry = _videoModelCache[videoId];
+    if (entry == null) return null;
+    if (DateTime.now().difference(entry.fetchedAt) >= _videoModelCacheTtl) {
+      _videoModelCache.remove(videoId);
+      return null;
+    }
+    return entry.model;
+  }
+
+  static void _putCachedVideoModel(String videoId, Map<String, dynamic> model) {
+    if (videoId.isEmpty) return;
+    _videoModelCache.remove(videoId);
+    _videoModelCache[videoId] = (model: model, fetchedAt: DateTime.now());
+    while (_videoModelCache.length > _maxVideoModelCacheEntries) {
+      _videoModelCache.remove(_videoModelCache.keys.first);
+    }
+  }
+
   static void rememberDurationMs(String vid, int durationMs) {
     if (vid.isEmpty || durationMs <= 0) return;
     _durationCacheMs.remove(vid);
@@ -260,6 +295,7 @@ class HongguoLocalEngine {
     bool preferLowest = false,
     String? preferredQuality,
     bool forceH264 = false,
+    bool bypassModelCache = false,
     Set<String> excludedRenditionKeys = const <String>{},
   }) async {
     final cleanVideoId = videoId.trim();
@@ -279,7 +315,185 @@ class HongguoLocalEngine {
           )
         : hardwareSupport;
 
-    final videoModel = await _fetchVideoModelWithFallbacks(cleanVideoId);
+    final videoModel = await _getOrFetchVideoModel(
+      cleanVideoId,
+      bypassCache: bypassModelCache,
+    );
+    return _buildVideoInfoFromModel(
+      cleanVideoId,
+      videoModel,
+      quality: quality,
+      effectiveSupport: effectiveSupport,
+      forceH264: forceH264,
+      excludedRenditionKeys: excludedRenditionKeys,
+    );
+  }
+
+  /// Phân giải theo LÔ tối đa 5 `video_id` trong ĐÚNG 1 request `multi_video_model`
+  /// (tương đương `FQVShortVideoListBatchPreloadStrategy` với `batchPrefetchCount = 5` của app gốc).
+  /// Những `vid` đã có sẵn trong RAM cache trả về ngay 0ms; những `vid` đang bay tự ghép vào Future hiện tại.
+  static Future<Map<String, HongguoVideoInfo>> resolveVideoInfosBatch(
+    List<String> videoIds, {
+    String? preferredQuality,
+    bool forceH264 = false,
+    Set<String> excludedRenditionKeys = const <String>{},
+  }) async {
+    final orderedIds = <String>[];
+    final seen = <String>{};
+    for (final raw in videoIds) {
+      final clean = raw.trim();
+      if (clean.isNotEmpty && seen.add(clean)) {
+        orderedIds.add(clean);
+      }
+      if (orderedIds.length >= 5) break;
+    }
+    if (orderedIds.isEmpty) return const <String, HongguoVideoInfo>{};
+
+    final quality = preferredQuality ?? await _readPreferredQuality();
+    final hardwareSupport = await HongguoCodecCapabilities.instance
+        .getHardwareSupport();
+    final effectiveSupport = forceH264
+        ? HongguoCodecSupport(
+            avcSupported: hardwareSupport.avcSupported,
+            hevcSupported: false,
+          )
+        : hardwareSupport;
+
+    final modelsByVid = <String, Map<String, dynamic>>{};
+    final pendingIds = <String>[];
+    final inFlightJoins = <String, Future<Map<String, dynamic>>>{};
+
+    for (final vid in orderedIds) {
+      final cached = _getCachedVideoModel(vid);
+      if (cached != null) {
+        modelsByVid[vid] = cached;
+      } else if (_inFlightVideoModelRequests.containsKey(vid)) {
+        inFlightJoins[vid] = _inFlightVideoModelRequests[vid]!;
+      } else {
+        pendingIds.add(vid);
+      }
+    }
+
+    // Đăng ký completer dùng chung cho từng `vid` trong lô để nếu người dùng vuốt trúng giữa chừng
+    // thì `_getOrFetchVideoModel` ghép luôn vào request batch đang bay (0 request trùng!).
+    final batchCompleters = <String, Completer<Map<String, dynamic>>>{};
+    if (pendingIds.isNotEmpty) {
+      for (final vid in pendingIds) {
+        final c = Completer<Map<String, dynamic>>();
+        batchCompleters[vid] = c;
+        _inFlightVideoModelRequests[vid] = c.future;
+      }
+
+      try {
+        final device = await HongguoDeviceService.instance.getOrRegisterDevice();
+        final fetchedBatch = await _postV5BatchHosts(
+          pendingIds,
+          device,
+          path: v5PreloadPath,
+          hosts: _v5Hosts,
+          deviceLevel: 4,
+          drScene: 'preload',
+          currentApp: true,
+        );
+        for (final vid in pendingIds) {
+          final model = fetchedBatch[vid];
+          final completer = batchCompleters[vid]!;
+          if (model != null) {
+            _putCachedVideoModel(vid, model);
+            modelsByVid[vid] = model;
+            if (!completer.isCompleted) completer.complete(model);
+          } else {
+            if (!completer.isCompleted) {
+              completer.completeError(
+                StateError('Batch preload không có video_model cho $vid'),
+              );
+            }
+          }
+        }
+      } catch (e, st) {
+        for (final vid in pendingIds) {
+          final completer = batchCompleters[vid]!;
+          if (!completer.isCompleted) completer.completeError(e, st);
+        }
+      } finally {
+        for (final vid in pendingIds) {
+          final completer = batchCompleters[vid];
+          if (completer != null &&
+              identical(_inFlightVideoModelRequests[vid], completer.future)) {
+            _inFlightVideoModelRequests.remove(vid);
+          }
+        }
+      }
+    }
+
+    if (inFlightJoins.isNotEmpty) {
+      await Future.wait(
+        inFlightJoins.entries.map((entry) async {
+          try {
+            modelsByVid[entry.key] = await entry.value;
+          } catch (_) {}
+        }),
+      );
+    }
+
+    final result = <String, HongguoVideoInfo>{};
+    for (final vid in orderedIds) {
+      final model = modelsByVid[vid];
+      if (model == null) continue;
+      try {
+        result[vid] = await _buildVideoInfoFromModel(
+          vid,
+          model,
+          quality: quality,
+          effectiveSupport: effectiveSupport,
+          forceH264: forceH264,
+          excludedRenditionKeys: excludedRenditionKeys,
+        );
+      } catch (_) {}
+    }
+    return result;
+  }
+
+  static Future<Map<String, dynamic>> _getOrFetchVideoModel(
+    String cleanVideoId, {
+    bool bypassCache = false,
+  }) async {
+    if (!bypassCache) {
+      final cached = _getCachedVideoModel(cleanVideoId);
+      if (cached != null) return cached;
+      final existing = _inFlightVideoModelRequests[cleanVideoId];
+      if (existing != null) {
+        try {
+          return await existing;
+        } catch (_) {
+          // Nếu batch đang bay bỏ sót `vid` này -> rơi xuống luồng fallback đầy đủ bên dưới.
+        }
+      }
+    } else {
+      _videoModelCache.remove(cleanVideoId);
+    }
+
+    final future = _fetchVideoModelWithFallbacks(cleanVideoId);
+    _inFlightVideoModelRequests[cleanVideoId] = future;
+    try {
+      final model = await future;
+      _putCachedVideoModel(cleanVideoId, model);
+      return model;
+    } finally {
+      if (identical(_inFlightVideoModelRequests[cleanVideoId], future)) {
+        _inFlightVideoModelRequests.remove(cleanVideoId);
+      }
+    }
+  }
+
+  static Future<HongguoVideoInfo> _buildVideoInfoFromModel(
+    String cleanVideoId,
+    Map<String, dynamic> videoModel, {
+    required String quality,
+    required HongguoCodecSupport effectiveSupport,
+    required bool forceH264,
+    Set<String> excludedRenditionKeys = const <String>{},
+  }) async {
     final durationMs = normalizeDurationMs(
       videoModel['video_duration'] ?? videoModel['duration'],
     );
@@ -745,6 +959,87 @@ class HongguoLocalEngine {
     return null;
   }
 
+  static Future<Map<String, Map<String, dynamic>>> _postV5BatchHosts(
+    List<String> videoIds,
+    HongguoDeviceInfo device, {
+    required String path,
+    required List<String> hosts,
+    required int deviceLevel,
+    required String drScene,
+    required bool currentApp,
+    String? userAgentOverride,
+  }) async {
+    if (videoIds.isEmpty) return const <String, Map<String, dynamic>>{};
+    final payload = <String, dynamic>{
+      'biz_param': <String, dynamic>{
+        'detail_page_version': 0,
+        'device_level': deviceLevel,
+        'disable_digg_stat': false,
+        'disable_video_relate_book': false,
+        'need_all_video_definition': true,
+        'need_mp4_align': false,
+        'use_os_player': false,
+        'use_server_dns': false,
+        'video_platform': 1024,
+      },
+      'mixed_video_id_map': <String, List<String>>{
+        '1004': videoIds,
+      },
+      'dr_scene': drScene,
+    };
+    final gzBytes = Uint8List.fromList(
+      gzip.encode(utf8.encode(jsonEncode(payload))),
+    );
+
+    final orderedHosts = HongguoPlaybackRoutes.instance.orderUrls(
+      hosts.map((h) => 'https://$h$path').toList(growable: false),
+      byEndpoint: true,
+    );
+
+    for (final endpoint in orderedHosts) {
+      try {
+        final signed = HongguoV5Signer.signPlaybackV5(
+          baseUrl: endpoint,
+          device: device,
+          bodyBytes: gzBytes,
+          currentApp: currentApp,
+          userAgentOverride: userAgentOverride,
+        );
+        final res = await _dio.post<dynamic>(
+          signed.url,
+          data: Stream<List<int>>.fromIterable(<List<int>>[gzBytes]),
+          options: Options(
+            headers: <String, dynamic>{
+              ...signed.headers,
+              Headers.contentLengthHeader: gzBytes.length,
+            },
+            responseType: ResponseType.json,
+          ),
+        );
+        final extracted = <String, Map<String, dynamic>>{};
+        for (final vid in videoIds) {
+          final vm = _extractVideoModelFromResponse(res.data, vid);
+          if (vm != null) {
+            extracted[vid] = vm;
+          }
+        }
+        if (extracted.isNotEmpty) {
+          HongguoPlaybackRoutes.instance.markHealthy(endpoint, byEndpoint: true);
+          return extracted;
+        }
+        HongguoPlaybackRoutes.instance.markFailed(
+          endpoint,
+          cooldown: const Duration(minutes: 2),
+          byEndpoint: true,
+        );
+      } catch (e) {
+        HongguoPlaybackRoutes.instance.markFailed(endpoint, byEndpoint: true);
+        debugPrint('[HongguoLocalEngine] v5 batch ($endpoint) lỗi: $e');
+      }
+    }
+    return const <String, Map<String, dynamic>>{};
+  }
+
   static Future<Map<String, dynamic>?> _postV5Hosts(
     String videoId,
     HongguoDeviceInfo device, {
@@ -951,7 +1246,7 @@ class HongguoLocalEngine {
 
     final device = await HongguoDeviceService.instance.getOrRegisterDevice();
     final client = dio ?? _dio;
-    final hosts = dio != null
+    final rawHosts = dio != null
         ? const <String>['api5-normal-sinfonlinea.fqnovel.com']
         : const <String>[
             'api5-normal-sinfonlinea.fqnovel.com',
@@ -959,8 +1254,13 @@ class HongguoLocalEngine {
             'reading.snssdk.com',
             'is.snssdk.com',
           ];
+    final orderedEndpoints = HongguoPlaybackRoutes.instance.orderUrls(
+      rawHosts.map((h) => 'https://$h$directoryAllItemsPath').toList(growable: false),
+      byEndpoint: true,
+    );
 
-    for (final host in hosts) {
+    for (final endpoint in orderedEndpoints) {
+      final host = Uri.parse(endpoint).host;
       try {
         final baseUri = Uri.parse('https://$host$directoryAllItemsPath')
             .replace(
@@ -997,12 +1297,17 @@ class HongguoLocalEngine {
             validateStatus: (status) => status != null && status < 500,
           ),
         );
-        if (res.statusCode != 200) continue;
+        if (res.statusCode != 200) {
+          HongguoPlaybackRoutes.instance.markFailed(endpoint, byEndpoint: true);
+          continue;
+        }
         final parsed = parseSeriesDirectoryResponse(cleanId, res.data);
         if (parsed != null && parsed.episodes.isNotEmpty) {
+          HongguoPlaybackRoutes.instance.markHealthy(endpoint, byEndpoint: true);
           return parsed;
         }
       } catch (e) {
+        HongguoPlaybackRoutes.instance.markFailed(endpoint, byEndpoint: true);
         debugPrint('[HongguoLocalEngine] directory ($host) lỗi: $e');
       }
     }

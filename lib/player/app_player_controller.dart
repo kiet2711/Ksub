@@ -104,9 +104,41 @@ class AppPlayerController extends ChangeNotifier {
   bool get isDisposed => _isDisposed;
   Completer<void> _initCompleter = Completer<void>();
   late final Future<void> _baseOptionsFuture;
+  final Map<String, String> _appliedMpvProps = <String, String>{};
+  double? _lastAppliedRate;
+  PlaylistMode? _lastAppliedPlaylistMode;
   final ValueNotifier<double?> videoAspectNotifier = ValueNotifier<double?>(
     null,
   );
+  final ValueNotifier<bool> firstFrameReadyNotifier = ValueNotifier<bool>(
+    false,
+  );
+
+  static bool _isLocalProxyUrl(String? url) {
+    if (url == null || url.isEmpty) return false;
+    final lower = url.toLowerCase();
+    return lower.startsWith('http://127.0.0.1:') ||
+        lower.startsWith('http://localhost:');
+  }
+
+  Future<void> _setMpvPropsBatch(
+    NativePlayer native,
+    Map<String, String> props,
+  ) async {
+    final pending = <Future<void>>[];
+    for (final entry in props.entries) {
+      if (_appliedMpvProps[entry.key] == entry.value) continue;
+      _appliedMpvProps[entry.key] = entry.value;
+      pending.add(
+        native.setProperty(entry.key, entry.value).catchError((Object _) {
+          _appliedMpvProps.remove(entry.key);
+        }),
+      );
+    }
+    if (pending.isNotEmpty) {
+      await Future.wait(pending);
+    }
+  }
 
   AppPlayerController({
     int? bufferSizeMb,
@@ -135,7 +167,9 @@ class AppPlayerController extends ChangeNotifier {
         hwdec: useEmulatorDirectSurface
             ? 'mediacodec'
             : (hardwareDecode
-                  ? (Platform.isAndroid ? 'mediacodec,auto-safe' : 'auto')
+                  ? (Platform.isAndroid
+                        ? 'mediacodec,auto-safe'
+                        : (Platform.isIOS ? 'videotoolbox,auto-safe' : 'auto'))
                   : 'no'),
       ),
     );
@@ -183,56 +217,57 @@ class AppPlayerController extends ChangeNotifier {
     if (_isDisposed || player.platform is! NativePlayer) return;
     final native = player.platform as NativePlayer;
     try {
-      if (Platform.isAndroid) {
-        await native.setProperty('force-window', 'no');
-        await native.setProperty('autosync', '30');
+      final baseProps = <String, String>{
+        if (Platform.isAndroid) 'force-window': 'no',
+        if (Platform.isAndroid) 'autosync': '30',
+        'video-sync': 'audio',
+        'framedrop': 'vo',
+        'hr-seek': 'yes',
+        'hr-seek-framedrop': 'yes',
+        // Tối ưu TTFF (Time-To-First-Frame): hạ probesize/analyzeduration khỏi mặc định 5MB/5s của FFmpeg
+        'demuxer-lavf-probesize': '262144',
+        'demuxer-lavf-analyzeduration': '0.5',
+      };
+      await _setMpvPropsBatch(native, baseProps);
+      if (_inSilentStandby) {
+        await Future.wait([
+          native.setProperty('mute', 'yes'),
+          native.setProperty('aid', 'no'),
+        ]);
       }
-      // Dùng đồng bộ theo đồng hồ audio (mặc định ổn định của mpv cho Android 90/120Hz),
-      // tránh `display-resample` giật frame khi không có override display-fps.
-      await native.setProperty('video-sync', 'audio');
-      await native.setProperty('hr-seek', 'yes');
-      // Cho phép bỏ qua frame trung gian khi tua xa để thanh tua phản hồi tức thì, không đứng hình.
-      await native.setProperty('hr-seek-framedrop', 'yes');
     } catch (_) {}
   }
 
   Future<void> _applyStreamBufferProperties({
     required bool isLocalFile,
     bool silentStandby = false,
+    bool isLocalCacheProxy = false,
   }) async {
     await _baseOptionsFuture;
     if (_isDisposed || player.platform is! NativePlayer) return;
     final native = player.platform as NativePlayer;
     try {
       if (isLocalFile) {
-        await native.setProperty('cache', 'no');
+        await _setMpvPropsBatch(native, const <String, String>{'cache': 'no'});
         return;
       }
-      final forwardMb = _bufferSizeMb.clamp(24, 64);
-      final backMb = (_bufferSizeMb ~/ 2).clamp(12, 32);
-      await native.setProperty('cache', 'yes');
-      // Giữ cache thuần trên RAM, tắt cache-on-disk để tránh khựng I/O bộ nhớ flash điện thoại.
-      await native.setProperty('cache-on-disk', 'no');
-      // KHÔNG đặt `demuxer-readahead-secs` riêng vì sẽ ghi đè `cache-secs`.
-      // Để `hysteresis = 3s` trên `cache-secs = 30s` để mpv luôn nạp gối đầu liên tục ở mức 27s-30s,
-      // không để cạn sát 0s rồi mới kéo lại mỗi vài giây.
-      await native.setProperty('cache-secs', silentStandby ? '18' : '24');
-      await native.setProperty('demuxer-hysteresis-secs', '3');
-      await native.setProperty('cache-pause', 'yes');
-      await native.setProperty('cache-pause-initial', 'yes');
-      await native.setProperty(
-        'cache-pause-wait',
-        silentStandby ? '0.5' : '1.0',
-      );
-      await native.setProperty(
-        'demuxer-max-bytes',
-        '${forwardMb * 1024 * 1024}',
-      );
-      await native.setProperty(
-        'demuxer-max-back-bytes',
-        '${backMb * 1024 * 1024}',
-      );
-      await native.setProperty('network-timeout', '15');
+      final forwardMb = _bufferSizeMb.clamp(16, 64);
+      final backMb = (_bufferSizeMb ~/ 2).clamp(8, 32);
+      // Tắt `cache-pause-initial` và hạ `cache-pause-wait=0.15` cho local proxy/standby
+      // để khung hình đầu vẽ ngay khi có keyframe #1 thay vì ngồi chờ đủ 1.0s buffer!
+      final fastStart = isLocalCacheProxy || silentStandby;
+      await _setMpvPropsBatch(native, <String, String>{
+        'cache': 'yes',
+        'cache-on-disk': 'no',
+        'cache-secs': silentStandby ? '10' : '24',
+        'demuxer-hysteresis-secs': '3',
+        'cache-pause': 'yes',
+        'cache-pause-initial': fastStart ? 'no' : 'yes',
+        'cache-pause-wait': fastStart ? '0.15' : '0.25',
+        'demuxer-max-bytes': '${forwardMb * 1024 * 1024}',
+        'demuxer-max-back-bytes': '${backMb * 1024 * 1024}',
+        'network-timeout': '12',
+      });
     } catch (_) {}
   }
 
@@ -246,52 +281,54 @@ class AppPlayerController extends ChangeNotifier {
     try {
       final ua = headers['User-Agent'] ?? headers['user-agent'] ?? '';
       final referer = headers['Referer'] ?? headers['referer'] ?? '';
-      if (ua.isNotEmpty) {
-        await native.setProperty('user-agent', ua);
-      }
-      // Luôn gán hoặc xóa referrer theo nguồn hiện tại để không rò header Bilibili sang nguồn khác.
-      await native.setProperty('referrer', referer);
-
-      if (headers.isNotEmpty) {
-        final headerStr = headers.entries
-            .map((e) => '${e.key}: ${e.value}')
-            .join('\r\n');
-        await native.setProperty('http-header-fields', headerStr);
-      } else {
-        await native.setProperty('http-header-fields', '');
-      }
+      final headerStr = headers.isNotEmpty
+          ? headers.entries.map((e) => '${e.key}: ${e.value}').join('\r\n')
+          : '';
 
       final lowerUrl = (urlForHint ?? '').toLowerCase();
+      final isHttp =
+          lowerUrl.startsWith('http://') || lowerUrl.startsWith('https://');
       final needsHlsOrCenc =
           (decryptionKey != null && decryptionKey.isNotEmpty) ||
           lowerUrl.contains('.m3u8');
+
+      final String lavfOpts;
       if (needsHlsOrCenc) {
         final lavfOptions = <String>[
           'seg_max_retry=3',
           'strict=experimental',
           'allowed_extensions=ALL',
           'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',
+          if (isHttp) 'reconnect=1',
+          if (isHttp) 'reconnect_streamed=1',
+          if (isHttp) 'reconnect_on_network_error=1',
+          if (isHttp) 'reconnect_delay_max=1',
+          if (isHttp) 'reconnect_max_retries=3',
         ];
         if (decryptionKey != null && decryptionKey.isNotEmpty) {
           lavfOptions.add('decryption_key=$decryptionKey');
         }
-        await native.setProperty('demuxer-lavf-o', lavfOptions.join(','));
-      } else if (lowerUrl.startsWith('http://') ||
-          lowerUrl.startsWith('https://')) {
-        // Tự động nối lại HTTP Range nếu CDN rớt kết nối giữa chừng thay vì khựng đứng chờ timeout.
-        await native.setProperty(
-          'demuxer-lavf-o',
-          'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,reconnect_max_retries=5',
-        );
+        lavfOpts = lavfOptions.join(',');
+      } else if (isHttp) {
+        lavfOpts =
+            'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,reconnect_max_retries=5';
       } else {
-        await native.setProperty('demuxer-lavf-o', '');
+        lavfOpts = '';
       }
+
+      await _setMpvPropsBatch(native, <String, String>{
+        if (ua.isNotEmpty) 'user-agent': ua,
+        'referrer': referer,
+        'http-header-fields': headerStr,
+        'demuxer-lavf-o': lavfOpts,
+      });
     } catch (_) {}
   }
 
   void _resetCompleterAndState() {
     _initCompleter = Completer<void>();
     videoAspectNotifier.value = null;
+    firstFrameReadyNotifier.value = false;
     _value = AppVideoPlayerValue(playbackSpeed: _value.playbackSpeed);
     notifyListeners();
   }
@@ -339,8 +376,13 @@ class AppPlayerController extends ChangeNotifier {
         final h = player.state.height ?? 0;
         final size = Size(w.toDouble(), h > 0 ? h.toDouble() : 1080);
         final ratio = h > 0 ? (w / h) : (16 / 9);
-        if (h > 0 && ratio > 0 && videoAspectNotifier.value != ratio) {
-          videoAspectNotifier.value = ratio;
+        if (h > 0 && ratio > 0) {
+          if (videoAspectNotifier.value != ratio) {
+            videoAspectNotifier.value = ratio;
+          }
+          if (!firstFrameReadyNotifier.value) {
+            firstFrameReadyNotifier.value = true;
+          }
         }
         _value = _value.copyWith(
           size: size,
@@ -356,8 +398,13 @@ class AppPlayerController extends ChangeNotifier {
         final w = player.state.width ?? 0;
         final size = Size(w > 0 ? w.toDouble() : 1920, h.toDouble());
         final ratio = w > 0 ? (w / h) : (16 / 9);
-        if (w > 0 && ratio > 0 && videoAspectNotifier.value != ratio) {
-          videoAspectNotifier.value = ratio;
+        if (w > 0 && ratio > 0) {
+          if (videoAspectNotifier.value != ratio) {
+            videoAspectNotifier.value = ratio;
+          }
+          if (!firstFrameReadyNotifier.value) {
+            firstFrameReadyNotifier.value = true;
+          }
         }
         _value = _value.copyWith(
           size: size,
@@ -573,44 +620,69 @@ class AppPlayerController extends ChangeNotifier {
     Map<String, String> headers = const {},
     bool play = false,
     bool silentStandby = false,
+    double? rate,
+    PlaylistMode? playlistMode,
   }) async {
     if (_isDisposed) return;
-    try {
-      await player.pause();
-    } catch (_) {}
+    if (!play) {
+      try {
+        await player.pause();
+      } catch (_) {}
+    }
 
     if (silentStandby) {
+      // Tắt hẳn audio track (`AudioTrack.no()` + `aid=no`) khi standby để player dự phòng
+      // không khởi tạo AudioUnit/AVAudioSession trên iOS và chiếm audio focus của video đang phát.
       _inSilentStandby = true;
       try {
-        await Future.wait([
-          player.setVolume(0.0),
+        final ops = <Future<void>>[
           player.setAudioTrack(AudioTrack.no()),
-        ]);
+          player.setVolume(0.0),
+        ];
         if (player.platform is NativePlayer) {
           final native = player.platform as NativePlayer;
-          await native.setProperty('mute', 'yes');
-          await native.setProperty('aid', 'no');
+          ops.add(native.setProperty('mute', 'yes'));
+          ops.add(native.setProperty('aid', 'no'));
         }
+        await Future.wait(ops);
       } catch (_) {}
     } else if (_inSilentStandby) {
       _inSilentStandby = false;
       try {
-        if (player.platform is NativePlayer) {
-          final native = player.platform as NativePlayer;
-          await native.setProperty('mute', 'no');
-          await native.setProperty('aid', 'auto');
-        }
-        await Future.wait([
+        final ops = <Future<void>>[
           player.setAudioTrack(AudioTrack.auto()),
           player.setVolume(100.0),
-        ]);
+        ];
+        if (player.platform is NativePlayer) {
+          final native = player.platform as NativePlayer;
+          ops.add(native.setProperty('mute', 'no'));
+          ops.add(native.setProperty('aid', 'auto'));
+        }
+        await Future.wait(ops);
+      } catch (_) {}
+    }
+
+    final preOpenOps = <Future<void>>[];
+    if (playlistMode != null && _lastAppliedPlaylistMode != playlistMode) {
+      _lastAppliedPlaylistMode = playlistMode;
+      preOpenOps.add(player.setPlaylistMode(playlistMode));
+    }
+    if (rate != null && _lastAppliedRate != rate) {
+      _lastAppliedRate = rate;
+      preOpenOps.add(player.setRate(rate));
+    }
+    if (preOpenOps.isNotEmpty) {
+      try {
+        await Future.wait(preOpenOps);
       } catch (_) {}
     }
 
     final isLocal = file != null || contentUri != null;
+    final isLocalProxy = _isLocalProxyUrl(networkUrl);
     await _applyStreamBufferProperties(
       isLocalFile: isLocal,
       silentStandby: silentStandby,
+      isLocalCacheProxy: isLocalProxy,
     );
 
     if ((bilibiliDashPairs != null && bilibiliDashPairs.isNotEmpty) ||
@@ -659,15 +731,16 @@ class AppPlayerController extends ChangeNotifier {
 
     if (silentStandby) {
       try {
-        await Future.wait([
+        final ops = <Future<void>>[
           player.setAudioTrack(AudioTrack.no()),
           player.setVolume(0.0),
-        ]);
+        ];
         if (player.platform is NativePlayer) {
           final native = player.platform as NativePlayer;
-          await native.setProperty('mute', 'yes');
-          await native.setProperty('aid', 'no');
+          ops.add(native.setProperty('mute', 'yes'));
+          ops.add(native.setProperty('aid', 'no'));
         }
+        await Future.wait(ops);
       } catch (_) {}
     }
 
@@ -690,8 +763,8 @@ class AppPlayerController extends ChangeNotifier {
     }
   }
 
-  /// Kích hoạt phát video có tiếng (thoát khỏi chế độ standby yên lặng).
-  /// Giữ nguyên cấu hình demuxer cache đang có, chỉ bật lại audio track & phát ngay.
+  /// Kích hoạt phát video có tiếng (thoát khỏi standby yên lặng).
+  /// Khôi phục `AudioTrack.auto()` + `mute=no` sau khi player cũ đã nhả audio focus.
   Future<void> unmuteAndPlay({
     double rate = 1.0,
     PlaylistMode playlistMode = PlaylistMode.loop,
@@ -699,16 +772,29 @@ class AppPlayerController extends ChangeNotifier {
     if (_isDisposed) return;
     _inSilentStandby = false;
     try {
+      final ops = <Future<void>>[
+        player.setAudioTrack(AudioTrack.auto()),
+        player.setVolume(100.0),
+      ];
       if (player.platform is NativePlayer) {
         final native = player.platform as NativePlayer;
-        await native.setProperty('mute', 'no');
+        ops.add(native.setProperty('mute', 'no'));
+        ops.add(native.setProperty('aid', 'auto'));
+        ops.add(
+          _setMpvPropsBatch(native, const <String, String>{
+            'cache-secs': '24',
+          }),
+        );
       }
-      await Future.wait([
-        player.setAudioTrack(AudioTrack.auto()),
-        setVolume(1.0),
-        player.setPlaylistMode(playlistMode),
-        player.setRate(rate),
-      ]);
+      if (_lastAppliedPlaylistMode != playlistMode) {
+        _lastAppliedPlaylistMode = playlistMode;
+        ops.add(player.setPlaylistMode(playlistMode));
+      }
+      if (_lastAppliedRate != rate) {
+        _lastAppliedRate = rate;
+        ops.add(player.setRate(rate));
+      }
+      await Future.wait(ops);
       await player.play();
     } catch (e) {
       debugPrint('[AppPlayerController] unmuteAndPlay lỗi: $e');
@@ -720,15 +806,17 @@ class AppPlayerController extends ChangeNotifier {
     if (_isDisposed) return;
     _inSilentStandby = true;
     try {
-      await Future.wait([
+      final ops = <Future<void>>[
         player.pause(),
-        setVolume(0.0),
         player.setAudioTrack(AudioTrack.no()),
-      ]);
+        player.setVolume(0.0),
+      ];
       if (player.platform is NativePlayer) {
         final native = player.platform as NativePlayer;
-        await native.setProperty('mute', 'yes');
+        ops.add(native.setProperty('mute', 'yes'));
+        ops.add(native.setProperty('aid', 'no'));
       }
+      await Future.wait(ops);
     } catch (_) {}
   }
 
@@ -745,7 +833,10 @@ class AppPlayerController extends ChangeNotifier {
     _activeDashPairs = const [];
     _activeDashPairIndex = 0;
     if (applyBufferProperties) {
-      await _applyStreamBufferProperties(isLocalFile: false);
+      await _applyStreamBufferProperties(
+        isLocalFile: false,
+        isLocalCacheProxy: _isLocalProxyUrl(url),
+      );
     }
     await _applyNetworkStreamOptions(
       urlForHint: url,
@@ -810,14 +901,16 @@ class AppPlayerController extends ChangeNotifier {
   }
 
   Future<void> setPlaybackSpeed(double speed) async {
-    if (!_isDisposed) await player.setRate(speed);
+    if (!_isDisposed) {
+      _lastAppliedRate = speed;
+      await player.setRate(speed);
+    }
   }
 
   /// Volume trong video_player là 0.0 - 1.0, còn media_kit là 0.0 - 100.0
   Future<void> setVolume(double volume) async {
     if (!_isDisposed) {
-      final clamped = volume.clamp(0.0, 1.0) * 100.0;
-      await player.setVolume(clamped);
+      await player.setVolume(volume.clamp(0.0, 1.0) * 100.0);
     }
   }
 
@@ -829,6 +922,7 @@ class AppPlayerController extends ChangeNotifier {
     }
     _subscriptions.clear();
     videoAspectNotifier.dispose();
+    firstFrameReadyNotifier.dispose();
     player.dispose();
     super.dispose();
   }

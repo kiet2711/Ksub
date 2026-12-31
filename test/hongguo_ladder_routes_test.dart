@@ -19,6 +19,7 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     HongguoPlaybackRoutes.instance.reset();
     HongguoLocalEngine.setDioForTesting(null);
+    HongguoLocalEngine.clearVideoModelCacheForTesting();
     HongguoDeviceService.instance.resetForTesting();
     await HongguoCodecCapabilities.instance.lessons.clearAll();
     HongguoCodecCapabilities.instance.setSupportForTesting(
@@ -414,6 +415,7 @@ void main() {
 
       const seriesId = '7710503618658454553';
       const ep1WebToken = 'v1_OrVn8y1MeMEceiaS9W_vEwgRLqA';
+      var webPlayerHtmlHits = 0;
       final webHtml = '''
 <!doctype html><html><head>
 <script type="application/ld+json">{"@type":"VideoObject","@id":"https://hongguoduanju.com/player/$seriesId/$ep1WebToken","url":"https://hongguoduanju.com/player/$seriesId/$ep1WebToken","contentUrl":"https://hongguoduanju.com/video/public/$ep1WebToken/360p.mp4"}</script>
@@ -444,6 +446,7 @@ void main() {
       final resolverDio = Dio();
       resolverDio.httpClientAdapter = _FakeAdapter((options) async {
         if (options.uri.path == '/player/$seriesId') {
+          webPlayerHtmlHits++;
           return ResponseBody.fromString(
             webHtml,
             200,
@@ -485,6 +488,8 @@ void main() {
       expect(detail.episodes[0].vid, '7710505458045291545');
       expect(detail.episodes[1].vid, '7710505735989251097');
       expect(detail.episodes[3].vid, '7710505442983562265');
+      // Directory-first skips slow web HTML download completely!
+      expect(webPlayerHtmlHits, 0);
 
       // Episode 1 still resolves public web MP4 despite numeric item_id vs web v1_ token.
       final ep1Url = await resolver.getPublicWebPlayUrl(
@@ -496,6 +501,7 @@ void main() {
         ep1Url,
         'https://hongguoduanju.com/video/public/$ep1WebToken/360p.mp4',
       );
+      expect(webPlayerHtmlHits, 1);
 
       // Episode 2 skips web MP4 immediately.
       final ep2Url = await resolver.getPublicWebPlayUrl(
@@ -633,6 +639,93 @@ void main() {
       expect(sawPlayerV5, isTrue);
       expect(info.realMainUrl, 'https://cdn.example.com/player_1080.mp4');
       expect(info.durationMs, 60117);
+    });
+
+    test('resolveVideoInfosBatch fetches up to 5 video_models in 1 request and populates RAM cache', () async {
+      final devDio = Dio();
+      devDio.httpClientAdapter = _FakeAdapter((options) async {
+        return ResponseBody.fromString(
+          jsonEncode(<String, dynamic>{
+            'device_id_str': '7491111111111111111',
+            'install_id_str': '7492222222222222222',
+          }),
+          200,
+        );
+      });
+      HongguoDeviceService.instance.setDioForTesting(devDio);
+
+      const batchVids = <String>[
+        '7710000000000000001',
+        '7710000000000000002',
+        '7710000000000000003',
+        '7710000000000000004',
+        '7710000000000000005',
+      ];
+      var preloadRequestCount = 0;
+
+      final apiDio = Dio();
+      apiDio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.uri.path == HongguoLocalEngine.v5PreloadPath) {
+          preloadRequestCount++;
+          final map1004 = <String, dynamic>{};
+          for (final vid in batchVids) {
+            map1004[vid] = <String, dynamic>{
+              'video_model': <String, dynamic>{
+                'video_duration': 65,
+                'video_list': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'main_url': 'https://cdn.example.com/$vid.mp4',
+                    'backup_url': 'https://cdn-b.example.com/$vid.mp4',
+                    'video_meta': <String, dynamic>{
+                      'definition': '1080p',
+                      'vtype': 'mp4',
+                      'vwidth': 1080,
+                      'vheight': 1920,
+                      'bitrate': 600000,
+                      'codec_type': 'bytevc1',
+                    },
+                  },
+                ],
+              },
+            };
+          }
+          return ResponseBody.fromString(
+            jsonEncode(<String, dynamic>{
+              'code': 0,
+              'data': <String, dynamic>{'1004': map1004},
+            }),
+            200,
+          );
+        }
+        return ResponseBody.fromString('', 404);
+      });
+      HongguoLocalEngine.setDioForTesting(apiDio);
+
+      final batchMap = await HongguoLocalEngine.resolveVideoInfosBatch(
+        batchVids,
+        preferredQuality: '1080',
+      );
+      expect(preloadRequestCount, 1);
+      expect(batchMap.length, 5);
+      expect(
+        batchMap[batchVids[0]]?.realMainUrl,
+        'https://cdn.example.com/${batchVids[0]}.mp4',
+      );
+      expect(
+        batchMap[batchVids[4]]?.realBackupUrl,
+        'https://cdn-b.example.com/${batchVids[4]}.mp4',
+      );
+
+      // Subsequent single resolveVideoInfo for any vid in the batch hits RAM cache (0 extra requests!)
+      final singleCached = await HongguoLocalEngine.resolveVideoInfo(
+        batchVids[2],
+        preferredQuality: '1080',
+      );
+      expect(preloadRequestCount, 1);
+      expect(
+        singleCached.realMainUrl,
+        'https://cdn.example.com/${batchVids[2]}.mp4',
+      );
     });
   });
 }
