@@ -63,6 +63,20 @@ bool resolveHongguoFeedAutoNextOnBootstrap({
   required bool persistedSetting,
 }) => isDramaEpisodeMode && persistedSetting;
 
+/// Quyết định kích hoạt phát trang mới ngay trong `onPageChanged` hay chờ nhấc tay/dừng cuộn.
+/// Khi standby đã pre-render sẵn Frame 0 (`hasStandbyReady == true`), kích hoạt ngay lập tức
+/// vì `muteAndPause`/`unmuteAndPlay` đã bất đồng bộ, giúp tắt tiếng video cũ ngay và phát video mới
+/// liền mạch mà không bị đứng hình Frame 0 theo đuôi lò xo `ScrollEndNotification`.
+bool shouldActivateHongguoPageImmediately({
+  required bool hasStandbyReady,
+  required bool isPageScrolling,
+}) => hasStandbyReady || !isPageScrolling;
+
+/// Ở chế độ toàn màn hình ngang, tự chuyển tập dùng `jumpToPage` để cắt cảnh tức thì (0ms)
+/// thay vì trượt dọc 350ms (vốn mất 175ms trước khi chạm mốc 50%).
+bool shouldUseInstantAutoNextJump({required bool isLandscapeFullscreen}) =>
+    isLandscapeFullscreen;
+
 /// Số tập preload trước theo chế độ: `HF` chỉ preload 1-2 tập (`N+1, N+2`),
 /// các chế độ `Local` và `HF+Local` giữ nguyên cửa sổ 5 tập (`N+1..N+5`).
 List<int> resolveHongguoFeedPreloadOffsets(String resolverEngine) =>
@@ -185,6 +199,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   // KHÔNG hủy preload của N+1..N+5 khi vuốt tiến; chỉ hủy video đã tụt ra ngoài cửa sổ trượt.
   final Map<String, CancelToken> _workingRangeTokens = <String, CancelToken>{};
   int _preloadSchedulerRunId = 0;
+  Timer? _bufferingPreloadCancelTimer;
+  Timer? _bufferingFullCancelTimer;
 
   CancelToken _tokenForWorkingRangeKey(String mediaKey) {
     final existing = _workingRangeTokens[mediaKey];
@@ -217,7 +233,39 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
   }
 
+  /// Khi video chính buffering nhẹ (>650ms), chỉ dừng preload các tập xa (N+2..N+5)
+  /// và GIỮ NGUYÊN N+1 để tập kế tiếp vẫn sẵn sàng khi vuốt.
+  void _cancelFarAheadPreloads(int centerIndex) {
+    final keepKeys = <String>{};
+    for (
+      var i = centerIndex;
+      i <= math.min(_feedItems.length - 1, centerIndex + 1);
+      i++
+    ) {
+      if (i >= 0) {
+        keepKeys.add(_mediaKey(_feedItems[i]));
+      }
+    }
+    final farKeys = _workingRangeTokens.keys
+        .where((k) => !keepKeys.contains(k))
+        .toList();
+    for (final k in farKeys) {
+      final token = _workingRangeTokens.remove(k);
+      if (token != null && !token.isCancelled) {
+        token.cancel('Bandwidth gatekeeper: deferring far-ahead preload');
+      }
+    }
+  }
+
+  void _cancelBufferingPreloadTimers() {
+    _bufferingPreloadCancelTimer?.cancel();
+    _bufferingPreloadCancelTimer = null;
+    _bufferingFullCancelTimer?.cancel();
+    _bufferingFullCancelTimer = null;
+  }
+
   void _cancelCascadingPreload() {
+    _cancelBufferingPreloadTimers();
     _preloadSchedulerRunId++;
     for (final token in _workingRangeTokens.values) {
       if (!token.isCancelled) {
@@ -231,14 +279,16 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     if (!mounted ||
         _isLoadingVideo ||
         _isPlayerBuffering ||
+        _isPageScrolling ||
         _activeController == null) {
       return;
     }
     if (!_activeController!.value.isPlaying || _isManuallyPaused) return;
-    Future.delayed(const Duration(milliseconds: 200), () {
+    Future.delayed(const Duration(milliseconds: 240), () {
       if (!mounted ||
           _isLoadingVideo ||
           _isPlayerBuffering ||
+          _isPageScrolling ||
           _activeController == null) {
         return;
       }
@@ -377,7 +427,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
   int? _pendingInitialSeekMs;
   Timer? _pageActivateDebounce;
   bool _isPageScrolling = false;
+  bool _isUserDragging = false;
   int? _pendingScrollSettleIndex;
+  VoidCallback? _pendingPostActivationTask;
   bool _wasPlayingBeforeBackground = false;
   DateTime _lastHistoryPositionSaveAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _lastHistorySavedPositionMs = -1;
@@ -458,6 +510,13 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
   }
 
+  @override
+  void didHaveMemoryPressure() {
+    // Khi iOS/Android cảnh báo thiếu RAM, xả bộ đệm RAM 48MB của FeedByteCacheServer
+    // (disk cache vẫn giữ nguyên nên không ảnh hưởng video đang phát).
+    unawaited(FeedByteCacheServer.instance.clearRamCache());
+  }
+
   String _mediaKey(FeedDramaPageItem item) =>
       '${item.detail.seriesId}:${item.episodeIndex}';
 
@@ -501,6 +560,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     if (mediaKey == null || mediaKey.isEmpty) return null;
     for (final entry in _standbyEntries) {
       if (entry.mediaKey == mediaKey &&
+          (entry.ready || entry.isPreparing) &&
           !entry.controller.isDisposed &&
           !identical(entry.controller, _activeController)) {
         return entry.controller;
@@ -515,11 +575,40 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
   }
 
+  /// Đặt lại trạng thái các standby trong pool để tái sử dụng lại instance native,
+  /// tránh gọi `dispose()` giữa phiên gây khựng UI bởi `mpv_terminate_destroy` sau 5 giây.
+  void _resetStandbyPlayersForReuse() {
+    var changed = false;
+    for (final entry in _standbyEntries) {
+      final resetReqId = ++entry.requestId;
+      entry.mediaKey = null;
+      entry.ready = false;
+      entry.isPreparing = false;
+      changed = true;
+      if (!identical(entry.controller, _activeController) &&
+          !entry.controller.isDisposed) {
+        final ctrl = entry.controller;
+        entry.switchTail = entry.switchTail.then((_) async {
+          if (entry.requestId != resetReqId ||
+              identical(ctrl, _activeController) ||
+              ctrl.isDisposed) {
+            return;
+          }
+          await ctrl.muteAndPause();
+        });
+      }
+    }
+    if (changed) {
+      _notifyStandbyChanged();
+    }
+  }
+
   void _disposeStandbyPlayers() {
     for (final entry in _standbyEntries) {
       entry.requestId++;
       entry.mediaKey = null;
       entry.ready = false;
+      entry.isPreparing = false;
       entry.switchTail = Future<void>.value();
       if (!identical(entry.controller, _activeController) &&
           !entry.controller.isDisposed) {
@@ -534,11 +623,22 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     var changed = false;
     for (final entry in _standbyEntries) {
       if (entry.mediaKey == mediaKey && !entry.ready) {
-        entry.requestId++;
+        final cancelReqId = ++entry.requestId;
         entry.mediaKey = null;
         entry.ready = false;
+        entry.isPreparing = false;
         changed = true;
-        unawaited(entry.controller.muteAndPause());
+        final ctrl = entry.controller;
+        if (!identical(ctrl, _activeController) && !ctrl.isDisposed) {
+          entry.switchTail = entry.switchTail.then((_) async {
+            if (entry.requestId != cancelReqId ||
+                identical(ctrl, _activeController) ||
+                ctrl.isDisposed) {
+              return;
+            }
+            await ctrl.muteAndPause();
+          });
+        }
       }
     }
     if (changed) {
@@ -995,7 +1095,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     HongguoDramaDetail detail, {
     int initialEpisode = 1,
   }) {
-    _disposeStandbyPlayers();
+    _resetStandbyPlayersForReuse();
     _feedGeneration++;
     _activationRequestId++;
     _feedItems.clear();
@@ -1179,6 +1279,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _errorSub?.cancel();
     _playingSub?.cancel();
     _unexpectedPauseTimer?.cancel();
+    _cancelBufferingPreloadTimers();
 
     final listenedCtrl = _activeController;
     _playingSub = listenedCtrl?.player.stream.playing.listen((playing) {
@@ -1223,6 +1324,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
         if (_isTtsActive &&
             _ttsScheduler != null &&
+            _ttsScheduler!.currentDocument != null &&
             _activeController != null) {
           _ttsScheduler!.onVideoStateUpdate(
             positionMs: pos.inMilliseconds,
@@ -1242,11 +1344,34 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       _isPlayerBuffering = buffering;
       if (buffering) {
         _stallTickCount = 0;
-        _cancelCascadingPreload(); // 🛑 BẢO VỆ BĂNG THÔNG: Dừng ngay preload khi video chính bị khựng!
+        // Bảo vệ băng thông theo 2 nấc (không hủy oan N+1 khi 1080P chỉ chớp buffering nhẹ <650ms):
+        // - Sau 650ms: dừng preload xa (N+2..N+5), giữ N+1.
+        // - Sau 2000ms: nhường 100% băng thông cho video chính.
+        if (!(_bufferingPreloadCancelTimer?.isActive ?? false)) {
+          _bufferingPreloadCancelTimer = Timer(
+            const Duration(milliseconds: 650),
+            () {
+              if (!mounted || !_isPlayerBuffering) return;
+              _cancelFarAheadPreloads(_currentIndex);
+              _bufferingFullCancelTimer?.cancel();
+              _bufferingFullCancelTimer = Timer(
+                const Duration(milliseconds: 1350),
+                () {
+                  if (!mounted || !_isPlayerBuffering) return;
+                  _cancelCascadingPreload();
+                },
+              );
+            },
+          );
+        }
       } else {
+        _cancelBufferingPreloadTimers();
         _scheduleCascadingPreloadIfNeeded();
       }
-      if (_isTtsActive && _ttsScheduler != null && _activeController != null) {
+      if (_isTtsActive &&
+          _ttsScheduler != null &&
+          _ttsScheduler!.currentDocument != null &&
+          _activeController != null) {
         _ttsScheduler!.onVideoStateUpdate(
           positionMs: _currentPos.inMilliseconds,
           isPlaying: _activeController!.value.isPlaying && !_isManuallyPaused,
@@ -1273,6 +1398,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     );
     WidgetsBinding.instance.removeObserver(this);
     _pageActivateDebounce?.cancel();
+    _pendingPostActivationTask = null;
     _flushCurrentFeedPlaybackPosition();
     _saveSessionToCache();
     _cancelCascadingPreload();
@@ -1387,8 +1513,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       _preferredQuality = qualityKey;
     });
     _settings?.hongguoPreferredQuality = qualityKey;
-    _disposeStandbyPlayers();
+    _cancelCascadingPreload();
+    _resetStandbyPlayersForReuse();
     _preloadedSources.clear();
+    _inFlightSourceResolves.clear();
+    _preloadingMediaKeys.clear();
+    HongguoFeedSessionCache.instance.preparedSources.clear();
     if (_currentIndex >= 0 && _currentIndex < _feedItems.length) {
       _pendingInitialSeekMs =
           _activeController?.value.position.inMilliseconds ?? 0;
@@ -1593,6 +1723,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     preparedEntry.requestId++;
     preparedEntry.mediaKey = null;
     preparedEntry.ready = false;
+    preparedEntry.isPreparing = false;
     final preparedController = preparedEntry.controller;
 
     final previousController = _activeController;
@@ -1616,7 +1747,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         !identical(previousController, preparedController)) {
       final preservedEntry = _FeedStandbyEntry(previousController)
         ..mediaKey = previousMediaKey
-        ..ready = previousMediaKey != null && previousMediaKey.isNotEmpty;
+        ..ready = previousMediaKey != null && previousMediaKey.isNotEmpty
+        ..isPreparing = false;
       _standbyEntries.insert(0, preservedEntry);
       while (_standbyEntries.length > _maxStandbyPlayers) {
         final evicted = _evictLeastUsefulStandbyEntry();
@@ -1659,11 +1791,42 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         return true;
       }
 
+      // Nếu tập kế tiếp đã có sẵn phụ đề & lồng tiếng trong RAM, truyền luôn âm lượng gốc mục tiêu
+      // vào unmuteAndPlay và warmUp câu đầu sớm, tránh mở 100% rồi 120ms sau mới hạ volume trên NativePlayer.lock.
+      final targetItem = (index >= 0 && index < _feedItems.length)
+          ? _feedItems[index]
+          : null;
+      final preloadedDoc = targetItem != null
+          ? _episodeDocuments[_getVideoDocKey(targetItem)]
+          : null;
+      final readyTtsDoc =
+          (_isTtsActive &&
+              preloadedDoc != null &&
+              preloadedDoc.items.any(
+                (i) => i.audioFilePath != null && i.audioFilePath!.isNotEmpty,
+              ))
+          ? preloadedDoc
+          : null;
+      final initialVolume = readyTtsDoc != null
+          ? (_settings?.originalVideoVolume ?? 0.25)
+          : 1.0;
+
+      if (readyTtsDoc != null && _ttsScheduler != null) {
+        _ttsScheduler!.setDocument(readyTtsDoc);
+        unawaited(
+          _ttsScheduler!.warmUp(
+            _pendingInitialSeekMs ??
+                preparedController.value.position.inMilliseconds,
+          ),
+        );
+      }
+
       await preparedController.unmuteAndPlay(
         rate: _playbackSpeed,
         playlistMode: _isAutoNextEpisode
             ? PlaylistMode.none
             : PlaylistMode.loop,
+        volume: initialVolume,
       );
 
       if (!_isActivationCurrent(
@@ -1689,9 +1852,24 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         }
       }
 
-      // Nhường 120ms để video chính ổn định audio session rồi kích hoạt WorkingRange preload + standby N+1
+      // Nhường 240ms để video chính ổn định hoàn toàn và chỉ chạy tác vụ nền nặng
+      // (lịch sử/TTS + WorkingRange preload + standby N+1) sau khi cuộn kết thúc hoàn toàn.
+      // Nếu lúc 240ms hoạt ảnh cuộn vẫn chưa dừng hẳn, xếp vào `_pendingPostActivationTask`
+      // để `ScrollEndNotification` chạy ngay thay vì bỏ sót nạp trước hoặc phụ đề.
+      void runPostActivationIfCurrent() {
+        if (!_isActivationCurrent(
+          requestId: requestId,
+          feedGeneration: feedGeneration,
+          mediaKey: mediaKey,
+        )) {
+          return;
+        }
+        _afterSuccessfulActivation(index);
+        unawaited(_preloadAheadEpisodes(index, prepareStandby: true));
+      }
+
       unawaited(
-        Future<void>.delayed(const Duration(milliseconds: 120), () {
+        Future<void>.delayed(const Duration(milliseconds: 240), () {
           if (!_isActivationCurrent(
             requestId: requestId,
             feedGeneration: feedGeneration,
@@ -1699,8 +1877,11 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           )) {
             return;
           }
-          _afterSuccessfulActivation(index);
-          unawaited(_preloadAheadEpisodes(index, prepareStandby: true));
+          if (_isPageScrolling || _isUserDragging) {
+            _pendingPostActivationTask = runPostActivationIfCurrent;
+            return;
+          }
+          runPostActivationIfCurrent();
         }),
       );
       return true;
@@ -1731,6 +1912,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
 
     final requestId = ++_activationRequestId;
+    _pendingPostActivationTask = null;
     final feedGeneration = _feedGeneration;
     final mediaKey = requestedMediaKey;
     _activePageIndex = index;
@@ -1745,6 +1927,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _currentPos = Duration.zero;
     _currentDur = Duration.zero;
     _isPlayerBuffering = false;
+    _cancelBufferingPreloadTimers();
     _bufferingStallTicks = 0;
     if (_streamRecoveryMediaKey != mediaKey) {
       _streamRecoveryMediaKey = mediaKey;
@@ -2559,9 +2742,22 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _standbyEntries.removeWhere(
       (e) => e.controller.isDisposed || identical(e.controller, _activeController),
     );
+    // Tái sử dụng ngay slot trùng mediaKey bị bỏ dở trước đó (không tạo zombie)
+    final staleIdx = _standbyEntries.indexWhere(
+      (e) => e.mediaKey == mediaKey && !e.ready && !e.isPreparing,
+    );
+    if (staleIdx >= 0) {
+      final stale = _standbyEntries.removeAt(staleIdx);
+      stale.requestId++;
+      stale.ready = false;
+      stale.isPreparing = false;
+      stale.mediaKey = mediaKey;
+      _standbyEntries.add(stale);
+      return stale;
+    }
     if (_standbyEntries.length < _maxStandbyPlayers) {
       final entry = _FeedStandbyEntry(
-        AppPlayerController(bufferSizeMb: 16, silent: true),
+        AppPlayerController(bufferSizeMb: 24, silent: true),
       );
       _standbyEntries.add(entry);
       return entry;
@@ -2569,6 +2765,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     final reused = _evictLeastUsefulStandbyEntry()!;
     reused.requestId++;
     reused.ready = false;
+    reused.isPreparing = false;
     reused.mediaKey = mediaKey;
     _standbyEntries.add(reused);
     return reused;
@@ -2589,9 +2786,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     final feedGeneration = _feedGeneration;
     final mediaKey = _mediaKey(_feedItems[index]);
     if (_activeMediaKey == mediaKey) return;
+    // Chỉ bỏ qua nếu slot trùng mediaKey thực sự đã sẵn sàng HOẶC đang chuẩn bị.
+    // Tránh lỗi zombie standby (ready=false, isPreparing=false) kẹt vĩnh viễn sau khi bị hủy token.
     final existingIndex = _standbyEntries.indexWhere(
       (e) =>
           e.mediaKey == mediaKey &&
+          (e.ready || e.isPreparing) &&
           !e.controller.isDisposed &&
           !identical(e.controller, _activeController),
     );
@@ -2602,8 +2802,19 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     final requestId = ++entry.requestId;
     entry.mediaKey = mediaKey;
     entry.ready = false;
+    entry.isPreparing = true;
     // Báo sớm cho PageView (`allowImplicitScrolling: true`) gắn Texture vào trang N+1 trước khi decode Frame 0.
     _notifyStandbyChanged();
+
+    void releaseZombieSlotIfUnfinished() {
+      if (!entry.ready && entry.requestId == requestId) {
+        entry.isPreparing = false;
+        if (entry.mediaKey == mediaKey) {
+          entry.mediaKey = null;
+          _notifyStandbyChanged();
+        }
+      }
+    }
 
     try {
       await _preloadNextPage(index, warmStream: false, cancelToken: cancelToken);
@@ -2635,12 +2846,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         _preloadedSources[mediaKey] = source;
       }
 
-      // Chỉ đợi xong chunk 0 (512KB = 1 RTT) để có header `moov`,
-      // rồi vừa mở standby player pre-render Frame 0 vừa kéo thêm chunk 1 (1MB) ở nền!
+      // Nạp trước theo ngân sách độ phân giải:
+      // - 1080P/auto: đợi đủ 1.5MB (3 chunk) trước khi mở standby, bù thêm lên 2.0MB ở nền -> không khựng đầu.
+      // - <= 720P: đợi gọn 512KB, bù lên 1.0MB ở nền.
+      final budget = FeedByteCacheServer.resolvePreloadBudget(_preferredQuality);
       if (!source.isLocalFile && FeedByteCacheServer.isCacheableUrl(source.url)) {
         await _warmStreamBytes(
           source,
-          maxBytes: FeedByteCacheServer.fastPreloadBytes,
+          maxBytes: budget.standbyInitialBytes,
           cancelToken: cancelToken,
         );
         if (!_isStandbyRequestCurrent(
@@ -2653,13 +2866,15 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             (cancelToken?.isCancelled == true)) {
           return;
         }
-        unawaited(
-          _warmStreamBytes(
-            source,
-            maxBytes: FeedByteCacheServer.standbyPreloadBytes,
-            cancelToken: cancelToken,
-          ),
-        );
+        if (budget.standbyTargetBytes > budget.standbyInitialBytes) {
+          unawaited(
+            _warmStreamBytes(
+              source,
+              maxBytes: budget.standbyTargetBytes,
+              cancelToken: cancelToken,
+            ),
+          );
+        }
       }
 
       final switchFuture = entry.switchTail.then<bool>((_) async {
@@ -2673,6 +2888,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           return false;
         }
         final resolvedSource = source!;
+        final standbyPlaylistMode = _isAutoNextEpisode
+            ? PlaylistMode.none
+            : PlaylistMode.loop;
         if (resolvedSource.url.startsWith('http://') ||
             resolvedSource.url.startsWith('https://')) {
           final playUrl = await _toCachedFeedStreamUrl(resolvedSource);
@@ -2687,6 +2905,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                       : HongguoFeedSessionCache.defaultStreamHeaders),
             play: false,
             silentStandby: true,
+            playlistMode: standbyPlaylistMode,
             rate: _playbackSpeed,
           );
         } else {
@@ -2694,6 +2913,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             file: File(resolvedSource.url),
             play: false,
             silentStandby: true,
+            playlistMode: standbyPlaylistMode,
             rate: _playbackSpeed,
           );
         }
@@ -2713,6 +2933,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       if (!switched) return;
 
       entry.ready = true;
+      entry.isPreparing = false;
       _notifyStandbyChanged();
       await _restoreActivePlaybackAfterStandbyOpen(controller);
     } catch (e) {
@@ -2726,6 +2947,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         debugPrint('[HongguoFeedScreen] Không thể nạp player kế tiếp: $e');
         entry.ready = false;
       }
+    } finally {
+      releaseZombieSlotIfUnfinished();
     }
   }
 
@@ -2806,6 +3029,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     ];
 
     final aheadTask = () async {
+      final budget = FeedByteCacheServer.resolvePreloadBudget(_preferredQuality);
       const int parallelStreams = 2;
       for (var i = 0; i < aheadIndices.length; i += parallelStreams) {
         if (!isStillActive() || _isPlayerBuffering) return;
@@ -2816,10 +3040,13 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         await Future.wait(
           batch.map((targetIdx) {
             final key = _mediaKey(_feedItems[targetIdx]);
+            final targetBytes = (targetIdx == currentIndex + 1)
+                ? budget.standbyInitialBytes
+                : budget.aheadBytes;
             return _preloadNextPage(
               targetIdx,
               warmStream: true,
-              maxBytes: FeedByteCacheServer.fastPreloadBytes,
+              maxBytes: targetBytes,
               cancelToken: _tokenForWorkingRangeKey(key),
             );
           }),
@@ -2843,6 +3070,26 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     _preloadedSources.removeWhere((key, _) => !retainedMediaKeys.contains(key));
   }
 
+  void _flushPendingPostActivationIfReady() {
+    if (_isPageScrolling || _isUserDragging) return;
+    final task = _pendingPostActivationTask;
+    if (task == null) return;
+    _pendingPostActivationTask = null;
+    task();
+  }
+
+  void _scheduleScrollSettleFallback(int index) {
+    _pageActivateDebounce?.cancel();
+    _pageActivateDebounce = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted || _currentIndex != index || _isUserDragging) return;
+      if (_pendingScrollSettleIndex == index) {
+        _pendingScrollSettleIndex = null;
+        _isPageScrolling = false;
+        unawaited(_activatePage(index));
+      }
+    });
+  }
+
   void _onPageChanged(int index) {
     HapticFeedback.selectionClick();
     _flushCurrentFeedPlaybackPosition();
@@ -2864,9 +3111,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       HongguoFeedSessionCache.instance.tabIndices[_currentFeedTab] = index;
     }
 
-    // Dừng ngay âm thanh lồng tiếng và huỷ hẹn giờ phục hồi pause của tập cũ.
+    // Dừng ngay âm thanh lồng tiếng và huỷ hẹn giờ phục hồi pause của tập cũ (chỉ gọi setDocument(null) 1 lần).
     _unexpectedPauseTimer?.cancel();
-    _ttsScheduler?.stop();
     _ttsScheduler?.setDocument(null);
 
     _maintainFeedWindow(index);
@@ -2886,14 +3132,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         ? _mediaKey(_feedItems[index])
         : null;
     final hasStandbyReady = _standbyControllerForMediaKey(nextMediaKey) != null;
+    final budget = FeedByteCacheServer.resolvePreloadBudget(_preferredQuality);
 
-    if (hasStandbyReady) {
-      // Cơ chế `startPlayWhenDragEnd` giống app Hồng Quả gốc:
-      // Standby đã pre-render sẵn Frame 0 -> `_activatePreparedStandby` sẽ `await previousController.muteAndPause()`
-      // rồi phát NGAY lập tức, không cần bắn thêm lệnh pause rời gây đua với audio session.
-      _pendingScrollSettleIndex = null;
-      unawaited(_activatePage(index));
-    } else {
+    if (!hasStandbyReady) {
       // Xếp tuần tự lệnh pause player cũ trên `_playerSwitchTail` để chắc chắn pause xong
       // TRƯỚC khi `_activatePage(index)` mở nguồn mới (`play: true`), tránh pause trễ làm dừng video mới.
       final ctrlToPause = _activeController;
@@ -2910,22 +3151,31 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           } catch (_) {}
         });
       }
-      // Bắt đầu nạp trước URL & byte đầu ngay trong khi PageView đang trôi
-      unawaited(_preloadNextPage(index, warmStream: true));
-      if (!_isPageScrolling) {
-        _pendingScrollSettleIndex = null;
-        unawaited(_activatePage(index));
-      } else {
-        // Sẽ kích hoạt ngay khi nhấc ngón tay (`UserScrollNotification` idle) hoặc tối đa 120ms.
-        _pendingScrollSettleIndex = index;
-        _pageActivateDebounce = Timer(const Duration(milliseconds: 120), () {
-          if (!mounted || _currentIndex != index) return;
-          if (_pendingScrollSettleIndex == index) {
-            _pendingScrollSettleIndex = null;
-            _isPageScrolling = false;
-            unawaited(_activatePage(index));
-          }
-        });
+      // Bắt đầu nạp trước URL & byte đầu trên Isolate nền ngay khi PageView đang trôi (không chạm UI/mpv)
+      unawaited(
+        _preloadNextPage(
+          index,
+          warmStream: true,
+          maxBytes: budget.standbyInitialBytes,
+        ),
+      );
+    }
+
+    if (shouldActivateHongguoPageImmediately(
+      hasStandbyReady: hasStandbyReady,
+      isPageScrolling: _isPageScrolling,
+    )) {
+      // Standby đã pre-render sẵn Frame 0 (hoặc không còn đang cuộn): kích hoạt NGAY lập tức
+      // để `muteAndPause()` cắt tiếng video cũ và `unmuteAndPlay()` phát video mới liền mạch.
+      // Tác vụ nền nặng (_afterSuccessfulActivation + nạp standby N+1) vẫn được hoãn sau khi cuộn dừng.
+      _pendingScrollSettleIndex = null;
+      unawaited(_activatePage(index));
+    } else {
+      // Chưa có standby trong lúc đang cuộn: đợi vừa nhấc ngón tay (`UserScrollNotification` idle)
+      // hoặc tối đa 120ms để tránh mở nguồn thừa khi người dùng đang kéo qua lại.
+      _pendingScrollSettleIndex = index;
+      if (!_isUserDragging) {
+        _scheduleScrollSettleFallback(index);
       }
     }
 
@@ -3082,7 +3332,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       return;
     }
     _flushCurrentFeedPlaybackPosition();
-    _disposeStandbyPlayers();
+    _resetStandbyPlayersForReuse();
     final switchGeneration = ++_feedGeneration;
     _activationRequestId++;
     _isLoadingMore = false;
@@ -3100,11 +3350,17 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       ..clear()
       ..addAll(_feedItems);
 
-    // Tạm dừng video và TTS ở tab cũ ngay lập tức (đặt cờ loading trước để không kích hoạt auto-resume)
+    // Tạm dừng video và TTS ở tab cũ tuần tự trên `_playerSwitchTail`
+    // để đảm bảo muteAndPause hoàn tất TRƯỚC khi `_activatePage` mở nguồn của tab mới.
     _unexpectedPauseTimer?.cancel();
     _isLoadingVideo = true;
-    unawaited(_activeController?.muteAndPause());
-    _ttsScheduler?.stop();
+    final ctrlToMute = _activeController;
+    if (ctrlToMute != null && !ctrlToMute.isDisposed) {
+      _playerSwitchTail = _playerSwitchTail.then((_) async {
+        if (ctrlToMute.isDisposed) return;
+        await ctrlToMute.muteAndPause();
+      });
+    }
     _ttsScheduler?.setDocument(null);
 
     if (_currentIndex >= 0 && _currentIndex < _feedItems.length) {
@@ -3371,7 +3627,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     if (items.isEmpty) return;
 
     _flushCurrentFeedPlaybackPosition();
-    _disposeStandbyPlayers();
+    _resetStandbyPlayersForReuse();
     setState(() {
       _feedGeneration++;
       _activationRequestId++;
@@ -5072,7 +5328,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     if (_isDramaEpisodeMode && _savedDiscoverItems.isNotEmpty) {
       // Quay lại Discover Feed
       _flushCurrentFeedPlaybackPosition();
-      _disposeStandbyPlayers();
+      _resetStandbyPlayersForReuse();
       setState(() {
         _feedGeneration++;
         _activationRequestId++;
@@ -5156,22 +5412,30 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                 }
                 if (notification is ScrollStartNotification) {
                   _isPageScrolling = true;
-                } else if (notification is UserScrollNotification &&
-                    notification.direction == ScrollDirection.idle) {
-                  // Giống `scrollViewWillEndDragging` của Hồng Quả: vừa nhấc tay là kích hoạt phát ngay!
-                  final targetIndex = _pendingScrollSettleIndex;
-                  if (targetIndex != null && targetIndex == _currentIndex) {
+                  _pageActivateDebounce?.cancel();
+                } else if (notification is UserScrollNotification) {
+                  _isUserDragging =
+                      notification.direction != ScrollDirection.idle;
+                  if (!_isUserDragging &&
+                      _pendingScrollSettleIndex != null &&
+                      _pendingScrollSettleIndex == _currentIndex) {
+                    // Giống `scrollViewWillEndDragging` của Hồng Quả: vừa nhấc tay là kích hoạt phát ngay,
+                    // không chờ đuôi lò xo ScrollEndNotification.
+                    final targetIndex = _pendingScrollSettleIndex!;
                     _pendingScrollSettleIndex = null;
                     _pageActivateDebounce?.cancel();
                     unawaited(_activatePage(targetIndex));
                   }
                 } else if (notification is ScrollEndNotification) {
                   _isPageScrolling = false;
+                  _isUserDragging = false;
                   final targetIndex = _pendingScrollSettleIndex;
                   if (targetIndex != null && targetIndex == _currentIndex) {
                     _pendingScrollSettleIndex = null;
                     _pageActivateDebounce?.cancel();
                     unawaited(_activatePage(targetIndex));
+                  } else {
+                    _flushPendingPostActivationIfReady();
                   }
                 }
                 return false;
@@ -5187,7 +5451,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                         _isEditingSubtitlePosition ||
                         _isEditingOcrRoi)
                     ? const NeverScrollableScrollPhysics()
-                    : const ClampingScrollPhysics(parent: PageScrollPhysics()),
+                    : null,
                 itemCount: _feedItems.length,
                 onPageChanged: _onPageChanged,
                 itemBuilder: (context, index) {
@@ -5837,12 +6101,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         ValueListenableBuilder<int>(
           valueListenable: _standbyRevision,
           builder: (_, _, _) {
-            final pageController = _activeMediaKey == itemMediaKey
+            final isActiveSurface = _activeMediaKey == itemMediaKey;
+            final pageController = isActiveSurface
                 ? _activeController
                 : _mountedStandbyControllerForMediaKey(itemMediaKey);
             return _FeedVideoSurface(
               controller: pageController,
               mediaKey: itemMediaKey,
+              isActiveSurface: isActiveSurface,
               showVideo:
                   pageController != null && (!isCurrent || _errorMessage == null),
             );
@@ -6075,7 +6341,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             ),
           ),
 
-        // Phụ đề Vietsub trực tiếp (hỗ trợ kéo vuốt tay điều chỉnh độ cao lên/xuống)
+        // Phụ đề Vietsub trực tiếp (tắt kéo dọc trực tiếp trên Feed để không cướp cử chỉ lướt PageView;
+        // chỉnh vị trí dùng trình demo chuyên dụng trong bảng Phụ đề).
         if (isCurrent &&
             _showSubtitles &&
             !_isEditingSubtitlePosition &&
@@ -6087,14 +6354,6 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
               document: _episodeDocuments[_getVideoDocKey(item)]!,
               currentPositionMs: _currentPos.inMilliseconds,
               settings: _settings!,
-              onDragPosition: (newPos, isLandscape) {
-                setState(() {
-                  _settings!.setSubtitlePosition(
-                    newPos,
-                    isLandscape: isLandscape,
-                  );
-                });
-              },
             ),
           ),
 
@@ -7598,12 +7857,17 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       }
       final nextIndex = _currentIndex + 1;
       HapticFeedback.mediumImpact();
-      _pageController.animateToPage(
-        nextIndex,
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeInOut,
-      );
-      _triggerPreTranslationQueue();
+      if (shouldUseInstantAutoNextJump(
+        isLandscapeFullscreen: _isLandscapeFullscreen,
+      )) {
+        _pageController.jumpToPage(nextIndex);
+      } else {
+        _pageController.animateToPage(
+          nextIndex,
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeInOut,
+        );
+      }
     } else {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -7809,7 +8073,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         await TtsGenerationManager().generateAll(
           document: doc,
           voice: voice,
-          threadCount: settings.ttsThreadCount,
+          // Giới hạn luồng nền để không chiếm băng thông mạng và I/O của video đang lướt
+          threadCount: math.min(settings.ttsThreadCount, 8),
         );
         await TtsCacheHelper.linkAudioFiles(doc, voice.voiceType);
       }
@@ -8127,7 +8392,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           await TtsGenerationManager().generateAll(
             document: doc,
             voice: voice,
-            threadCount: settings.ttsThreadCount,
+            // Giới hạn luồng nền để không làm nghẽn mạng / event loop lúc người dùng đang xem & lướt
+            threadCount: math.min(settings.ttsThreadCount, 8),
           );
           await TtsCacheHelper.linkAudioFiles(doc, voice.voiceType);
         }
@@ -8336,6 +8602,15 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
   }
 
+  void _setActiveVolumeIfNeeded(double targetNormalized) {
+    final ctrl = _activeController;
+    if (ctrl == null || ctrl.isDisposed) return;
+    final clamped = targetNormalized.clamp(0.0, 1.0);
+    final applied = ctrl.lastAppliedVolume;
+    if (applied != null && (applied - clamped).abs() < 0.005) return;
+    unawaited(ctrl.setVolume(clamped));
+  }
+
   /// Tự động nạp phụ đề từ Lịch sử nếu tập này đã từng được dịch trước đó
   Future<void> _checkHistoryForEpisode(int index) async {
     if (index < 0 || index >= _feedItems.length) return;
@@ -8352,13 +8627,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       );
       if (_isCurrentMedia(index, mediaKey)) {
         if (_isTtsActive && hasTts) {
-          _ttsScheduler?.setDocument(doc);
-          _activeController?.setVolume(_settings?.originalVideoVolume ?? 0.25);
-          _ttsScheduler?.warmUp(_currentPos.inMilliseconds);
+          _setActiveVolumeIfNeeded(_settings?.originalVideoVolume ?? 0.25);
+          if (!identical(_ttsScheduler?.currentDocument, doc)) {
+            _ttsScheduler?.setDocument(doc);
+            unawaited(_ttsScheduler?.warmUp(_currentPos.inMilliseconds));
+          }
         } else {
-          _ttsScheduler?.stop();
           _ttsScheduler?.setDocument(null);
-          _activeController?.setVolume(1.0);
+          _setActiveVolumeIfNeeded(1.0);
         }
         if (mounted) setState(() {});
       }
@@ -8396,15 +8672,14 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           );
           if (_isCurrentMedia(index, mediaKey)) {
             if (_isTtsActive && hasTts) {
-              _ttsScheduler?.setDocument(doc);
-              _activeController?.setVolume(
-                _settings?.originalVideoVolume ?? 0.25,
-              );
-              _ttsScheduler?.warmUp(_currentPos.inMilliseconds);
+              _setActiveVolumeIfNeeded(_settings?.originalVideoVolume ?? 0.25);
+              if (!identical(_ttsScheduler?.currentDocument, doc)) {
+                _ttsScheduler?.setDocument(doc);
+                unawaited(_ttsScheduler?.warmUp(_currentPos.inMilliseconds));
+              }
             } else {
-              _ttsScheduler?.stop();
               _ttsScheduler?.setDocument(null);
-              _activeController?.setVolume(1.0);
+              _setActiveVolumeIfNeeded(1.0);
             }
             if (mounted) setState(() {});
           }
@@ -8420,9 +8695,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       } else {
         // Tập này chưa hề dịch -> Đảm bảo tắt hẳn TTS và volume 100% (không setState thừa)
         if (_isCurrentMedia(index, mediaKey)) {
-          _ttsScheduler?.stop();
           _ttsScheduler?.setDocument(null);
-          _activeController?.setVolume(1.0);
+          _setActiveVolumeIfNeeded(1.0);
         }
       }
     } catch (e) {
@@ -8430,23 +8704,24 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     }
   }
 
-  /// Khớp tốc độ nói của từng câu âm thanh TTS vào khoảng thời gian phụ đề
+  /// Khớp tốc độ nói của từng câu âm thanh TTS vào khoảng thời gian phụ đề (không gọi existsSync trên UI thread)
   Future<void> _calibratePlaybackSpeeds(SubtitleDocument doc) async {
     for (final item in doc.items) {
-      if (item.audioFilePath != null && item.audioFilePath!.isNotEmpty) {
-        final file = File(item.audioFilePath!);
-        if (file.existsSync()) {
-          if (item.audioDurationMs <= 0) {
-            final val = await AudioFileValidator.validate(file);
-            if (val.isValid && val.durationMs > 0) {
-              item.audioDurationMs = val.durationMs;
-            }
-          }
-          item.playbackSpeed = TtsAudioScheduler.calculatePlaybackSpeed(
-            audioDurationMs: item.audioDurationMs,
-            subtitleDurationMs: item.endMs - item.startMs,
-          );
+      final path = item.audioFilePath;
+      if (path == null || path.isEmpty) continue;
+      if (item.audioDurationMs <= 0) {
+        final file = File(path);
+        if (!await file.exists()) continue;
+        final val = await AudioFileValidator.validate(file);
+        if (val.isValid && val.durationMs > 0) {
+          item.audioDurationMs = val.durationMs;
         }
+      }
+      if (item.audioDurationMs > 0) {
+        item.playbackSpeed = TtsAudioScheduler.calculatePlaybackSpeed(
+          audioDurationMs: item.audioDurationMs,
+          subtitleDurationMs: item.endMs - item.startMs,
+        );
       }
     }
   }
@@ -9940,11 +10215,13 @@ class _EqualizerBar extends StatelessWidget {
 class _FeedVideoSurface extends StatelessWidget {
   final AppPlayerController? controller;
   final String mediaKey;
+  final bool isActiveSurface;
   final bool showVideo;
 
   const _FeedVideoSurface({
     required this.controller,
     required this.mediaKey,
+    required this.isActiveSurface,
     required this.showVideo,
   });
 
@@ -9979,6 +10256,8 @@ class _FeedVideoSurface extends StatelessWidget {
         controller: activeCtrl.videoController,
         controls: NoVideoControls,
         fill: Colors.transparent,
+        wakelock: isActiveSurface,
+        pauseUponEnteringBackgroundMode: false,
       ),
     );
   }
@@ -9988,6 +10267,7 @@ class _FeedStandbyEntry {
   final AppPlayerController controller;
   String? mediaKey;
   bool ready = false;
+  bool isPreparing = false;
   int requestId = 0;
   Future<void> switchTail = Future<void>.value();
 

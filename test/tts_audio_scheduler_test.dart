@@ -482,5 +482,67 @@ void main() {
       settings.ttsSyncOffsetMs = 99999;
       expect(settings.ttsSyncOffsetMs, SettingsRepository.maxTtsSyncOffsetMs);
     });
+
+    test('setDocument followed immediately by warmUp waits for stop and avoids redundant idle stops', () async {
+      final doc1 = SubtitleDocument([
+        SubtitleItem(
+          id: 1,
+          startMs: 0,
+          endMs: 2000,
+          originalText: 'A',
+          translatedText: 'A',
+          audioFilePath: audio1.path,
+          audioDurationMs: 1500,
+        ),
+      ]);
+      final doc2 = SubtitleDocument([
+        SubtitleItem(
+          id: 10,
+          startMs: 500,
+          endMs: 2500,
+          originalText: 'B',
+          translatedText: 'B',
+          audioFilePath: audio2.path,
+          audioDurationMs: 1500,
+        ),
+      ]);
+      final p0 = _FakeTtsPlayerBackend();
+      final p1 = _FakeTtsPlayerBackend();
+      final scheduler = TtsAudioScheduler.forTesting(doc1, players: [p0, p1]);
+
+      await scheduler.warmUp(0);
+      await scheduler.onVideoStateUpdate(
+        positionMs: 100,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      expect(p0.playing, isTrue);
+
+      p0.resetCounts();
+      p1.resetCounts();
+
+      // Switch directly to doc2 and warmUp immediately -> stop must happen BEFORE setFilePath!
+      scheduler.setDocument(doc2);
+      await scheduler.warmUp(0);
+
+      final stopIdx = p0.calls.indexOf('stop');
+      final setPathIdx = p0.calls.indexOf('setFilePath:${audio2.path}');
+      expect(stopIdx, greaterThanOrEqualTo(0));
+      expect(setPathIdx, greaterThan(stopIdx));
+
+      // Clearing twice when already idle should not send redundant stop calls.
+      scheduler.setDocument(null);
+      await Future<void>.delayed(Duration.zero);
+      p0.resetCounts();
+      p1.resetCounts();
+      scheduler.setDocument(null);
+      await scheduler.stop();
+      expect(p0.stopCount, 0);
+      expect(p1.stopCount, 0);
+
+      await scheduler.dispose();
+    });
   });
 }

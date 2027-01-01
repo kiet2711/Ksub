@@ -241,19 +241,27 @@ class SubtitleOverlay extends StatelessWidget {
                 right: 16,
                 bottom: metrics.bottomOffset,
                 child: Center(
-                  child: GestureDetector(
-                    onVerticalDragUpdate: (details) {
-                      final nextPos = (metrics.normalizedPos -
-                              (details.delta.dy / metrics.usableTravel))
-                          .clamp(0.0, 1.0);
-                      onDragPosition?.call(nextPos, metrics.isLandscape);
-                    },
-                    child: SubtitleStyledBox(
-                      text: text,
-                      settings: settings,
-                      maxWidth: constraints.maxWidth - 32,
-                    ),
-                  ),
+                  child: onDragPosition != null
+                      ? GestureDetector(
+                          onVerticalDragUpdate: (details) {
+                            final nextPos = (metrics.normalizedPos -
+                                    (details.delta.dy / metrics.usableTravel))
+                                .clamp(0.0, 1.0);
+                            onDragPosition!(nextPos, metrics.isLandscape);
+                          },
+                          child: SubtitleStyledBox(
+                            text: text,
+                            settings: settings,
+                            maxWidth: constraints.maxWidth - 32,
+                          ),
+                        )
+                      : IgnorePointer(
+                          child: SubtitleStyledBox(
+                            text: text,
+                            settings: settings,
+                            maxWidth: constraints.maxWidth - 32,
+                          ),
+                        ),
                 ),
               ),
             ],

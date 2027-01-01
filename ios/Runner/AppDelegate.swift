@@ -1291,11 +1291,20 @@ private final class IosLivePcmPlayer: @unchecked Sendable {
 
 private final class IosTtsAudioPool {
   private let channel: FlutterMethodChannel
-  private let lock = NSLock()
+  fileprivate let queue = DispatchQueue(label: "com.ksub.app.ios_tts")
   private var players: [Int: IosTtsAudioPlayer] = [:]
+  private var disposed = false
 
   init(channel: FlutterMethodChannel) {
     self.channel = channel
+  }
+
+  deinit {
+    disposed = true
+    for player in players.values {
+      player.disposeLocked()
+    }
+    players.removeAll()
   }
 
   func handleMethodCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -1311,68 +1320,131 @@ private final class IosTtsAudioPool {
         result(nil)
         return
       }
-      let player = getOrCreatePlayer(playerId)
-      player.setFilePath(path, completion: result)
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(nil) }
+          return
+        }
+        let player = self.getOrCreatePlayerLocked(playerId)
+        let durMs = player.setFilePathLocked(path)
+        DispatchQueue.main.async { result(durMs) }
+      }
 
     case "play":
-      getPlayer(playerId)?.play(completion: result) ?? result(false)
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(false) }
+          return
+        }
+        let ok = self.players[playerId]?.playLocked() ?? false
+        DispatchQueue.main.async { result(ok) }
+      }
 
     case "pause":
-      getPlayer(playerId)?.pause(completion: result) ?? result(false)
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(false) }
+          return
+        }
+        let ok = self.players[playerId]?.pauseLocked() ?? false
+        DispatchQueue.main.async { result(ok) }
+      }
 
     case "stop":
-      getPlayer(playerId)?.stop(completion: result) ?? result(true)
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(true) }
+          return
+        }
+        let ok = self.players[playerId]?.stopLocked() ?? true
+        DispatchQueue.main.async { result(ok) }
+      }
 
     case "seek":
       let posMs = (args?["positionMs"] as? NSNumber)?.intValue ?? 0
-      getPlayer(playerId)?.seek(positionMs: posMs, completion: result) ?? result(false)
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(false) }
+          return
+        }
+        let ok = self.players[playerId]?.seekLocked(positionMs: posMs) ?? false
+        DispatchQueue.main.async { result(ok) }
+      }
 
     case "setSpeed":
       let speed = (args?["speed"] as? NSNumber)?.doubleValue ?? 1.0
-      getPlayer(playerId)?.setSpeed(speed, completion: result) ?? result(false)
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(false) }
+          return
+        }
+        let player = self.getOrCreatePlayerLocked(playerId)
+        let ok = player.setSpeedLocked(speed)
+        DispatchQueue.main.async { result(ok) }
+      }
 
     case "setVolume":
       let volume = (args?["volume"] as? NSNumber)?.doubleValue ?? 1.0
-      getPlayer(playerId)?.setVolume(volume, completion: result) ?? result(false)
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(false) }
+          return
+        }
+        let player = self.getOrCreatePlayerLocked(playerId)
+        let ok = player.setVolumeLocked(volume)
+        DispatchQueue.main.async { result(ok) }
+      }
 
     case "setVoiceTone":
       let pitch = (args?["pitch"] as? NSNumber)?.doubleValue ?? 1.0
       let eqEnabled = (args?["eqEnabled"] as? NSNumber)?.boolValue ?? false
       let bandGains = (args?["bandGainsDb"] as? [NSNumber])?.map { $0.doubleValue } ?? [0, 0, 0, 0, 0]
-      getOrCreatePlayer(playerId).setVoiceTone(
-        pitch: pitch,
-        bandGainsDb: bandGains,
-        eqEnabled: eqEnabled,
-        completion: result
-      )
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(false) }
+          return
+        }
+        let player = self.getOrCreatePlayerLocked(playerId)
+        let ok = player.setVoiceToneLocked(
+          pitch: pitch,
+          bandGainsDb: bandGains,
+          eqEnabled: eqEnabled
+        )
+        DispatchQueue.main.async { result(ok) }
+      }
 
     case "getPositionMs":
-      getPlayer(playerId)?.getPositionMs(completion: result) ?? result(0)
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(0) }
+          return
+        }
+        let ms = self.players[playerId]?.getPositionMsLocked() ?? 0
+        DispatchQueue.main.async { result(ms) }
+      }
 
     case "dispose":
-      if let removed = removePlayer(playerId) {
-        removed.dispose()
+      queue.async { [weak self] in
+        guard let self = self else {
+          DispatchQueue.main.async { result(true) }
+          return
+        }
+        if let removed = self.players.removeValue(forKey: playerId) {
+          removed.disposeLocked()
+        }
+        DispatchQueue.main.async { result(true) }
       }
-      result(true)
 
     default:
       result(FlutterMethodNotImplemented)
     }
   }
 
-  private func getPlayer(_ id: Int) -> IosTtsAudioPlayer? {
-    lock.lock()
-    defer { lock.unlock() }
-    return players[id]
-  }
-
-  private func getOrCreatePlayer(_ id: Int) -> IosTtsAudioPlayer {
-    lock.lock()
-    defer { lock.unlock() }
+  private func getOrCreatePlayerLocked(_ id: Int) -> IosTtsAudioPlayer {
     if let existing = players[id] {
       return existing
     }
-    let created = IosTtsAudioPlayer(playerId: id) { [weak self] completedId in
+    let created = IosTtsAudioPlayer(playerId: id, pool: self) { [weak self] completedId in
       DispatchQueue.main.async {
         self?.channel.invokeMethod("onCompleted", arguments: ["playerId": completedId])
       }
@@ -1380,21 +1452,17 @@ private final class IosTtsAudioPool {
     players[id] = created
     return created
   }
-
-  private func removePlayer(_ id: Int) -> IosTtsAudioPlayer? {
-    lock.lock()
-    defer { lock.unlock() }
-    return players.removeValue(forKey: id)
-  }
 }
 
 private final class IosTtsAudioPlayer {
   private static let eqFrequencies: [Float] = [60.0, 230.0, 910.0, 3600.0, 14000.0]
 
   private let playerId: Int
+  private weak var pool: IosTtsAudioPool?
   private let onCompleted: (Int) -> Void
-  private let queue = DispatchQueue(label: "com.ksub.app.ios_tts")
 
+  // Mỗi slot TTS giữ AVAudioEngine riêng để preload câu kế tiếp ở slot dự phòng
+  // KHÔNG bao giờ gọi attach/disconnect/connect lên engine đang chạy của slot còn lại.
   private var engine: AVAudioEngine?
   private var playerNode: AVAudioPlayerNode?
   private var timePitch: AVAudioUnitTimePitch?
@@ -1409,7 +1477,7 @@ private final class IosTtsAudioPlayer {
   private var hasScheduledSegment = false
   private var scheduleToken: UInt64 = 0
 
-  private var isPlaying = false
+  private(set) var isPlaying = false
   private var isPaused = false
   private var isCompleted = false
   private var pausedFrame: AVAudioFramePosition?
@@ -1426,8 +1494,9 @@ private final class IosTtsAudioPlayer {
   private var appliedEqEnabled: Bool?
   private var appliedBandGainsDb: [Float] = []
 
-  init(playerId: Int, onCompleted: @escaping (Int) -> Void) {
+  init(playerId: Int, pool: IosTtsAudioPool, onCompleted: @escaping (Int) -> Void) {
     self.playerId = playerId
+    self.pool = pool
     self.onCompleted = onCompleted
   }
 
@@ -1482,217 +1551,181 @@ private final class IosTtsAudioPlayer {
     return 0
   }
 
-  func setFilePath(_ path: String, completion: @escaping (Int?) -> Void) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed else {
-        DispatchQueue.main.async { completion(nil) }
-        return
+  func setFilePathLocked(_ path: String) -> Int? {
+    guard !disposed else { return nil }
+    do {
+      let url = URL(fileURLWithPath: path)
+      let file = try AVAudioFile(forReading: url)
+      let format = file.processingFormat
+      let frames = file.length
+      guard format.sampleRate > 0, frames > 0 else {
+        return nil
       }
-      do {
-        let url = URL(fileURLWithPath: path)
-        let file = try AVAudioFile(forReading: url)
-        let format = file.processingFormat
-        let frames = file.length
-        guard format.sampleRate > 0, frames > 0 else {
-          DispatchQueue.main.async { completion(nil) }
-          return
+
+      let trimFrame = Self.detectLeadingSilenceFrame(file: file, totalFrames: frames)
+
+      scheduleToken &+= 1
+      playerNode?.stop()
+      hasScheduledSegment = false
+      isPlaying = false
+      isPaused = false
+      isCompleted = false
+      pausedFrame = nil
+      leadingTrimFrame = trimFrame
+      seekFrame = trimFrame
+      audioFile = file
+      totalFrames = frames
+
+      if setupEngineIfNeededLocked(format: format) {
+        if let eng = engine, !eng.isRunning {
+          eng.prepare()
         }
-
-        let trimFrame = Self.detectLeadingSilenceFrame(file: file, totalFrames: frames)
-
-        self.scheduleToken &+= 1
-        self.playerNode?.stop()
-        self.hasScheduledSegment = false
-        self.isPlaying = false
-        self.isPaused = false
-        self.isCompleted = false
-        self.pausedFrame = nil
-        self.leadingTrimFrame = trimFrame
-        self.seekFrame = trimFrame
-        self.audioFile = file
-        self.totalFrames = frames
-
-        if self.setupEngineIfNeeded(format: format) {
-          if let eng = self.engine, !eng.isRunning {
-            eng.prepare()
-          }
-          self.scheduleFromCurrentFrameLocked()
-        }
-        let playableFrames = max(1, frames - trimFrame)
-        let durationMs = Int((Double(playableFrames) / format.sampleRate) * 1000.0)
-        DispatchQueue.main.async { completion(durationMs) }
-      } catch {
-        print("[IosTtsAudioPlayer] setFilePath error: \(error)")
-        DispatchQueue.main.async { completion(nil) }
+        scheduleFromCurrentFrameLocked()
       }
+      let playableFrames = max(1, frames - trimFrame)
+      return Int((Double(playableFrames) / format.sampleRate) * 1000.0)
+    } catch {
+      print("[IosTtsAudioPlayer] setFilePath error: \(error)")
+      return nil
     }
   }
 
-  func play(completion: @escaping (Bool) -> Void) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed, let file = self.audioFile else {
-        DispatchQueue.main.async { completion(false) }
-        return
-      }
-      guard self.setupEngineIfNeeded(format: file.processingFormat),
-            self.ensureEngineRunningLocked(),
-            let node = self.playerNode else {
-        DispatchQueue.main.async { completion(false) }
-        return
-      }
-
-      if self.isCompleted {
-        self.seekFrame = self.leadingTrimFrame
-        self.isCompleted = false
-        self.hasScheduledSegment = false
-      }
-
-      if !self.hasScheduledSegment {
-        self.scheduleFromCurrentFrameLocked()
-      }
-
-      self.applyEffectsLocked()
-      if abs(node.volume - self.volume) > 0.001 {
-        node.volume = self.volume
-      }
-      node.play()
-      self.isPlaying = true
-      self.isPaused = false
-      self.pausedFrame = nil
-      DispatchQueue.main.async { completion(true) }
+  func playLocked() -> Bool {
+    guard !disposed, let file = audioFile else {
+      return false
     }
+    let wasRunning = engine?.isRunning ?? false
+    guard setupEngineIfNeededLocked(format: file.processingFormat),
+          ensureEngineRunningLocked(),
+          let node = playerNode else {
+      return false
+    }
+
+    // Nếu engine vừa khởi động lại sau khi dừng/đổi cấu hình CoreAudio,
+    // hủy và schedule lại segment để không bao giờ phát node rỗng (mất tiếng).
+    if !wasRunning {
+      scheduleToken &+= 1
+      node.stop()
+      hasScheduledSegment = false
+    }
+
+    if isCompleted {
+      seekFrame = leadingTrimFrame
+      isCompleted = false
+      hasScheduledSegment = false
+    }
+
+    if !hasScheduledSegment {
+      scheduleFromCurrentFrameLocked()
+    }
+
+    applyEffectsLocked()
+    if abs(node.volume - volume) > 0.001 {
+      node.volume = volume
+    }
+    node.play()
+    isPlaying = true
+    isPaused = false
+    pausedFrame = nil
+    return true
   }
 
-  func pause(completion: @escaping (Bool) -> Void) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed else {
-        DispatchQueue.main.async { completion(false) }
-        return
-      }
-      if self.isPlaying {
-        self.pausedFrame = self.currentFrameLocked()
-        self.playerNode?.pause()
-      }
-      self.isPlaying = false
-      self.isPaused = true
-      DispatchQueue.main.async { completion(true) }
+  func pauseLocked() -> Bool {
+    guard !disposed else { return false }
+    if isPlaying {
+      pausedFrame = currentFrameLocked()
+      playerNode?.pause()
     }
+    isPlaying = false
+    isPaused = true
+    return true
   }
 
-  func stop(completion: @escaping (Bool) -> Void) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed else {
-        DispatchQueue.main.async { completion(true) }
-        return
-      }
-      self.scheduleToken &+= 1
-      self.playerNode?.stop()
-      self.hasScheduledSegment = false
-      self.seekFrame = self.leadingTrimFrame
-      self.pausedFrame = nil
-      self.isPlaying = false
-      self.isPaused = false
-      self.isCompleted = false
-      DispatchQueue.main.async { completion(true) }
-    }
+  func stopLocked() -> Bool {
+    guard !disposed else { return true }
+    scheduleToken &+= 1
+    playerNode?.stop()
+    hasScheduledSegment = false
+    seekFrame = leadingTrimFrame
+    pausedFrame = nil
+    isPlaying = false
+    isPaused = false
+    isCompleted = false
+    return true
   }
 
-  func seek(positionMs: Int, completion: @escaping (Bool) -> Void) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed, let file = self.audioFile else {
-        DispatchQueue.main.async { completion(false) }
-        return
-      }
-      let sampleRate = file.processingFormat.sampleRate
-      let relativeFrame = AVAudioFramePosition((Double(max(0, positionMs)) / 1000.0) * sampleRate)
-      let targetFrame = self.leadingTrimFrame + max(0, relativeFrame)
-      let maxValidFrame = max(self.leadingTrimFrame, self.totalFrames - 1)
-      self.seekFrame = min(max(self.leadingTrimFrame, targetFrame), maxValidFrame)
-      self.pausedFrame = self.isPaused ? self.seekFrame : nil
-      self.isCompleted = false
+  func seekLocked(positionMs: Int) -> Bool {
+    guard !disposed, let file = audioFile else { return false }
+    let sampleRate = file.processingFormat.sampleRate
+    let relativeFrame = AVAudioFramePosition((Double(max(0, positionMs)) / 1000.0) * sampleRate)
+    let targetFrame = leadingTrimFrame + max(0, relativeFrame)
+    let maxValidFrame = max(leadingTrimFrame, totalFrames - 1)
+    seekFrame = min(max(leadingTrimFrame, targetFrame), maxValidFrame)
+    pausedFrame = isPaused ? seekFrame : nil
+    isCompleted = false
 
-      let wasPlaying = self.isPlaying
-      self.scheduleToken &+= 1
-      self.playerNode?.stop()
-      self.hasScheduledSegment = false
-      self.scheduleFromCurrentFrameLocked()
+    let wasPlaying = isPlaying
+    scheduleToken &+= 1
+    playerNode?.stop()
+    hasScheduledSegment = false
+    scheduleFromCurrentFrameLocked()
 
-      if wasPlaying, self.ensureEngineRunningLocked() {
-        self.playerNode?.play()
-        self.isPlaying = true
-        self.isPaused = false
+    if wasPlaying, ensureEngineRunningLocked() {
+      if !hasScheduledSegment {
+        scheduleFromCurrentFrameLocked()
       }
-      DispatchQueue.main.async { completion(true) }
+      playerNode?.play()
+      isPlaying = true
+      isPaused = false
     }
+    return true
   }
 
-  func setSpeed(_ speed: Double, completion: @escaping (Bool) -> Void) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed else {
-        DispatchQueue.main.async { completion(false) }
-        return
-      }
-      self.playbackRate = Float(max(0.25, min(4.5, speed)))
-      self.applyEffectsLocked()
-      DispatchQueue.main.async { completion(true) }
-    }
+  func setSpeedLocked(_ speed: Double) -> Bool {
+    guard !disposed else { return false }
+    playbackRate = Float(max(0.25, min(4.5, speed)))
+    applyEffectsLocked()
+    return true
   }
 
-  func setVolume(_ volume: Double, completion: @escaping (Bool) -> Void) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed else {
-        DispatchQueue.main.async { completion(false) }
-        return
-      }
-      self.volume = Float(max(0.0, min(1.0, volume)))
-      self.playerNode?.volume = self.volume
-      DispatchQueue.main.async { completion(true) }
-    }
+  func setVolumeLocked(_ volume: Double) -> Bool {
+    guard !disposed else { return false }
+    self.volume = Float(max(0.0, min(1.0, volume)))
+    playerNode?.volume = self.volume
+    return true
   }
 
-  func setVoiceTone(
+  func setVoiceToneLocked(
     pitch: Double,
     bandGainsDb: [Double],
-    eqEnabled: Bool,
-    completion: @escaping (Bool) -> Void
-  ) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed else {
-        DispatchQueue.main.async { completion(false) }
-        return
-      }
-      self.pitchFactor = Float(max(0.5, min(2.0, pitch)))
-      self.eqEnabled = eqEnabled
-      var nextGains: [Float] = []
-      for i in 0..<Self.eqFrequencies.count {
-        let g = i < bandGainsDb.count ? bandGainsDb[i] : 0.0
-        nextGains.append(Float(max(-15.0, min(15.0, g))))
-      }
-      self.bandGainsDb = nextGains
-      self.applyEffectsLocked()
-      DispatchQueue.main.async { completion(true) }
+    eqEnabled: Bool
+  ) -> Bool {
+    guard !disposed else { return false }
+    pitchFactor = Float(max(0.5, min(2.0, pitch)))
+    self.eqEnabled = eqEnabled
+    var nextGains: [Float] = []
+    for i in 0..<Self.eqFrequencies.count {
+      let g = i < bandGainsDb.count ? bandGainsDb[i] : 0.0
+      nextGains.append(Float(max(-15.0, min(15.0, g))))
     }
+    self.bandGainsDb = nextGains
+    applyEffectsLocked()
+    return true
   }
 
-  func getPositionMs(completion: @escaping (Int) -> Void) {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed, let file = self.audioFile else {
-        DispatchQueue.main.async { completion(0) }
-        return
-      }
-      let ms = self.currentPositionMsLocked(sampleRate: file.processingFormat.sampleRate)
-      DispatchQueue.main.async { completion(ms) }
-    }
+  func getPositionMsLocked() -> Int {
+    guard !disposed, let file = audioFile else { return 0 }
+    return currentPositionMsLocked(sampleRate: file.processingFormat.sampleRate)
   }
 
-  func dispose() {
-    queue.async { [weak self] in
-      guard let self = self, !self.disposed else { return }
-      self.disposed = true
-      self.scheduleToken &+= 1
-      self.teardownEngineLocked()
-      self.audioFile = nil
-    }
+  func disposeLocked() {
+    guard !disposed else { return }
+    disposed = true
+    isPlaying = false
+    isPaused = false
+    scheduleToken &+= 1
+    teardownEngineLocked()
+    audioFile = nil
   }
 
   private func currentFrameLocked() -> AVAudioFramePosition {
@@ -1740,7 +1773,8 @@ private final class IosTtsAudioPlayer {
       at: nil,
       completionCallbackType: .dataPlayedBack
     ) { [weak self] _ in
-      self?.queue.async { [weak self] in
+      guard let self = self, let pool = self.pool else { return }
+      pool.queue.async { [weak self] in
         guard let self = self, !self.disposed, self.scheduleToken == token else { return }
         self.isPlaying = false
         self.isPaused = false
@@ -1753,8 +1787,12 @@ private final class IosTtsAudioPlayer {
   }
 
   @discardableResult
-  private func setupEngineIfNeeded(format: AVAudioFormat) -> Bool {
-    if let existingFormat = engineFormat,
+  private func setupEngineIfNeededLocked(
+    format: AVAudioFormat,
+    forceRebuild: Bool = false
+  ) -> Bool {
+    if !forceRebuild,
+       let existingFormat = engineFormat,
        engine != nil,
        playerNode != nil,
        timePitch != nil,
@@ -1794,23 +1832,104 @@ private final class IosTtsAudioPlayer {
       forName: .AVAudioEngineConfigurationChange,
       object: eng,
       queue: nil
-    ) { [weak self] _ in
-      self?.queue.async {
-        guard let self = self, !self.disposed else { return }
-        if self.isPlaying, self.ensureEngineRunningLocked() {
+    ) { [weak self, weak eng] _ in
+      guard let self = self, let pool = self.pool, let eng = eng else { return }
+      pool.queue.async { [weak self, weak eng] in
+        guard let self = self, !self.disposed, let eng = eng, self.engine === eng else { return }
+        let wasPlaying = self.isPlaying
+        if wasPlaying {
+          self.seekFrame = self.currentFrameLocked()
+        }
+        // Khi CoreAudio đổi cấu hình, AVAudioEngine tự dừng và xóa các segment đã nạp.
+        // Luôn reset hasScheduledSegment = false để lần phát kế tiếp (hoặc resume) không phát node rỗng.
+        self.scheduleToken &+= 1
+        self.playerNode?.stop()
+        self.hasScheduledSegment = false
+        guard wasPlaying else { return }
+        if self.ensureEngineRunningLocked() {
+          self.scheduleFromCurrentFrameLocked()
           self.playerNode?.play()
+        } else {
+          self.isPlaying = false
         }
       }
     }
 
-    self.engine = eng
-    self.playerNode = node
-    self.timePitch = tp
-    self.equalizer = eq
-    self.engineFormat = format
-    self.applyEffectsLocked()
+    engine = eng
+    playerNode = node
+    timePitch = tp
+    equalizer = eq
+    engineFormat = format
+    applyEffectsLocked()
     eng.prepare()
     return true
+  }
+
+  @discardableResult
+  private func ensureEngineRunningLocked() -> Bool {
+    guard let eng = engine else { return false }
+
+    // Tránh spam setCategory/setActive mỗi câu khi session đã ở `.playback` để không làm khựng libmpv;
+    // nhưng nếu engine.start() thất bại thì tự động kích hoạt lại AVAudioSession và dựng lại engine để không bao giờ mất tiếng.
+    let session = AVAudioSession.sharedInstance()
+    if session.category != .playback {
+      do {
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try session.setActive(true)
+      } catch {
+        print("[IosTtsAudioPlayer] AVAudioSession error: \(error)")
+      }
+    }
+
+    if eng.isRunning {
+      return true
+    }
+
+    do {
+      eng.prepare()
+      try eng.start()
+      return eng.isRunning
+    } catch {
+      print("[IosTtsAudioPlayer] engine.start error, recovering session/engine: \(error)")
+      do {
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try session.setActive(true)
+      } catch {
+        print("[IosTtsAudioPlayer] AVAudioSession recovery error: \(error)")
+      }
+      guard let format = audioFile?.processingFormat ?? engineFormat,
+            setupEngineIfNeededLocked(format: format, forceRebuild: true),
+            let rebuilt = engine else {
+        return false
+      }
+      do {
+        rebuilt.prepare()
+        try rebuilt.start()
+        return rebuilt.isRunning
+      } catch {
+        print("[IosTtsAudioPlayer] rebuilt engine.start error: \(error)")
+        return false
+      }
+    }
+  }
+
+  private func teardownEngineLocked() {
+    if let observer = configObserver {
+      NotificationCenter.default.removeObserver(observer)
+      configObserver = nil
+    }
+    playerNode?.stop()
+    engine?.stop()
+    engine = nil
+    playerNode = nil
+    timePitch = nil
+    equalizer = nil
+    engineFormat = nil
+    hasScheduledSegment = false
+    appliedRate = -1
+    appliedPitch = -1
+    appliedEqEnabled = nil
+    appliedBandGainsDb = []
   }
 
   private func applyEffectsLocked() {
@@ -1839,54 +1958,6 @@ private final class IosTtsAudioPlayer {
       appliedEqEnabled = eqEnabled
       appliedBandGainsDb = bandGainsDb
     }
-  }
-
-  @discardableResult
-  private func ensureEngineRunningLocked() -> Bool {
-    guard let eng = engine else { return false }
-    let session = AVAudioSession.sharedInstance()
-    let needsSessionConfig =
-      session.category != .playback || !session.categoryOptions.contains(.mixWithOthers)
-    if needsSessionConfig || !eng.isRunning {
-      do {
-        if needsSessionConfig {
-          try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        }
-        try session.setActive(true)
-      } catch {
-        print("[IosTtsAudioPlayer] AVAudioSession error: \(error)")
-      }
-    }
-
-    if !eng.isRunning {
-      do {
-        eng.prepare()
-        try eng.start()
-      } catch {
-        print("[IosTtsAudioPlayer] engine.start error: \(error)")
-        return false
-      }
-    }
-    return eng.isRunning
-  }
-
-  private func teardownEngineLocked() {
-    if let observer = configObserver {
-      NotificationCenter.default.removeObserver(observer)
-      configObserver = nil
-    }
-    playerNode?.stop()
-    engine?.stop()
-    engine = nil
-    playerNode = nil
-    timePitch = nil
-    equalizer = nil
-    engineFormat = nil
-    hasScheduledSegment = false
-    appliedRate = -1
-    appliedPitch = -1
-    appliedEqEnabled = nil
-    appliedBandGainsDb = []
   }
 }
 

@@ -21,13 +21,42 @@ class HistoryRepository {
     historyNotifier.value = getHistory();
   }
 
+  static HistoryRepository? _cachedInstance;
+  static SharedPreferences? _cachedPrefs;
+  static Future<HistoryRepository>? _initializingFuture;
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _cachedInstance = null;
+    _cachedPrefs = null;
+    _initializingFuture = null;
+  }
+
   static Future<HistoryRepository> getInstance() async {
     final sp = await SharedPreferences.getInstance();
-    final repo = HistoryRepository(sp);
-    await repo.migrateHistoryPaths();
-    await repo.purgeUnsubbedNonBilibili();
-    historyNotifier.value = repo.getHistory();
-    return repo;
+    if (_cachedInstance != null && identical(_cachedPrefs, sp)) {
+      return _cachedInstance!;
+    }
+    if (_initializingFuture != null && identical(_cachedPrefs, sp)) {
+      return _initializingFuture!;
+    }
+    _cachedPrefs = sp;
+    final future = () async {
+      final repo = HistoryRepository(sp);
+      await repo.migrateHistoryPaths();
+      await repo.purgeUnsubbedNonBilibili();
+      historyNotifier.value = repo.getHistory();
+      _cachedInstance = repo;
+      return repo;
+    }();
+    _initializingFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_initializingFuture, future)) {
+        _initializingFuture = null;
+      }
+    }
   }
 
   /// Tự động sửa đường dẫn khi iOS thay đổi UUID sau mỗi lần cập nhật ứng dụng

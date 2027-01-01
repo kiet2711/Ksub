@@ -44,7 +44,7 @@ class AudioFileValidator {
       return _cache[cacheKey]!;
     }
 
-    final duration = _parseMp3DurationFast(file, length);
+    final duration = await _parseMp3DurationFast(file, length);
     if (duration != null && duration > 0) {
       final res = AudioValidationResult(isValid: true, durationMs: duration);
       _cache[cacheKey] = res;
@@ -73,14 +73,14 @@ class AudioFileValidator {
     _cache.clear();
   }
 
-  /// Parser siêu nhẹ đọc frame header MP3 trong vài micro-giây, không tốn RAM, không dùng native player
-  static int? _parseMp3DurationFast(File file, int totalLength) {
+  /// Parser siêu nhẹ đọc frame header MP3 bất đồng bộ (không chặn Main UI Thread)
+  static Future<int?> _parseMp3DurationFast(File file, int totalLength) async {
     try {
-      final raf = file.openSync(mode: FileMode.read);
+      final raf = await file.open(mode: FileMode.read);
       try {
         final readSize = totalLength < 8192 ? totalLength : 8192;
         final header = Uint8List(readSize);
-        raf.readIntoSync(header);
+        await raf.readInto(header);
 
         int offset = 0;
         // Bỏ qua ID3v2 header nếu có ("ID3")
@@ -98,11 +98,11 @@ class AudioFileValidator {
         Uint8List audioData;
         if (offset + 100 > header.length) {
           if (offset >= totalLength) return null;
-          raf.setPositionSync(offset);
+          await raf.setPosition(offset);
           final remaining = totalLength - offset;
           final chunk = remaining < 4096 ? remaining : 4096;
           audioData = Uint8List(chunk);
-          raf.readIntoSync(audioData);
+          await raf.readInto(audioData);
           offset = 0;
         } else {
           audioData = header;
@@ -219,7 +219,7 @@ class AudioFileValidator {
           }
         }
       } finally {
-        raf.closeSync();
+        await raf.close();
       }
     } catch (_) {}
     return null;

@@ -73,6 +73,7 @@ class AppPlayerController extends ChangeNotifier {
   final List<StreamSubscription> _subscriptions = [];
   bool _isDisposed = false;
   bool _inSilentStandby = false;
+  bool _audioTrackDisabled = false;
   bool _isFailoveringCdn = false;
   static bool _isAndroidEmulator = false;
   static bool _platformDetected = false;
@@ -107,6 +108,9 @@ class AppPlayerController extends ChangeNotifier {
   final Map<String, String> _appliedMpvProps = <String, String>{};
   double? _lastAppliedRate;
   PlaylistMode? _lastAppliedPlaylistMode;
+  double? _lastAppliedVolumePct;
+  double? get lastAppliedVolume =>
+      _lastAppliedVolumePct == null ? null : _lastAppliedVolumePct! / 100.0;
   final ValueNotifier<double?> videoAspectNotifier = ValueNotifier<double?>(
     null,
   );
@@ -146,6 +150,8 @@ class AppPlayerController extends ChangeNotifier {
     this.hardwareDecode = true,
   }) : _bufferSizeMb = (bufferSizeMb ?? 64).clamp(16, 256) {
     _inSilentStandby = silent;
+    _audioTrackDisabled = silent;
+    _lastAppliedVolumePct = silent ? 0.0 : 100.0;
     player = Player(
       configuration: PlayerConfiguration(
         title: 'Ksub MediaKit Player',
@@ -224,15 +230,19 @@ class AppPlayerController extends ChangeNotifier {
         'framedrop': 'vo',
         'hr-seek': 'yes',
         'hr-seek-framedrop': 'yes',
-        // Tối ưu TTFF (Time-To-First-Frame): hạ probesize/analyzeduration khỏi mặc định 5MB/5s của FFmpeg
-        'demuxer-lavf-probesize': '262144',
-        'demuxer-lavf-analyzeduration': '0.5',
+        // Tối ưu TTFF (Time-To-First-Frame) nhưng vẫn đủ 512KB/1.0s để probe 1080P HEVC + CENC gọn trong 1 lượt
+        'demuxer-lavf-probesize': '524288',
+        'demuxer-lavf-analyzeduration': '1.0',
       };
       await _setMpvPropsBatch(native, baseProps);
       if (_inSilentStandby) {
-        await Future.wait([
-          native.setProperty('mute', 'yes'),
-          native.setProperty('aid', 'no'),
+        // Bắt buộc tắt audio track (`AudioTrack.no()`) bất đồng bộ ở standby trên iOS
+        // để standby không khởi tạo `ao_audiounit` tranh chấp làm video đang phát bị tự dừng.
+        _audioTrackDisabled = true;
+        _lastAppliedVolumePct = 0.0;
+        await Future.wait(<Future<void>>[
+          player.setAudioTrack(AudioTrack.no()),
+          player.setVolume(0.0),
         ]);
       }
     } catch (_) {}
@@ -253,17 +263,19 @@ class AppPlayerController extends ChangeNotifier {
       }
       final forwardMb = _bufferSizeMb.clamp(16, 64);
       final backMb = (_bufferSizeMb ~/ 2).clamp(8, 32);
-      // Tắt `cache-pause-initial` và hạ `cache-pause-wait=0.15` cho local proxy/standby
-      // để khung hình đầu vẽ ngay khi có keyframe #1 thay vì ngồi chờ đủ 1.0s buffer!
+      // Giữ đồng nhất `cache-secs=24` giữa standby và active để lúc unmuteAndPlay không phải gọi
+      // `native.setProperty` đồng bộ (blocking UI thread), đồng thời nâng `cache-pause-wait` cho 1080P ổn định hơn.
       final fastStart = isLocalCacheProxy || silentStandby;
       await _setMpvPropsBatch(native, <String, String>{
         'cache': 'yes',
         'cache-on-disk': 'no',
-        'cache-secs': silentStandby ? '10' : '24',
+        'cache-secs': '24',
         'demuxer-hysteresis-secs': '3',
         'cache-pause': 'yes',
         'cache-pause-initial': fastStart ? 'no' : 'yes',
-        'cache-pause-wait': fastStart ? '0.15' : '0.25',
+        'cache-pause-wait': silentStandby
+            ? '0.25'
+            : (isLocalCacheProxy ? '0.35' : '0.4'),
         'demuxer-max-bytes': '${forwardMb * 1024 * 1024}',
         'demuxer-max-back-bytes': '${backMb * 1024 * 1024}',
         'network-timeout': '12',
@@ -624,6 +636,8 @@ class AppPlayerController extends ChangeNotifier {
     PlaylistMode? playlistMode,
   }) async {
     if (_isDisposed) return;
+    await _baseOptionsFuture;
+    if (_isDisposed) return;
     if (!play) {
       try {
         await player.pause();
@@ -631,34 +645,28 @@ class AppPlayerController extends ChangeNotifier {
     }
 
     if (silentStandby) {
-      // Tắt hẳn audio track (`AudioTrack.no()` + `aid=no`) khi standby để player dự phòng
-      // không khởi tạo AudioUnit/AVAudioSession trên iOS và chiếm audio focus của video đang phát.
+      // Bắt buộc tắt audio track (`AudioTrack.no()`) bất đồng bộ ở standby để trên iOS
+      // không phát sinh 2 `ao_audiounit` cùng lúc gây lỗi tự dừng video đang phát.
       _inSilentStandby = true;
+      _audioTrackDisabled = true;
+      _lastAppliedVolumePct = 0.0;
       try {
-        final ops = <Future<void>>[
+        await Future.wait(<Future<void>>[
           player.setAudioTrack(AudioTrack.no()),
           player.setVolume(0.0),
-        ];
-        if (player.platform is NativePlayer) {
-          final native = player.platform as NativePlayer;
-          ops.add(native.setProperty('mute', 'yes'));
-          ops.add(native.setProperty('aid', 'no'));
-        }
-        await Future.wait(ops);
+        ]);
       } catch (_) {}
-    } else if (_inSilentStandby) {
+    } else if (_inSilentStandby ||
+        _audioTrackDisabled ||
+        (_lastAppliedVolumePct ?? 100.0) <= 0.0) {
       _inSilentStandby = false;
+      _audioTrackDisabled = false;
+      _lastAppliedVolumePct = 100.0;
       try {
-        final ops = <Future<void>>[
+        await Future.wait(<Future<void>>[
           player.setAudioTrack(AudioTrack.auto()),
           player.setVolume(100.0),
-        ];
-        if (player.platform is NativePlayer) {
-          final native = player.platform as NativePlayer;
-          ops.add(native.setProperty('mute', 'no'));
-          ops.add(native.setProperty('aid', 'auto'));
-        }
-        await Future.wait(ops);
+        ]);
       } catch (_) {}
     }
 
@@ -729,21 +737,6 @@ class AppPlayerController extends ChangeNotifier {
       );
     }
 
-    if (silentStandby) {
-      try {
-        final ops = <Future<void>>[
-          player.setAudioTrack(AudioTrack.no()),
-          player.setVolume(0.0),
-        ];
-        if (player.platform is NativePlayer) {
-          final native = player.platform as NativePlayer;
-          ops.add(native.setProperty('mute', 'yes'));
-          ops.add(native.setProperty('aid', 'no'));
-        }
-        await Future.wait(ops);
-      } catch (_) {}
-    }
-
     if (_isDisposed) return;
 
     if (player.state.duration > Duration.zero) {
@@ -763,28 +756,28 @@ class AppPlayerController extends ChangeNotifier {
     }
   }
 
-  /// Kích hoạt phát video có tiếng (thoát khỏi standby yên lặng).
-  /// Khôi phục `AudioTrack.auto()` + `mute=no` sau khi player cũ đã nhả audio focus.
+  /// Kích hoạt phát video từ standby bằng API bất đồng bộ (không gọi `native.setProperty` đồng bộ).
+  /// Luôn gửi lệnh `setAudioTrack` + `setVolume` trực tiếp (không so sánh với `player.state.volume` bị trễ)
+  /// để tránh kẹt mất tiếng khi tái sử dụng player trong pool.
   Future<void> unmuteAndPlay({
     double rate = 1.0,
     PlaylistMode playlistMode = PlaylistMode.loop,
+    double volume = 1.0,
   }) async {
     if (_isDisposed) return;
     _inSilentStandby = false;
+    final targetVolume = volume.clamp(0.0, 1.0) * 100.0;
+    _lastAppliedVolumePct = targetVolume;
     try {
-      final ops = <Future<void>>[
-        player.setAudioTrack(AudioTrack.auto()),
-        player.setVolume(100.0),
-      ];
-      if (player.platform is NativePlayer) {
-        final native = player.platform as NativePlayer;
-        ops.add(native.setProperty('mute', 'no'));
-        ops.add(native.setProperty('aid', 'auto'));
-        ops.add(
-          _setMpvPropsBatch(native, const <String, String>{
-            'cache-secs': '24',
-          }),
-        );
+      final ops = <Future<void>>[];
+      if (targetVolume > 0.0) {
+        _audioTrackDisabled = false;
+        ops.add(player.setAudioTrack(AudioTrack.auto()));
+        ops.add(player.setVolume(targetVolume));
+      } else {
+        _audioTrackDisabled = true;
+        ops.add(player.setAudioTrack(AudioTrack.no()));
+        ops.add(player.setVolume(0.0));
       }
       if (_lastAppliedPlaylistMode != playlistMode) {
         _lastAppliedPlaylistMode = playlistMode;
@@ -794,29 +787,28 @@ class AppPlayerController extends ChangeNotifier {
         _lastAppliedRate = rate;
         ops.add(player.setRate(rate));
       }
-      await Future.wait(ops);
+      if (ops.isNotEmpty) {
+        await Future.wait(ops);
+      }
       await player.play();
     } catch (e) {
       debugPrint('[AppPlayerController] unmuteAndPlay lỗi: $e');
     }
   }
 
-  /// Tạm dừng và nhả audio track ngay (~2ms) để standby không chiếm audio focus của video đang phát.
+  /// Tạm dừng và nhả audio track (`AudioTrack.no()`) bất đồng bộ để trên iOS chỉ có duy nhất
+  /// player đang phát giữ `ao_audiounit`, tránh lỗi tự dừng video mới.
   Future<void> muteAndPause() async {
     if (_isDisposed) return;
     _inSilentStandby = true;
+    _audioTrackDisabled = true;
+    _lastAppliedVolumePct = 0.0;
     try {
-      final ops = <Future<void>>[
+      await Future.wait(<Future<void>>[
         player.pause(),
         player.setAudioTrack(AudioTrack.no()),
         player.setVolume(0.0),
-      ];
-      if (player.platform is NativePlayer) {
-        final native = player.platform as NativePlayer;
-        ops.add(native.setProperty('mute', 'yes'));
-        ops.add(native.setProperty('aid', 'no'));
-      }
-      await Future.wait(ops);
+      ]);
     } catch (_) {}
   }
 
@@ -909,9 +901,18 @@ class AppPlayerController extends ChangeNotifier {
 
   /// Volume trong video_player là 0.0 - 1.0, còn media_kit là 0.0 - 100.0
   Future<void> setVolume(double volume) async {
-    if (!_isDisposed) {
-      await player.setVolume(volume.clamp(0.0, 1.0) * 100.0);
+    if (_isDisposed) return;
+    final targetVolume = volume.clamp(0.0, 1.0) * 100.0;
+    _lastAppliedVolumePct = targetVolume;
+    if (targetVolume > 0.0 && _audioTrackDisabled && !_inSilentStandby) {
+      _audioTrackDisabled = false;
+      await Future.wait(<Future<void>>[
+        player.setAudioTrack(AudioTrack.auto()),
+        player.setVolume(targetVolume),
+      ]);
+      return;
     }
+    await player.setVolume(targetVolume);
   }
 
   @override

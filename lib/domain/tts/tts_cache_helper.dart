@@ -61,42 +61,56 @@ class TtsCacheHelper {
   ) async {
     final docs = await getApplicationDocumentsDirectory();
     final dir = await getCacheDir(doc, voiceType);
+    final legacyDir = Directory('${docs.path}/tts_cache_$voiceType');
+    final hasLegacyDir = await legacyDir.exists();
     var linked = 0;
 
-    for (final item in doc.items) {
-      final file = File('${dir.path}/sub_${item.id}.mp3');
-      if (await file.exists()) {
-        final val = await AudioFileValidator.validate(file);
-        if (val.isValid && val.durationMs > 0) {
-          item.audioFilePath = file.path;
-          item.audioDurationMs = val.durationMs;
-          linked++;
-          continue;
-        }
-      }
-
-      // Tương thích ngược: kiểm tra trong thư mục legacy cũ tts_cache_<voiceType>
-      final legacyDir = Directory('${docs.path}/tts_cache_$voiceType');
-      if (await legacyDir.exists()) {
-        final text = item.translatedText.trim().isNotEmpty
-            ? item.translatedText.trim()
-            : item.originalText.trim();
-        final hash = md5.convert(utf8.encode(text)).toString();
-        final legacyFile = File('${legacyDir.path}/sub_${item.id}_$hash.mp3');
-        if (await legacyFile.exists()) {
-          final val = await AudioFileValidator.validate(legacyFile);
-          if (val.isValid && val.durationMs > 0) {
-            try {
-              await legacyFile.copy(file.path);
+    // Quét theo lô nhỏ (8 file song song) thay vì tuần tự từng câu và tránh stat legacyDir lặp lại.
+    const batchSize = 8;
+    for (var start = 0; start < doc.items.length; start += batchSize) {
+      final end = (start + batchSize < doc.items.length)
+          ? start + batchSize
+          : doc.items.length;
+      final results = await Future.wait(
+        List<Future<bool>>.generate(end - start, (offset) async {
+          final item = doc.items[start + offset];
+          final file = File('${dir.path}/sub_${item.id}.mp3');
+          if (await file.exists()) {
+            final val = await AudioFileValidator.validate(file);
+            if (val.isValid && val.durationMs > 0) {
               item.audioFilePath = file.path;
-            } catch (_) {
-              item.audioFilePath = legacyFile.path;
+              item.audioDurationMs = val.durationMs;
+              return true;
             }
-            item.audioDurationMs = val.durationMs;
-            linked++;
-            continue;
           }
-        }
+
+          if (hasLegacyDir) {
+            final text = item.translatedText.trim().isNotEmpty
+                ? item.translatedText.trim()
+                : item.originalText.trim();
+            final hash = md5.convert(utf8.encode(text)).toString();
+            final legacyFile = File(
+              '${legacyDir.path}/sub_${item.id}_$hash.mp3',
+            );
+            if (await legacyFile.exists()) {
+              final val = await AudioFileValidator.validate(legacyFile);
+              if (val.isValid && val.durationMs > 0) {
+                try {
+                  await legacyFile.copy(file.path);
+                  item.audioFilePath = file.path;
+                } catch (_) {
+                  item.audioFilePath = legacyFile.path;
+                }
+                item.audioDurationMs = val.durationMs;
+                return true;
+              }
+            }
+          }
+          return false;
+        }),
+      );
+      for (final ok in results) {
+        if (ok) linked++;
       }
     }
     return linked;

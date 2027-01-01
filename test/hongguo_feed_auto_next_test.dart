@@ -3,10 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:ksub/data/model/subtitle_document.dart';
+import 'package:ksub/data/model/subtitle_item.dart';
 import 'package:ksub/data/repository/settings_repository.dart';
 import 'package:ksub/domain/media/hongguo/hongguo_cloud_account_service.dart';
 import 'package:ksub/domain/media/hongguo_resolver.dart';
 import 'package:ksub/ui/hongguo/feed/hongguo_feed_screen.dart';
+import 'package:ksub/ui/player/subtitle_overlay.dart';
 import 'package:ksub/ui/theme/app_theme.dart';
 
 HongguoDramaItem _sampleDrama() {
@@ -58,6 +61,54 @@ void main() {
       isFalse,
     );
   });
+
+  test(
+    'shouldActivateHongguoPageImmediately activates ready standby during scroll and defers non-standby while scrolling',
+    () {
+      expect(
+        shouldActivateHongguoPageImmediately(
+          hasStandbyReady: true,
+          isPageScrolling: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldActivateHongguoPageImmediately(
+          hasStandbyReady: true,
+          isPageScrolling: false,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldActivateHongguoPageImmediately(
+          hasStandbyReady: false,
+          isPageScrolling: false,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldActivateHongguoPageImmediately(
+          hasStandbyReady: false,
+          isPageScrolling: true,
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'shouldUseInstantAutoNextJump jumps immediately in landscape fullscreen and animates in portrait',
+    () {
+      expect(
+        shouldUseInstantAutoNextJump(isLandscapeFullscreen: true),
+        isTrue,
+      );
+      expect(
+        shouldUseInstantAutoNextJump(isLandscapeFullscreen: false),
+        isFalse,
+      );
+    },
+  );
 
   testWidgets('HongguoFeedAutoNextButton hides pre-translate dot when OFF', (
     tester,
@@ -556,6 +607,89 @@ void main() {
 
       // Khung bề mặt video phải dùng nền đen thuần, không hiển thị ảnh bìa Image.network.
       expect(find.byType(Image), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'HongguoFeedScreen uses native PageView physics when unlocked and NeverScrollableScrollPhysics when landscape locked',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HongguoFeedScreen(
+            discoverDramas: <HongguoDramaItem>[_sampleDrama()],
+            enablePlayer: false,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final portraitPageView = tester.widget<PageView>(find.byType(PageView));
+      expect(portraitPageView.physics, isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HongguoFeedScreen(
+            key: const ValueKey('landscape_feed_physics'),
+            discoverDramas: <HongguoDramaItem>[_sampleDrama()],
+            enablePlayer: false,
+            initialLandscapeFullscreen: true,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final landscapePageView = tester.widget<PageView>(find.byType(PageView));
+      expect(landscapePageView.physics, isA<NeverScrollableScrollPhysics>());
+    },
+  );
+
+  testWidgets(
+    'SubtitleOverlay ignores pointer when onDragPosition is null so vertical PageView swipes pass through',
+    (tester) async {
+      final settings = await SettingsRepository.getInstance();
+      final doc = SubtitleDocument(<SubtitleItem>[
+        SubtitleItem(
+          id: 1,
+          startMs: 0,
+          endMs: 5000,
+          originalText: '你好',
+          translatedText: 'Xin chào',
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              children: <Widget>[
+                SubtitleOverlay(
+                  document: doc,
+                  currentPositionMs: 1000,
+                  settings: settings,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Xin chào'), findsOneWidget);
+      final overlayFinder = find.byType(SubtitleOverlay);
+      expect(
+        find.descendant(
+          of: overlayFinder,
+          matching: find.byType(GestureDetector),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: overlayFinder,
+          matching: find.byType(IgnorePointer),
+        ),
+        findsOneWidget,
+      );
     },
   );
 }

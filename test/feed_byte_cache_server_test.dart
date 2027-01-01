@@ -262,4 +262,28 @@ void main() {
       expect(freshSrc.orderedCandidateUrls.first, freshSrc.backupUrls.first);
     },
   );
+
+  test(
+    'FeedByteCacheServer.resolvePreloadBudget scales preload window for 1080P/auto vs <=720P',
+    () {
+      final b1080 = FeedByteCacheServer.resolvePreloadBudget('1080');
+      expect(b1080.standbyInitialBytes, FeedByteCacheServer.defaultPreloadBytes);
+      expect(b1080.standbyTargetBytes, FeedByteCacheServer.hdStandbyPreloadBytes);
+      expect(b1080.aheadBytes, FeedByteCacheServer.hdAheadPreloadBytes);
+
+      final bAuto = FeedByteCacheServer.resolvePreloadBudget('auto');
+      expect(bAuto.standbyInitialBytes, FeedByteCacheServer.defaultPreloadBytes);
+      expect(bAuto.standbyTargetBytes, FeedByteCacheServer.hdStandbyPreloadBytes);
+      expect(bAuto.aheadBytes, FeedByteCacheServer.hdAheadPreloadBytes);
+
+      final b720 = FeedByteCacheServer.resolvePreloadBudget('720');
+      expect(b720.standbyInitialBytes, FeedByteCacheServer.fastPreloadBytes);
+      expect(b720.standbyTargetBytes, FeedByteCacheServer.standbyPreloadBytes);
+      expect(b720.aheadBytes, FeedByteCacheServer.fastPreloadBytes);
+
+      final b480 = FeedByteCacheServer.resolvePreloadBudget('480');
+      expect(b480.standbyInitialBytes, FeedByteCacheServer.fastPreloadBytes);
+      expect(b480.aheadBytes, FeedByteCacheServer.fastPreloadBytes);
+    },
+  );
 }

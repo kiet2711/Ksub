@@ -74,9 +74,16 @@ class _JustAudioTtsPlayer implements TtsPlayerBackend {
 
   _JustAudioTtsPlayer({required bool enableAndroidEq})
     : _equalizer = enableAndroidEq ? AndroidEqualizer() : null {
+    // Tắt handleInterruptions và handleAudioSessionActivation để just_audio không giành
+    // AudioFocus của Android làm khựng luồng video libmpv mỗi khi bắt đầu đọc câu TTS.
     _player = _equalizer == null
-        ? AudioPlayer()
+        ? AudioPlayer(
+            handleInterruptions: false,
+            handleAudioSessionActivation: false,
+          )
         : AudioPlayer(
+            handleInterruptions: false,
+            handleAudioSessionActivation: false,
             audioPipeline: AudioPipeline(androidAudioEffects: [_equalizer]),
           );
   }
@@ -392,6 +399,7 @@ class TtsAudioScheduler {
   DateTime? _lastRawVideoStateAt;
   double _lastVideoSpeed = 1.0;
   int _timelineEpoch = 0;
+  Future<void> _pendingStopFuture = Future<void>.value();
   bool _enabled = true;
   bool _disposed = false;
   double _volume = 1;
@@ -442,15 +450,38 @@ class TtsAudioScheduler {
   int get syncOffsetMs => _syncOffsetMs;
 
   void setDocument(SubtitleDocument? document) {
+    final alreadyCleared =
+        document == null &&
+        _document == null &&
+        _currentPlayerIndex == -1 &&
+        _activeItemId == -1 &&
+        _prepared[0] == null &&
+        _prepared[1] == null &&
+        !_players[0].playing &&
+        !_players[1].playing;
+    if (alreadyCleared) return;
+
     _document = document;
+    _timelineEpoch++;
+    _pendingVideoState = null;
     _activeItemId = -1;
     _activeItem = null;
     _lastPlayedItemId = -1;
     _explicitSeekPending = false;
     _lastRawVideoState = null;
     _lastRawVideoStateAt = null;
+    final hadActiveOrPrepared =
+        _currentPlayerIndex != -1 ||
+        _prepared[0] != null ||
+        _prepared[1] != null ||
+        _players[0].playing ||
+        _players[1].playing;
     _invalidateLoads();
-    unawaited(stop());
+    if (hadActiveOrPrepared) {
+      // Lưu Future stop() để _prepareItem/warmUp chờ xong trước khi nạp file mới,
+      // tránh lệnh stop() đến trễ đè lên câu đầu vừa warmUp của tập kế tiếp.
+      _pendingStopFuture = stop();
+    }
   }
 
   Future<void> setEnabled(bool enabled) async {
@@ -826,13 +857,21 @@ class TtsAudioScheduler {
   }
 
   Future<void> stop() async {
-    await Future.wait(_players.map((player) => player.stop()));
+    final needsStop =
+        _currentPlayerIndex != -1 ||
+        _activeItemId != -1 ||
+        _players[0].playing ||
+        _players[1].playing ||
+        _prepared[0] != null ||
+        _prepared[1] != null;
     _currentPlayerIndex = -1;
     _activeItemId = -1;
     _activeItem = null;
     for (final p in _prepared) {
       p?.atStart = false;
     }
+    if (!needsStop) return;
+    await Future.wait(_players.map((player) => player.stop()));
   }
 
   Future<void> dispose() async {
@@ -861,8 +900,15 @@ class TtsAudioScheduler {
     final epoch = ++_loadEpochs[playerIndex];
     _preparingItemIds[playerIndex] = item.id;
     try {
+      // Chờ lệnh stop() của lần setDocument trước kết thúc để không đua với setFilePath mới.
+      await _pendingStopFuture;
+      if (_disposed || !_enabled || epoch != _loadEpochs[playerIndex]) {
+        return false;
+      }
       final player = _players[playerIndex];
-      await player.stop();
+      if (player.playing || existing != null) {
+        await player.stop();
+      }
       final duration = await player.setFilePath(path);
       if (_disposed || epoch != _loadEpochs[playerIndex]) return false;
       final durationMs = duration?.inMilliseconds ?? item.audioDurationMs;

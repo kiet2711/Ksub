@@ -27,13 +27,44 @@ class FeedByteCacheServer {
   static final FeedByteCacheServer instance = FeedByteCacheServer._();
 
   static const int chunkSize = 512 * 1024; // 512 KB
-  /// Ngưỡng tải trước gọn kiểu Hồng Quả (`BDFQAVPreloadStrategyConfig`: ~800 KB) cho video N+2..N+4.
-  static const int fastPreloadBytes = 512 * 1024; // 512 KB (1 RTT đủ moov + 3-5s đầu)
-  static const int standbyPreloadBytes = 1024 * 1024; // 1.0 MB cho N+1
-  static const int defaultPreloadBytes = 1536 * 1024; // 1.5 MB (giữ tương thích API & test)
-  static const int maxRamBytes = 24 * 1024 * 1024; // 24 MB hot RAM LRU
-  static const int maxDiskBytes = 140 * 1024 * 1024; // 140 MB disk temp LRU
+  /// Ngưỡng tải trước gọn cho <= 720P (512 KB đủ moov + 3-4s đầu).
+  static const int fastPreloadBytes = 512 * 1024; // 512 KB
+  static const int standbyPreloadBytes = 1024 * 1024; // 1.0 MB cho N+1 (<= 720P)
+  static const int defaultPreloadBytes = 1536 * 1024; // 1.5 MB (3 chunk: chuẩn 1080P khởi đầu + test)
+  static const int hdStandbyPreloadBytes = 2048 * 1024; // 2.0 MB (4 chunk) cho N+1 ở 1080P/auto
+  static const int hdAheadPreloadBytes = 1024 * 1024; // 1.0 MB (2 chunk) cho N+2..N+4 ở 1080P/auto
+  static const int maxRamBytes = 48 * 1024 * 1024; // 48 MB hot RAM LRU (đủ giữ 1080P + N+1..N+3)
+  static const int maxDiskBytes = 200 * 1024 * 1024; // 200 MB disk temp LRU
   static const int _maxRegistrations = 80;
+
+  /// Tính ngân sách nạp trước theo độ phân giải ưu tiên:
+  /// - 1080P / auto (bitrate cao): đợi đủ 1.5MB trước khi mở standby N+1, bù lên 2.0MB ở nền, N+2..N+4 nạp 1.0MB.
+  /// - <= 720P: giữ mức gọn 512KB / 1.0MB / 512KB.
+  static ({
+    int standbyInitialBytes,
+    int standbyTargetBytes,
+    int aheadBytes,
+  }) resolvePreloadBudget(String preferredQuality) {
+    final lower = preferredQuality.trim().toLowerCase();
+    final isHighBitrate =
+        lower.isEmpty ||
+        lower == 'auto' ||
+        lower == '1080' ||
+        lower == '1080p' ||
+        (int.tryParse(lower.replaceAll('p', '')) ?? 1080) >= 1080;
+    if (isHighBitrate) {
+      return const (
+        standbyInitialBytes: defaultPreloadBytes,
+        standbyTargetBytes: hdStandbyPreloadBytes,
+        aheadBytes: hdAheadPreloadBytes,
+      );
+    }
+    return const (
+      standbyInitialBytes: fastPreloadBytes,
+      standbyTargetBytes: standbyPreloadBytes,
+      aheadBytes: fastPreloadBytes,
+    );
+  }
 
   Isolate? _workerIsolate;
   ReceivePort? _mainReceivePort;
@@ -1004,17 +1035,22 @@ class _FeedByteCacheWorker {
   void _triggerReadAheadIfNeeded(
     _WorkerStreamRegistration reg,
     int nextChunkIdx,
-    int lastChunkIdx,
-  ) {
-    if (_stopped || nextChunkIdx > lastChunkIdx) return;
+    int lastChunkIdx, {
+    int lookaheadChunks = 2,
+  }) {
+    if (_stopped) return;
     final totalLen = reg.totalLength;
-    if (totalLen != null && nextChunkIdx * _chunkSize >= totalLen) return;
-    final nextKey = _chunkCacheKey(reg.streamId, nextChunkIdx);
-    if (_ramChunks.containsKey(nextKey) ||
-        _inFlightChunks.containsKey(nextKey)) {
-      return;
+    for (var step = 0; step < lookaheadChunks; step++) {
+      final targetIdx = nextChunkIdx + step;
+      if (targetIdx > lastChunkIdx) break;
+      if (totalLen != null && targetIdx * _chunkSize >= totalLen) break;
+      final nextKey = _chunkCacheKey(reg.streamId, targetIdx);
+      if (_ramChunks.containsKey(nextKey) ||
+          _inFlightChunks.containsKey(nextKey)) {
+        continue;
+      }
+      unawaited(_getOrFetchChunkBytes(reg, targetIdx));
     }
-    unawaited(_getOrFetchChunkBytes(reg, nextChunkIdx));
   }
 
   _StreamableChunkTask _startUpstreamChunkTask(
