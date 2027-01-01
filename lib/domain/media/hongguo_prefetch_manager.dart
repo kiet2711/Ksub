@@ -708,7 +708,9 @@ class HongguoPrefetchManager {
         useGeminiDirectAudio: useDirectAudio,
         useHongguoOcr: useOcr,
         useTinyAsrLocal: useTinyAsr,
-        hongguoGenrePreset: settings.hongguoGenrePreset,
+        hongguoGenrePreset: settings.resolveHongguoGenrePresetForSeries(
+          detail.seriesId,
+        ),
       );
       _activePipelines[episodeIndex] = pipeline;
 

@@ -453,7 +453,9 @@ class SettingsRepository {
   set autoPlayNextEpisode(bool v) => prefs.setBool('auto_play_next_episode', v);
 
   // ===== CẤU HÌNH DỊCH ĐỘC LẬP CHO PHIM NGẮN HỒNG QUẢ (ZH -> VI) =====
-  static const String defaultHongguoPrompt =
+  /// Bản prompt mặc định cũ (trước khi tách sạch khỏi prompt ẩn) — giữ lại để tự động
+  /// nâng cấp hoặc lọc phần trùng lặp nếu người dùng cũ đã lưu/viết nối tiếp.
+  static const String legacyDefaultHongguoPrompt =
       'Bạn là chuyên gia biên kịch và dịch thuật phụ đề phim ngắn Trung Quốc (vi đoản kịch, tổng tài, ngôn tình, đô thị, trọng sinh, chiến thần, cung đấu).\n'
       'Nhiệm vụ: Dịch phụ đề từ tiếng Trung (zh-CN) sang tiếng Việt (vi-VN) chuẩn văn phong phim ảnh, mượt mà, cảm xúc và tự nhiên.\n'
       'Yêu cầu:\n'
@@ -461,6 +463,13 @@ class SettingsRepository {
       '- Giữ nguyên tên riêng Hán-Việt phổ biến, chuyển ngữ các câu thoại thành ngữ/tiếng lóng tự nhiên, bắt tai.\n'
       '- Câu từ ngắn gọn, súc tích, khớp nhịp thoại nhanh của phim ngắn.\n'
       '- Giữ nguyên số dòng và định dạng, chỉ trả về nội dung bản dịch tiếng Việt.';
+
+  /// Prompt ngữ cảnh mặc định gọn sạch cho phim ngắn Hồng Quả:
+  /// chỉ chứa hướng dẫn văn phong/nhịp thoại, không lặp vai trò, Hán-Việt, thể loại hay định dạng JSON của prompt ẩn.
+  static const String defaultHongguoPrompt =
+      '- Văn phong phim ngắn: câu thoại ngắn gọn, dứt khoát, tự nhiên như lời nói hằng ngày, khớp nhịp thoại nhanh và hợp cả đọc phụ đề lẫn lồng tiếng.\n'
+      '- Giữ nhất quán xưng hô theo vai vế và mức độ thân mật giữa các nhân vật xuyên suốt tập phim.\n'
+      '- Chuyển ngữ thành ngữ, khẩu ngữ tự nhiên và dịch trung thực đúng nghĩa gốc của lời thoại.';
 
   /// Bật/tắt tự động dịch tiêu đề & mô tả Hồng Quả bằng ML Kit
   bool get hongguoTranslateEnabled =>
@@ -631,13 +640,81 @@ class SettingsRepository {
     prefs.setDouble('hongguo_ocr_roi_h', safe.height);
   }
 
-  /// Thể loại phim ngắn Hồng Quả ưu tiên cho prompt ('auto', 'romance_daily', 'school', 'ceo_urban', 'xianxia', 'historical').
+  /// Thể loại phim ngắn Hồng Quả mặc định toàn cục (mặc định luôn là 'auto').
+  /// Khi xem từng bộ phim cụ thể, dùng `resolveHongguoGenrePresetForSeries(seriesId)` để lưu độc lập từng phim.
   String get hongguoGenrePreset =>
       HongguoPromptPresets.normalizeId(prefs.getString('hongguo_genre_preset'));
   set hongguoGenrePreset(String v) => prefs.setString(
     'hongguo_genre_preset',
     HongguoPromptPresets.normalizeId(v),
   );
+
+  static const String _hongguoSeriesGenrePresetsKey =
+      'hongguo_series_genre_presets_json';
+  static const int _maxStoredSeriesGenres = 300;
+
+  /// Map lưu chip thể loại riêng theo từng `seriesId` của phim Hồng Quả.
+  Map<String, String> get hongguoSeriesGenrePresets {
+    final raw = prefs.getString(_hongguoSeriesGenrePresetsKey);
+    if (raw == null || raw.trim().isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final result = <String, String>{};
+      decoded.forEach((key, value) {
+        final k = key?.toString().trim() ?? '';
+        final v = HongguoPromptPresets.normalizeId(value?.toString());
+        if (k.isNotEmpty && v != HongguoPromptPresets.defaultId) {
+          result[k] = v;
+        }
+      });
+      return result;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Lấy thể loại riêng đã chọn cho bộ phim (`seriesId`), trả về null nếu đang dùng Tự động ('auto').
+  String? getHongguoSeriesGenrePreset(String? seriesId) {
+    final id = seriesId?.trim() ?? '';
+    if (id.isEmpty) return null;
+    return hongguoSeriesGenrePresets[id];
+  }
+
+  bool hasHongguoSeriesGenrePreset(String? seriesId) =>
+      getHongguoSeriesGenrePreset(seriesId) != null;
+
+  /// Lưu chip thể loại chỉ cho riêng bộ phim (`seriesId`), không ảnh hưởng phim khác.
+  /// Nếu chọn 'auto' sẽ xóa mục lưu riêng của phim này để quay về Tự động.
+  void setHongguoSeriesGenrePreset(String? seriesId, String presetId) {
+    final id = seriesId?.trim() ?? '';
+    if (id.isEmpty) return;
+
+    final normalized = HongguoPromptPresets.normalizeId(presetId);
+    final updated = Map<String, String>.from(hongguoSeriesGenrePresets);
+    updated.remove(id);
+
+    if (normalized != HongguoPromptPresets.defaultId) {
+      updated[id] = normalized;
+      while (updated.length > _maxStoredSeriesGenres) {
+        updated.remove(updated.keys.first);
+      }
+    }
+
+    if (updated.isEmpty) {
+      prefs.remove(_hongguoSeriesGenrePresetsKey);
+    } else {
+      prefs.setString(_hongguoSeriesGenrePresetsKey, jsonEncode(updated));
+    }
+  }
+
+  /// Trả về chip thể loại hiệu lực cho một bộ phim Hồng Quả:
+  /// giữ đúng thể loại đã chọn riêng cho phim đó; mọi phim khác mặc định là 'auto'.
+  String resolveHongguoGenrePresetForSeries(String? seriesId) {
+    final id = seriesId?.trim() ?? '';
+    if (id.isEmpty) return HongguoPromptPresets.defaultId;
+    return getHongguoSeriesGenrePreset(id) ?? HongguoPromptPresets.defaultId;
+  }
 
   /// Kiểm tra xem phiên Hồng Quả hiện tại có dùng OCR phụ đề cứng (PP-OCRv6 Tiny / v4 Mobile) không.
   bool shouldUseHongguoOcr(String engine) {
@@ -869,8 +946,16 @@ class SettingsRepository {
       prefs.setBool('download_bilibili_video', v);
 
   /// Prompt ngữ cảnh dịch riêng dành riêng cho phim ngắn Hồng Quả
-  String get hongguoCustomPrompt =>
-      prefs.getString('hongguo_custom_prompt') ?? defaultHongguoPrompt;
+  String get hongguoCustomPrompt {
+    final stored = prefs.getString('hongguo_custom_prompt');
+    if (stored == null) return defaultHongguoPrompt;
+    final normalized = stored.replaceAll('\r\n', '\n').trim();
+    if (normalized == legacyDefaultHongguoPrompt.trim()) {
+      return defaultHongguoPrompt;
+    }
+    return stored;
+  }
+
   set hongguoCustomPrompt(String v) =>
       prefs.setString('hongguo_custom_prompt', v);
 
@@ -902,8 +987,11 @@ class SettingsRepository {
   String? getHongguoSeriesPrompt(String? seriesId) {
     final id = seriesId?.trim() ?? '';
     if (id.isEmpty) return null;
-    final val = hongguoSeriesPrompts[id]?.trim() ?? '';
-    return val.isNotEmpty ? val : null;
+    final val = hongguoSeriesPrompts[id]?.replaceAll('\r\n', '\n').trim() ?? '';
+    if (val.isEmpty || val == legacyDefaultHongguoPrompt.trim()) {
+      return null;
+    }
+    return val;
   }
 
   bool hasHongguoSeriesPrompt(String? seriesId) =>

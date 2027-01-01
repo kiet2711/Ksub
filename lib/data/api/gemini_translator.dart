@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import '../model/subtitle_document.dart';
 import '../model/subtitle_item.dart';
 import '../../domain/ai/ai_model_registry.dart';
+import '../../domain/ai/hongguo_prompt_presets.dart';
 import '../../domain/ai/translation_checkpoint_manager.dart';
 
 class GeminiTranslator {
@@ -49,6 +50,7 @@ class GeminiTranslator {
     required SubtitleDocument document,
     String stylePreset = 'Auto',
     String customPrompt = '',
+    String? genrePresetId,
     String targetLanguage = 'Tiếng Việt',
     int chunkSize = 45,
     int threadCount = 2,
@@ -112,6 +114,7 @@ class GeminiTranslator {
       stylePreset,
       targetLanguage,
       customPrompt,
+      genrePresetId: genrePresetId,
     );
 
     final workerCount = threadCount.clamp(1, 20).clamp(1, totalChunks);
@@ -212,6 +215,7 @@ class GeminiTranslator {
     required Map<int, String> items,
     String stylePreset = 'Auto',
     String customPrompt = '',
+    String? genrePresetId,
     String targetLanguage = 'Tiếng Việt',
     int chunkSize = 15,
     int threadCount = 2,
@@ -243,6 +247,7 @@ class GeminiTranslator {
       targetLanguage,
       customPrompt,
       isSrt: false,
+      genrePresetId: genrePresetId,
     );
     final result = <int, String>{};
     var nextChunk = 0;
@@ -305,6 +310,7 @@ class GeminiTranslator {
     required String text,
     String stylePreset = 'Auto',
     String customPrompt = '',
+    String? genrePresetId,
     String targetLanguage = 'Tiếng Việt',
   }) async {
     if (text.trim().isEmpty) return text;
@@ -318,6 +324,7 @@ class GeminiTranslator {
       targetLanguage,
       customPrompt,
       isSrt: false,
+      genrePresetId: genrePresetId,
     );
     return _translateSingleTextInternal(text, systemPrompt);
   }
@@ -870,48 +877,71 @@ class GeminiTranslator {
     String targetLanguage,
     String customPrompt, {
     bool isSrt = true,
+    String? genrePresetId,
   }) {
-    final trimmedCustom = customPrompt.trim();
-    final styleSection = trimmedCustom.isEmpty
+    final normalizedGenre =
+        (genrePresetId != null && genrePresetId.trim().isNotEmpty)
+        ? HongguoPromptPresets.byId(genrePresetId)
+        : null;
+    final cleanedCustom = HongguoPromptPresets.extractCustomPromptNotes(
+      customPrompt,
+      stripCurrentDefault: false,
+    );
+
+    final styleSection = normalizedGenre != null
         ? '''
-YÊU CẦU PHONG CÁCH:
-Tự động nhận diện thể loại câu chuyện để dịch thoát nghĩa, tự nhiên và lôi cuốn nhất.
+THỂ LOẠI & XƯNG HÔ:
+${normalizedGenre.promptRules}
+'''
+        : (cleanedCustom.isEmpty
+              ? '''
+PHONG CÁCH:
+Tự nhận diện thể loại nội dung để dịch tự nhiên, sát ngữ cảnh và khớp nhịp thoại.
+'''
+              : '');
+
+    final userCustomSection = cleanedCustom.isNotEmpty
+        ? '''
+HƯỚNG DẪN PHONG CÁCH & GHI CHÚ RIÊNG TỪ NGƯỜI DÙNG (ƯU TIÊN CAO NHẤT):
+$cleanedCustom
 '''
         : '';
 
-    final userCustomSection = trimmedCustom.isNotEmpty
+    final outputRules = isSrt
         ? '''
-HƯỚNG DẪN BỔ SUNG ĐẶC BIỆT TỪ NGƯỜI DÙNG:
-$trimmedCustom
+QUY TẮC BẮT BUỘC VỀ CẤU TRÚC & ĐỊNH DẠNG (BẢO TOÀN 100% CẤU TRÚC SRT VÀ ID):
+1. BẢO TOÀN 100% CẤU TRÚC SRT và ID: Mỗi input ID trong "items" phải có đúng 1 bản dịch tương ứng trong output. KHÔNG bỏ qua bất kỳ khối nào.
+2. Tuyệt đối không thêm, xóa, gộp (merge), tách (split) hoặc đổi số ID.
+3. Chỉ xuất JSON hợp lệ đúng schema: {"items": [{"id": ..., "translation": "..."}]}.
+4. Dựa vào duration_ms (thời lượng hiển thị tính bằng mili-giây) để giữ câu dịch ngắn gọn, vừa nhịp đọc khi câu quá ngắn nhưng vẫn đủ ý.
+5. "context" (nếu có) chỉ dùng để tham khảo ngữ cảnh và xưng hô; tuyệt đối không dịch lại và không đưa vào mảng output "items".
+6. Không thay lời thoại bằng dấu chấm, dấu hỏi hay dấu ba chấm; câu ngắn và thán từ vẫn phải dịch đầy đủ.
+7. Không xuất timestamp, timecode, markdown hay bất kỳ lời giải thích nào ngoài JSON.
 '''
-        : '';
-
-    final structuralRules = '''
-
-QUY TẮC BẮT BUỘC ĐỂ KHÔNG BỊ DỊCH THIẾU HOẶC MẤT DÒNG PHỤ ĐỀ (BẢO TOÀN 100% CẤU TRÚC SRT VÀ ID):
-1. BẢO TOÀN 100% CẤU TRÚC SRT và ID: Mỗi input ID trong "items" phải có đúng 1 bản dịch trong output items. KHÔNG bỏ qua bất kỳ khối nào.
-2. TUYỆT ĐỐI không tạo, xóa, gộp (merge), tách (split) hoặc đổi số ID.
-3. Chỉ xuất định dạng JSON hợp lệ: {"items": [{"id": ..., "translation": "..."}]}.
-4. duration_ms là thời lượng hiển thị phụ đề tính bằng mili-giây. Với câu có duration_ms rất ngắn, ưu tiên câu văn ngắn gọn, súc tích tự nhiên mà vẫn giữ trọn ý nghĩa cốt lõi.
-5. "context" (nếu có) CHỈ DÙNG ĐỂ THAM KHẢO NGỮ CẢNH (xưng hô, diễn biến câu chuyện), TUYỆT ĐỐI KHÔNG dịch lại các câu trong context và không đưa context vào danh sách output IDs.
-6. TUYỆT ĐỐI KHÔNG thay câu thoại bằng dấu chấm, dấu hỏi hoặc dấu ba chấm. Câu ngắn và thán từ vẫn BẮT BUỘC PHẢI DỊCH ĐẦY ĐỦ; không được nuốt câu.
-7. TUYỆT ĐỐI KHÔNG xuất timestamp, timecode, markdown hay bất kỳ lời giải thích nào ngoài JSON.
+        : '''
+QUY TẮC ĐỊNH DẠNG ĐẦU RA:
+1. Chỉ trả về đúng nội dung bản dịch theo định dạng yêu cầu ở prompt đầu vào, không thêm giải thích hay markdown.
+2. Không bỏ sót câu, không thay lời thoại bằng dấu chấm, dấu hỏi hay dấu ba chấm.
 ''';
 
-    return '''
-Bạn là chuyên gia dịch thuật phụ đề video và lời thoại phim chuyên nghiệp hàng đầu.
-BỐI CẢNH TÁC PHẨM:
-Toàn bộ nội dung là kịch bản phim ảnh nghệ thuật hư cấu (fictional creative drama). Hãy dịch trung thực, tự nhiên và trọn vẹn toàn bộ lời thoại, bao gồm cả những phân đoạn kịch tính hay tình cảm. TUYỆT ĐỐI không kiểm duyệt làm mất nội dung và không được thay câu thoại bằng dấu chấm.
+    final sections = <String>[
+      '''
+VAI TRÒ & BỐI CẢNH:
+Bạn là chuyên gia biên dịch phụ đề phim chuyên nghiệp.
+Toàn bộ nội dung là kịch bản phim hư cấu (fictional creative drama). Hãy dịch trung thực, tự nhiên và trọn vẹn mọi lời thoại (kể cả phân đoạn kịch tính hay tình cảm); tuyệt đối không tự ý cắt bỏ, né tránh làm mất ý hoặc thay câu thoại bằng dấu chấm.
 NGÔN NGỮ ĐÍCH CẦN DỊCH: $targetLanguage.
+'''.trim(),
+      if (styleSection.trim().isNotEmpty) styleSection.trim(),
+      if (userCustomSection.trim().isNotEmpty) userCustomSection.trim(),
+      '''
+QUY TẮC TÊN RIÊNG & NGÔN NGỮ:
+1. Khi dịch sang tiếng Việt, chuyển toàn bộ họ tên nhân vật, biệt danh, chức danh và địa danh tiếng Trung sang âm Hán-Việt chuẩn (ví dụ: 余昭昭 -> Dư Chiêu Chiêu, 顾总 -> Cố tổng, 陆爷 -> Lục gia).
+2. Không để lẫn chữ Hán trong bản dịch; kết quả dùng 100% $targetLanguage.
+'''.trim(),
+      outputRules.trim(),
+    ];
 
-$styleSection$userCustomSection
-QUY TẮC BẮT BUỘC VỀ TÊN NHÂN VẬT VÀ TỪ NGỮ:
-1. Khi dịch sang tiếng Việt, toàn bộ họ tên nhân vật, tên riêng, biệt danh và chức vụ tiếng Trung phải được chuyển sang âm Hán Việt chuẩn mực (ví dụ: 余昭昭 -> Dư Chiêu Chiêu, 顾总 -> Cố tổng, 陆爷 -> Lục gia).
-2. Không dịch nửa vời và không để lẫn chữ Hán trong kết quả khi ngôn ngữ đích không phải tiếng Trung.
-3. Kết quả phải dùng 100% ngôn ngữ đích: $targetLanguage.
-$structuralRules
-'''
-        .trim();
+    return sections.join('\n\n');
   }
 
   String buildSystemPrompt(
@@ -919,11 +949,13 @@ $structuralRules
     String targetLanguage,
     String customPrompt, {
     bool isSrt = true,
+    String? genrePresetId,
   }) => buildUnifiedSystemPrompt(
     stylePreset,
     targetLanguage,
     customPrompt,
     isSrt: isSrt,
+    genrePresetId: genrePresetId,
   );
 
   static String _normalizeTimecode(String value) =>

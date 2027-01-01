@@ -318,7 +318,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     bool useGeminiDirectAudio = false;
     bool useHongguoOcr = false;
     bool useTinyAsrLocal = false;
-    String hongguoGenrePreset = 'auto';
+    String? hongguoGenrePreset;
     var effectiveSourceLang = _settings.defaultSourceLanguage;
 
     if (isBilibili) {
@@ -343,7 +343,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           !useHongguoOcr &&
           !useTinyAsrLocal &&
           _settings.shouldUseHongguoGeminiDirectAudio(translationEngine);
-      hongguoGenrePreset = _settings.hongguoGenrePreset;
+      hongguoGenrePreset = _settings.resolveHongguoGenrePresetForSeries(
+        widget.dramaDetail?.seriesId,
+      );
       if (useHongguoOcr) {
         effectiveSourceLang = _settings.hongguoOcrSourceLanguageCode;
       }
@@ -1787,7 +1789,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       tooltip: 'Cài đặt Hồng Quả',
                       onPressed: () {
                         Navigator.pop(ctx);
-                        HongguoSettingsSheet.show(context);
+                        HongguoSettingsSheet.show(
+                          context,
+                          seriesId: widget.dramaDetail?.seriesId,
+                          seriesTitle: widget.dramaDetail?.title,
+                        );
                       },
                     ),
                     Container(
@@ -7962,8 +7968,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                 icon: Icons.settings_rounded,
                                 iconColor: Colors.white70,
                                 tooltip: 'Cài đặt dịch & xem Hồng Quả',
-                                onPressed: () =>
-                                    HongguoSettingsSheet.show(context),
+                                onPressed: () => HongguoSettingsSheet.show(
+                                  context,
+                                  seriesId: widget.dramaDetail?.seriesId,
+                                  seriesTitle: widget.dramaDetail?.title,
+                                ),
                               ),
                               ValueListenableBuilder<List<WatchLaterItem>>(
                                 valueListenable:

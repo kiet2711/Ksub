@@ -13,6 +13,7 @@ import '../../data/model/subtitle_document.dart';
 import '../../data/model/subtitle_item.dart';
 import '../../data/repository/settings_repository.dart';
 import '../ai/ai_model_registry.dart';
+import '../ai/hongguo_prompt_presets.dart';
 import '../ai/smart_ai_translator.dart';
 import '../ai/smart_stt_orchestrator.dart';
 import '../ai/translation_checkpoint_manager.dart';
@@ -37,7 +38,7 @@ class SubtitlingPipeline {
   final bool useGeminiDirectAudio;
   final bool useHongguoOcr;
   final bool useTinyAsrLocal;
-  final String hongguoGenrePreset;
+  final String? hongguoGenrePreset;
   final GeminiAudioSrtClient? geminiAudioClient;
   final HongguoOcrService? ocrService;
   final TinyAsrSttService? tinyAsrService;
@@ -62,7 +63,7 @@ class SubtitlingPipeline {
     this.useGeminiDirectAudio = false,
     this.useHongguoOcr = false,
     this.useTinyAsrLocal = false,
-    this.hongguoGenrePreset = 'auto',
+    this.hongguoGenrePreset,
     this.geminiAudioClient,
     this.ocrService,
     this.tinyAsrService,
@@ -665,7 +666,7 @@ class SubtitlingPipeline {
         final directDoc = await directClient.transcribeAndTranslate(
           audioFile: directAudioFile,
           totalDurationMs: totalDurationMs,
-          genrePresetId: hongguoGenrePreset,
+          genrePresetId: hongguoGenrePreset ?? HongguoPromptPresets.defaultId,
           customPrompt: customPrompt,
           targetLanguage: resolvedTargetLang,
           isCancelled: () => _isCancelled,
@@ -1017,6 +1018,7 @@ class SubtitlingPipeline {
           document: fullDoc,
           stylePreset: stylePreset,
           customPrompt: customPrompt,
+          genrePresetId: hongguoGenrePreset,
           targetLanguage: targetLanguage,
           chunkSize: effectiveBatchSize,
           threadCount: effectiveThreadCount,

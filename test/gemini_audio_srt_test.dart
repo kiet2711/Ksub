@@ -118,10 +118,18 @@ void main() {
           'romance_daily',
           'school',
           'ceo_urban',
+          'awakening',
           'xianxia',
           'historical',
         ]),
       );
+
+      final awakeningPrompt = HongguoPromptPresets.buildDirectAudioSystemPrompt(
+        genrePresetId: 'awakening',
+        targetLanguage: 'Tiếng Việt',
+      );
+      expect(awakeningPrompt, contains('Dị năng'));
+      expect(awakeningPrompt, contains('KHÔNG dùng xưng hô cổ trang hay tu tiên'));
 
       final schoolPrompt = HongguoPromptPresets.buildDirectAudioSystemPrompt(
         genrePresetId: 'school',
@@ -142,6 +150,21 @@ void main() {
           );
       expect(customSeriesPrompt, contains('Tu tiên'));
       expect(customSeriesPrompt, contains('Sư tôn gọi là Thẩm Thanh Thu'));
+      expect(customSeriesPrompt, contains('fictional creative drama'));
+
+      // Người dùng viết nối tiếp vào cuối prompt mặc định -> chỉ chèn đúng phần viết thêm, không lặp mặc định
+      final appendedPrompt = HongguoPromptPresets.buildDirectAudioSystemPrompt(
+        genrePresetId: 'romance_daily',
+        targetLanguage: 'Tiếng Việt',
+        customPrompt:
+            '${SettingsRepository.defaultHongguoPrompt}\n- Nữ chính tên Lâm Vãn.',
+      );
+      expect(appendedPrompt, contains('GHI CHÚ RIÊNG TỪ NGƯỜI DÙNG'));
+      expect(appendedPrompt, contains('- Nữ chính tên Lâm Vãn.'));
+      expect(
+        'Văn phong phim ngắn:'.allMatches(appendedPrompt).length,
+        1,
+      );
     });
   });
 

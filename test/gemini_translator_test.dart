@@ -1,6 +1,7 @@
 import 'package:ksub/data/api/gemini_translator.dart';
 import 'package:ksub/data/model/subtitle_document.dart';
 import 'package:ksub/data/model/subtitle_item.dart';
+import 'package:ksub/data/repository/settings_repository.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -19,6 +20,32 @@ void main() {
       expect(prompt, contains('Dùng cách xưng hô anh/em.'));
       expect(prompt, contains('BẢO TOÀN 100% CẤU TRÚC SRT'));
       expect(prompt, contains('KHÔNG bỏ qua bất kỳ khối nào'));
+    });
+
+    test('applies Hongguo genre preset for text translation, strips legacy boilerplate, and respects isSrt=false', () {
+      final translator = GeminiTranslator(apiKeys: const ['test-key']);
+
+      final hongguoPrompt = translator.buildSystemPrompt(
+        'Auto',
+        'vi-VN',
+        '${SettingsRepository.legacyDefaultHongguoPrompt}\n- Nam chính tên Diệp Phàm.',
+        genrePresetId: 'school',
+      );
+
+      expect(hongguoPrompt, contains('THỂ LOẠI & XƯNG HÔ:'));
+      expect(hongguoPrompt, contains('Học đường'));
+      expect(hongguoPrompt, contains('Nam chính tên Diệp Phàm.'));
+      expect(hongguoPrompt, isNot(contains('chỉ trả về nội dung bản dịch tiếng Việt')));
+      expect(hongguoPrompt, isNot(contains('trọng sinh')));
+
+      final singleLinePrompt = translator.buildSystemPrompt(
+        'Auto',
+        'vi-VN',
+        'Giữ tên Lục Cẩn.',
+        isSrt: false,
+      );
+      expect(singleLinePrompt, contains('Giữ tên Lục Cẩn.'));
+      expect(singleLinePrompt, isNot(contains('{"items"')));
     });
 
     test('preserves the requested model id', () {

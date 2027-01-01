@@ -229,6 +229,7 @@ class SmartAiTranslator {
     required SubtitleDocument document,
     String stylePreset = 'Auto',
     String customPrompt = '',
+    String? genrePresetId,
     String targetLanguage = 'vi-VN',
     int chunkSize = 45,
     int threadCount = 3,
@@ -341,6 +342,7 @@ class SmartAiTranslator {
             contextItems: contextItems,
             stylePreset: stylePreset,
             customPrompt: customPrompt,
+            genrePresetId: genrePresetId,
             targetLanguage: targetLanguage,
             workerId: workerId,
             isCancelled: isCancelled,
@@ -399,6 +401,7 @@ class SmartAiTranslator {
     required Map<int, String> items,
     String stylePreset = 'Auto',
     String customPrompt = '',
+    String? genrePresetId,
     String targetLanguage = 'vi-VN',
     int chunkSize = 15,
     int threadCount = 2,
@@ -423,6 +426,7 @@ class SmartAiTranslator {
       document: doc,
       stylePreset: stylePreset,
       customPrompt: customPrompt,
+      genrePresetId: genrePresetId,
       targetLanguage: targetLanguage,
       chunkSize: chunkSize,
       threadCount: threadCount,
@@ -442,6 +446,7 @@ class SmartAiTranslator {
     required String text,
     String stylePreset = 'Auto',
     String customPrompt = '',
+    String? genrePresetId,
     String targetLanguage = 'vi-VN',
     bool Function()? isCancelled,
   }) async {
@@ -457,6 +462,7 @@ class SmartAiTranslator {
       document: doc,
       stylePreset: stylePreset,
       customPrompt: customPrompt,
+      genrePresetId: genrePresetId,
       targetLanguage: targetLanguage,
       chunkSize: 1,
       threadCount: 1,
@@ -476,6 +482,7 @@ class SmartAiTranslator {
     List<SubtitleItem>? contextItems,
     required String stylePreset,
     required String customPrompt,
+    String? genrePresetId,
     required String targetLanguage,
     required int workerId,
     bool Function()? isCancelled,
@@ -538,6 +545,7 @@ class SmartAiTranslator {
               contextItems: contextItems,
               stylePreset: stylePreset,
               customPrompt: customPrompt,
+              genrePresetId: genrePresetId,
               targetLanguage: targetLanguage,
             );
 
@@ -674,6 +682,7 @@ class SmartAiTranslator {
     List<SubtitleItem>? contextItems,
     required String stylePreset,
     required String customPrompt,
+    String? genrePresetId,
     required String targetLanguage,
   }) async {
     final payloadJson = GeminiTranslator.buildBatchPayload(
@@ -681,16 +690,13 @@ class SmartAiTranslator {
       contextItems: contextItems,
     );
     final unifiedUserPrompt =
-        '''
-[NỘI DUNG BẮT BUỘC DỊCH SANG $targetLanguage 100% CÁC KHỐI PHỤ ĐỀ DƯỚI ĐÂY. PHIÊN ÂM TẤT CẢ HỌ TÊN NHÂN VẬT SANG HÁN VIỆT KHI NGÔN NGỮ ĐÍCH LÀ TIẾNG VIỆT. TUYỆT ĐỐI KHÔNG ĐỂ SÓT CÂU]:
-
-$payloadJson
-''';
+        'Dịch toàn bộ các mục trong "items" sang $targetLanguage theo đúng JSON schema:\n\n$payloadJson';
 
     final systemPrompt = _geminiTranslator.buildSystemPrompt(
       stylePreset,
       targetLanguage,
       customPrompt,
+      genrePresetId: genrePresetId,
     );
     return await _geminiTranslator.callGeminiRestApi(
       unifiedUserPrompt,

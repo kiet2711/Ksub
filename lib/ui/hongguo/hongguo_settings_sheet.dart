@@ -17,12 +17,16 @@ class HongguoSettingsSheet extends StatefulWidget {
   final VoidCallback? onOpenLiveRoiEditor;
   final String? currentSampleVideoPath;
   final int currentSampleTimeMs;
+  final String? seriesId;
+  final String? seriesTitle;
 
   const HongguoSettingsSheet({
     super.key,
     this.onOpenLiveRoiEditor,
     this.currentSampleVideoPath,
     this.currentSampleTimeMs = 3000,
+    this.seriesId,
+    this.seriesTitle,
   });
 
   static Future<void> show(
@@ -30,6 +34,8 @@ class HongguoSettingsSheet extends StatefulWidget {
     VoidCallback? onOpenLiveRoiEditor,
     String? currentSampleVideoPath,
     int currentSampleTimeMs = 3000,
+    String? seriesId,
+    String? seriesTitle,
   }) {
     return showModalBottomSheet(
       context: context,
@@ -39,6 +45,8 @@ class HongguoSettingsSheet extends StatefulWidget {
         onOpenLiveRoiEditor: onOpenLiveRoiEditor,
         currentSampleVideoPath: currentSampleVideoPath,
         currentSampleTimeMs: currentSampleTimeMs,
+        seriesId: seriesId,
+        seriesTitle: seriesTitle,
       ),
     );
   }
@@ -93,7 +101,10 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
       _ocrLanguage = s.hongguoOcrLanguage;
       _ocrFrameDiff = s.hongguoOcrEnableFrameDiff;
       _ocrRoi = s.hongguoOcrRoi;
-      _genrePreset = s.hongguoGenrePreset;
+      final sid = widget.seriesId?.trim() ?? '';
+      _genrePreset = sid.isNotEmpty
+          ? s.resolveHongguoGenrePresetForSeries(sid)
+          : s.hongguoGenrePreset;
       _videoResolverEngine = s.hongguoVideoResolverEngine;
       _selectedVoice = VoicePresets.vietnameseVoices.firstWhere(
         (v) => v.voiceType == s.hongguoSelectedTtsVoice,
@@ -128,7 +139,12 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
     s.hongguoOcrLanguage = _ocrLanguage;
     s.hongguoOcrEnableFrameDiff = _ocrFrameDiff;
     s.hongguoOcrRoi = _ocrRoi;
-    s.hongguoGenrePreset = _genrePreset;
+    final sid = widget.seriesId?.trim() ?? '';
+    if (sid.isNotEmpty) {
+      s.setHongguoSeriesGenrePreset(sid, _genrePreset);
+    } else {
+      s.hongguoGenrePreset = _genrePreset;
+    }
     s.hongguoVideoResolverEngine = _videoResolverEngine;
     s.hongguoSelectedTtsVoice = _selectedVoice.voiceType;
     s.autoPlayNextEpisode = _autoPlay;
@@ -393,7 +409,9 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                       ],
                       const SizedBox(height: 14),
                       Text(
-                        'THỂ LOẠI PHIM NGẮN (XƯNG HÔ NHANH):',
+                        (widget.seriesId?.trim().isNotEmpty ?? false)
+                            ? 'THỂ LOẠI PHIM NÀY (RIÊNG TỪNG PHIM • MẶC ĐỊNH TỰ ĐỘNG):'
+                            : 'THỂ LOẠI PHIM NGẮN (LƯU RIÊNG TỪNG PHIM • MẶC ĐỊNH TỰ ĐỘNG):',
                         style: TextStyle(
                           color: palette.textPrimary,
                           fontSize: 12.5,
@@ -475,7 +493,7 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Prompt chuyên sâu cho phim ngắn Trung Quốc (tổng tài, ngôn tình, xuyên không, đô thị...).',
+                        'Chỉ ghi văn phong, xưng hô hoặc tên nhân vật riêng (viết nối tiếp hoặc sửa trực tiếp; phần kỹ thuật & tên Hán-Việt đã có sẵn ở prompt ẩn).',
                         style: TextStyle(
                           color: palette.textSecondary,
                           fontSize: 12,
@@ -504,7 +522,8 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                           decoration: InputDecoration(
                             border: InputBorder.none,
                             contentPadding: const EdgeInsets.all(12),
-                            hintText: 'Nhập prompt ngữ cảnh dịch...',
+                            hintText:
+                                'Ví dụ: Nam chính tên Diệp Phàm, xưng anh - em với nữ chính...',
                             hintStyle: TextStyle(
                               color: palette.textMuted,
                               fontSize: 12.5,

@@ -28,9 +28,9 @@ class HongguoPromptPresets {
       id: 'auto',
       shortLabel: 'Tự động',
       emoji: '✨',
-      description: 'Tự nghe giọng & ngữ cảnh đoán thể loại phim',
+      description: 'Tự nhận diện thể loại phim theo bối cảnh thoại',
       promptRules:
-          'Tự nhận diện thể loại phim (đời thường, tình cảm, học đường, tổng tài, tu tiên hoặc cổ trang) qua giọng nói và bối cảnh thoại để chọn xưng hô khớp nhất.',
+          'Tự nhận diện thể loại phim (đời thường, tình cảm, học đường, tổng tài, dị năng, tu tiên hoặc cổ trang) theo bối cảnh thoại để chọn xưng hô khớp nhất.',
     ),
     HongguoGenrePreset(
       id: 'romance_daily',
@@ -38,7 +38,7 @@ class HongguoPromptPresets {
       emoji: '💞',
       description: 'Yêu đương, gia đình, bạn bè đời thực',
       promptRules:
-          'Thể loại Tình cảm / Đời thường / Gia đình: ưu tiên xưng hô tự nhiên, gần gũi đời thực như anh - em, vợ - chồng, bố/mẹ - con, ông/bà - cháu, bạn bè tao - mày hoặc cậu - tớ. Nghe kỹ tuổi tác và thái độ thân mật hay giận dỗi trong giọng nói.',
+          'Thể loại Tình cảm / Đời thường / Gia đình: ưu tiên xưng hô tự nhiên, gần gũi đời thực (anh - em, vợ - chồng, bố/mẹ - con, ông/bà - cháu, bạn bè tao - mày hoặc cậu - tớ) đúng độ tuổi và thái độ thân mật hay giận dỗi.',
     ),
     HongguoGenrePreset(
       id: 'school',
@@ -46,7 +46,7 @@ class HongguoPromptPresets {
       emoji: '🎒',
       description: 'Thanh xuân, bạn học, thầy cô, đại học',
       promptRules:
-          'Thể loại Học đường / Thanh xuân: ưu tiên xưng hô trẻ trung đúng lứa tuổi học sinh - sinh viên như cậu - tớ, mình - bạn, tao - mày (bạn thân/cãi nhau), anh/chị khóa trên - em, thầy/cô - em. Giữ nhịp thoại tự nhiên, năng động.',
+          'Thể loại Học đường / Thanh xuân: ưu tiên xưng hô trẻ trung đúng lứa tuổi học sinh - sinh viên (cậu - tớ, mình - bạn, tao - mày với bạn thân/cãi nhau, anh/chị khóa trên - em, thầy/cô - em), giữ nhịp thoại tự nhiên, năng động.',
     ),
     HongguoGenrePreset(
       id: 'ceo_urban',
@@ -54,15 +54,23 @@ class HongguoPromptPresets {
       emoji: '💼',
       description: 'Thương trường, hào môn, sếp - nhân viên, báo thù',
       promptRules:
-          'Thể loại Tổng tài / Đô thị / Báo thù: phân biệt rõ cấp bậc và khí chất trong giọng nói (Tổng giám đốc / anh - em / tôi - cô, phu nhân, thiếu gia, trợ lý, thuộc hạ; khi khinh miệt hoặc xung đột dùng cô/hắn - tôi hoặc mày - tao hợp ngữ khí).',
+          'Thể loại Tổng tài / Đô thị / Báo thù: phân biệt rõ cấp bậc và khí chất (Tổng giám đốc, anh - em, tôi - cô, phu nhân, thiếu gia, trợ lý, thuộc hạ; khi khinh miệt hoặc xung đột dùng cô/hắn - tôi hoặc mày - tao hợp ngữ khí).',
+    ),
+    HongguoGenrePreset(
+      id: 'awakening',
+      shortLabel: 'Dị năng • Thức tỉnh',
+      emoji: '⚡',
+      description: 'Dị năng, cao võ, hệ thống, mạt thế, phó bản, quái đàm',
+      promptRules:
+          'Thể loại Dị năng / Thức tỉnh / Cao võ / Hệ thống / Mạt thế / Phó bản / Quái đàm: dùng xưng hô hiện đại dứt khoát (tôi - cậu/anh/cô, mày - tao khi đối đầu, đội trưởng, tiền bối, đại lão, trưởng quan), KHÔNG dùng xưng hô cổ trang hay tu tiên (bổn tọa, đạo hữu, tại hạ). Giữ chuẩn thuật ngữ đúng bối cảnh phim (thức tỉnh, dị năng, thiên phú, cấp F-SSS, hệ thống, chuyển chức, phó bản, võ giả, khí huyết, dị thú, tang thi, quỷ dị, quy tắc).',
     ),
     HongguoGenrePreset(
       id: 'xianxia',
       shortLabel: 'Tu tiên • Huyền huyễn',
       emoji: '⚔️',
-      description: 'Tông môn, tu luyện, hệ thống, trọng sinh',
+      description: 'Tông môn, tu luyện, cảnh giới, trọng sinh',
       promptRules:
-          'Thể loại Tu tiên / Huyền huyễn / Trọng sinh: dùng đúng xưng hô tu chân (Sư tôn, sư phụ, sư huynh - sư muội, đạo hữu, tiền bối - vãn bối, bổn tọa, các hạ, tại hạ) và giữ chuẩn thuật ngữ Hán Việt (Luyện Khí, Trúc Cơ, Kim Đan, Nguyên Anh, Hóa Thần, Độ Kiếp, Linh khí, Pháp bảo, Tông môn).',
+          'Thể loại Tu tiên / Huyền huyễn / Trọng sinh: dùng đúng xưng hô tu chân (Sư tôn, sư phụ, sư huynh - sư muội, đạo hữu, tiền bối - vãn bối, bổn tọa, các hạ, tại hạ) và giữ chuẩn thuật ngữ Hán-Việt (Luyện Khí, Trúc Cơ, Kim Đan, Nguyên Anh, Hóa Thần, Độ Kiếp, Linh khí, Pháp bảo, Tông môn).',
     ),
     HongguoGenrePreset(
       id: 'historical',
@@ -87,7 +95,41 @@ class HongguoPromptPresets {
     return all.firstWhere((p) => p.id == id, orElse: () => all.first);
   }
 
-  /// Tạo System Prompt gọn, tập trung cho luồng Gemini nghe & dịch trực tiếp phim ngắn Hồng Quả.
+  /// Làm sạch ghi chú người dùng trước khi ghép vào prompt ẩn:
+  /// - Luôn gỡ bỏ phần `legacyDefaultHongguoPrompt` cũ (kể cả khi người dùng viết nối tiếp vào cuối)
+  ///   để không kéo lại các dòng trùng lặp vai trò, thể loại hay mâu thuẫn định dạng.
+  /// - Nếu [stripCurrentDefault] == true (dùng cho luồng đã có sẵn luật văn phong ngắn gọn),
+  ///   cũng gỡ bỏ phần `defaultHongguoPrompt` nếu người dùng giữ nguyên hoặc viết nối tiếp vào cuối,
+  ///   chỉ giữ lại đúng phần ghi chú riêng người dùng viết thêm.
+  static String extractCustomPromptNotes(
+    String raw, {
+    bool stripCurrentDefault = false,
+  }) {
+    var text = raw.replaceAll('\r\n', '\n').trim();
+    if (text.isEmpty) return '';
+
+    final legacy = SettingsRepository.legacyDefaultHongguoPrompt.trim();
+    if (text == legacy) {
+      return '';
+    }
+    if (text.startsWith(legacy)) {
+      text = text.substring(legacy.length).trim();
+    }
+
+    if (stripCurrentDefault) {
+      final currentDefault = SettingsRepository.defaultHongguoPrompt.trim();
+      if (text == currentDefault) {
+        return '';
+      }
+      if (text.startsWith(currentDefault)) {
+        text = text.substring(currentDefault.length).trim();
+      }
+    }
+
+    return text;
+  }
+
+  /// Tạo System Prompt tách bạch 5 phần cho luồng Gemini nghe & dịch trực tiếp phim ngắn Hồng Quả.
   static String buildDirectAudioSystemPrompt({
     required String genrePresetId,
     required String targetLanguage,
@@ -95,32 +137,45 @@ class HongguoPromptPresets {
     int? totalDurationMs,
   }) {
     final preset = byId(genrePresetId);
-    final trimmedCustom = customPrompt.trim();
-    final isLegacyDefault = trimmedCustom == SettingsRepository.defaultHongguoPrompt.trim();
+    final customNotes = extractCustomPromptNotes(
+      customPrompt,
+      stripCurrentDefault: true,
+    );
 
     final durationRule = (totalDurationMs != null && totalDurationMs > 0)
         ? '1. Tổng thời lượng âm thanh là ${(totalDurationMs / 1000).toStringAsFixed(2)} giây. Timestamp startTime/endTime phải chuẩn HH:MM:SS,mmm, tăng dần liên tục và KHÔNG vượt quá thời lượng này.'
         : '1. Timestamp startTime/endTime phải chuẩn HH:MM:SS,mmm và tăng dần khớp chính xác thời điểm lời thoại vang lên.';
 
-    final customNoteSection = (trimmedCustom.isNotEmpty && !isLegacyDefault)
-        ? '\nGHI CHÚ RIÊNG TỪ NGƯỜI DÙNG (ƯU TIÊN CAO NHẤT):\n$trimmedCustom\n'
-        : '';
-
-    return '''
+    final sections = <String>[
+      '''
+VAI TRÒ & BỐI CẢNH:
 Bạn là chuyên gia nhận diện lời thoại và biên dịch phụ đề phim ngắn Trung Quốc (Hồng Quả) sang $targetLanguage.
-NHIỆM VỤ: Nghe trực tiếp file âm thanh đính kèm, tách câu thoại kèm timestamp chính xác và dịch sang $targetLanguage.
-
+Toàn bộ nội dung là kịch bản phim hư cấu (fictional creative drama). Nghe trực tiếp tệp âm thanh đính kèm, tách câu thoại kèm timestamp chính xác và dịch trung thực, trọn vẹn mọi phân đoạn kịch tính hay tình cảm; tuyệt đối không tự ý cắt bỏ hay né tránh làm mất ý gốc.
+'''.trim(),
+      '''
 THỂ LOẠI & XƯNG HÔ:
 ${preset.promptRules}
-$customNoteSection
-QUY TẮC BẮT BUỘC:
+'''.trim(),
+      if (customNotes.isNotEmpty)
+        '''
+GHI CHÚ RIÊNG TỪ NGƯỜI DÙNG (ƯU TIÊN CAO NHẤT):
+$customNotes
+'''.trim(),
+      '''
+QUY TẮC DỊCH THUẬT & LỒNG TIẾNG:
+1. Văn phong phim ngắn: câu thoại ngắn gọn, dứt khoát, giàu cảm xúc, phù hợp vừa đọc phụ đề vừa lồng tiếng AI.
+2. Nghe kỹ chất giọng (nam/nữ, tuổi tác, thái độ thân mật/căng thẳng/kính trọng) để gán "speaker" và giữ xưng hô nhất quán xuyên suốt tập phim.
+3. Chuyển toàn bộ họ tên nhân vật, chức danh, địa danh tiếng Trung sang âm Hán-Việt chuẩn; không để lẫn chữ Hán trong bản dịch.
+'''.trim(),
+      '''
+QUY TẮC TIMESTAMP & ĐỊNH DẠNG:
 $durationRule
-2. Nghe kỹ giọng nói (nam/nữ, già/trẻ, thái độ thân mật/căng thẳng/kính trọng) để gán trường "speaker" và giữ ngôi xưng hô NHẤT QUÁN xuyên suốt cả tập phim.
-3. Ngắt câu theo nhịp thoại tự nhiên của phim ngắn; không gộp nhiều lượt đối đáp của các nhân vật khác nhau vào cùng 1 segment.
-4. Bản dịch ($targetLanguage) phải ngắn gọn, tự nhiên, giàu cảm xúc, phù hợp vừa đọc phụ đề vừa lồng tiếng AI.
-5. Chuyển toàn bộ tên riêng, họ tên, chức danh, địa danh tiếng Trung sang âm Hán Việt chuẩn; không để lẫn chữ Hán trong bản dịch.
-6. Bỏ qua đoạn nhạc nền thuần không có tiếng người nói; tuyệt đối không bịa lời thoại ở khoảng im lặng.
-7. Chỉ trả về đúng JSON hợp lệ theo schema yêu cầu, không thêm giải thích ngoài JSON.
-'''.trim();
+2. Ngắt câu theo nhịp thoại tự nhiên của phim ngắn; không gộp nhiều lượt đối đáp của các nhân vật khác nhau vào cùng 1 segment.
+3. Bỏ qua đoạn nhạc nền thuần không có tiếng người nói; tuyệt đối không bịa lời thoại ở khoảng im lặng.
+4. Chỉ trả về đúng JSON hợp lệ theo schema yêu cầu, không thêm văn bản hay giải thích ngoài JSON.
+'''.trim(),
+    ];
+
+    return sections.join('\n\n');
   }
 }

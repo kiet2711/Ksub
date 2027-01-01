@@ -364,6 +364,34 @@ void main() {
         settings.resolveHongguoPromptForSeries('drama-1'),
         SettingsRepository.defaultHongguoPrompt,
       );
+
+      // Kiểm tra chip thể loại lưu riêng cho từng phim (chọn Tu tiên cho drama-1 -> drama-2 vẫn là auto)
+      final xianxiaChip = find.byKey(const Key('feed_genre_chip_xianxia'));
+      await tester.ensureVisible(xianxiaChip);
+      await tester.pumpAndSettle();
+      await tester.tap(xianxiaChip);
+      await tester.pumpAndSettle();
+      expect(
+        settings.resolveHongguoGenrePresetForSeries('drama-1'),
+        'xianxia',
+      );
+      expect(
+        settings.resolveHongguoGenrePresetForSeries('drama-2'),
+        'auto',
+      );
+      expect(settings.hongguoGenrePreset, 'auto');
+
+      // Đặt lại về Tự động -> xóa lưu riêng của drama-1
+      final autoChip = find.byKey(const Key('feed_genre_chip_auto'));
+      await tester.ensureVisible(autoChip);
+      await tester.pumpAndSettle();
+      await tester.tap(autoChip);
+      await tester.pumpAndSettle();
+      expect(settings.hasHongguoSeriesGenrePreset('drama-1'), isFalse);
+      expect(
+        settings.resolveHongguoGenrePresetForSeries('drama-1'),
+        'auto',
+      );
     },
   );
 

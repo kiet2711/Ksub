@@ -4750,7 +4750,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         ? 'Riêng phim này: $effectivePrompt'
         : 'Đang dùng prompt mặc định • Chạm để sửa cho phim này';
 
-    final activeGenre = quickSettings.hongguoGenrePreset;
+    final activeGenre = seriesId.isNotEmpty
+        ? quickSettings.resolveHongguoGenrePresetForSeries(seriesId)
+        : HongguoPromptPresets.defaultId;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -4766,7 +4768,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
                     HapticFeedback.selectionClick();
-                    quickSettings.hongguoGenrePreset = preset.id;
+                    if (seriesId.isNotEmpty) {
+                      quickSettings.setHongguoSeriesGenrePreset(
+                        seriesId,
+                        preset.id,
+                      );
+                    }
                     if (mounted) setState(() {});
                     onChanged();
                   },
@@ -8351,7 +8358,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         useGeminiDirectAudio: useDirectAudio,
         useHongguoOcr: useOcr,
         useTinyAsrLocal: useTinyAsr,
-        hongguoGenrePreset: settings.hongguoGenrePreset,
+        hongguoGenrePreset: settings.resolveHongguoGenrePresetForSeries(
+          itemToProcess.detail.seriesId,
+        ),
       );
 
       final doc = await pipeline.execute(
@@ -9339,7 +9348,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         useGeminiDirectAudio: useDirectAudio,
         useHongguoOcr: useOcr,
         useTinyAsrLocal: useTinyAsr,
-        hongguoGenrePreset: settings.hongguoGenrePreset,
+        hongguoGenrePreset: settings.resolveHongguoGenrePresetForSeries(
+          seriesId,
+        ),
       );
 
       final sub = pipeline.progressStream.listen((prog) {
