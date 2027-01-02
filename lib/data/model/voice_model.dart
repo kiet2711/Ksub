@@ -1917,7 +1917,7 @@ class VoicePresets {
   ];
 
   static final VoiceItem defaultVoice = staticVietnameseVoices.firstWhere(
-    (v) => v.voiceType == 'BV074_streaming_dsp',
+    (v) => v.voiceType == 'BV074_streaming',
     orElse: () => staticVietnameseVoices[0],
   );
 }

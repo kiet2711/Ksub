@@ -4742,7 +4742,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
         seriesId.isNotEmpty && quickSettings.hasHongguoSeriesPrompt(seriesId);
     final outerPrompt = quickSettings.hongguoCustomPrompt.trim().isNotEmpty
         ? quickSettings.hongguoCustomPrompt
-        : SettingsRepository.defaultHongguoPrompt;
+        : HongguoPromptPresets.defaultPrompt;
     final effectivePrompt = seriesId.isNotEmpty
         ? quickSettings.resolveHongguoPromptForSeries(seriesId)
         : outerPrompt;

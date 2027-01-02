@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../data/model/voice_model.dart';
 import '../../data/repository/settings_repository.dart';
 import '../../domain/ai/ai_model_registry.dart';
+import '../../domain/ai/hongguo_prompt_config_service.dart';
 import '../../domain/ai/hongguo_prompt_presets.dart';
 import '../../domain/ocr/hongguo_ocr_service.dart';
 import '../theme/app_theme.dart';
@@ -77,6 +78,7 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
   int _prefetchCount = 2;
   bool _autoDeleteWatched = true;
   bool _isLoading = true;
+  bool _isRefreshingPrompts = false;
 
   @override
   void initState() {
@@ -175,9 +177,51 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
   void _resetPromptToDefault() {
     HapticFeedback.selectionClick();
     setState(() {
-      _promptController.text = SettingsRepository.defaultHongguoPrompt;
+      _promptController.text = HongguoPromptPresets.defaultPrompt;
     });
     _persistSettings();
+  }
+
+  Future<void> _refreshPromptConfig() async {
+    if (_isRefreshingPrompts) return;
+    HapticFeedback.selectionClick();
+    final prevDefault = HongguoPromptPresets.defaultPrompt.trim();
+    final wasUsingDefault = _promptController.text.trim() == prevDefault;
+
+    setState(() => _isRefreshingPrompts = true);
+    final result = await HongguoPromptConfigService.instance.refreshFromRemote(
+      settings: _settings,
+      force: true,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _isRefreshingPrompts = false;
+      _genrePreset = HongguoPromptPresets.normalizeId(_genrePreset);
+      if (result.success && wasUsingDefault) {
+        _promptController.text = HongguoPromptPresets.defaultPrompt;
+      }
+    });
+    if (result.success && wasUsingDefault) {
+      _persistSettings();
+    }
+
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger != null) {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            result.success
+                ? (result.updated
+                      ? 'Đã cập nhật Prompt mới (v${result.version} • ${result.presetCount} thể loại)'
+                      : 'Prompt đã ở bản mới nhất (v${result.version} • ${result.presetCount} thể loại)')
+                : 'Cập nhật Prompt thất bại: ${result.errorMessage ?? 'Lỗi mạng'}',
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -454,17 +498,105 @@ class _HongguoSettingsSheetState extends State<HongguoSettingsSheet> {
                           );
                         }).toList(growable: false),
                       ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: palette.border),
+                          boxShadow: cardShadows,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.cloud_sync_rounded,
+                              size: 16,
+                              color: readableAccent,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Prompt động v${HongguoPromptPresets.activeConfig.version} • ${HongguoPromptPresets.all.length} thể loại',
+                                    style: TextStyle(
+                                      color: palette.textPrimary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Tự cập nhật từ GitHub 1 ngày/lần hoặc bấm cập nhật ngay',
+                                    style: TextStyle(
+                                      color: palette.textSecondary,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton.icon(
+                              key: const Key('hongguo_refresh_prompt_btn'),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                backgroundColor: accent.withValues(alpha: 0.12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              icon: _isRefreshingPrompts
+                                  ? SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: readableAccent,
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.sync_rounded,
+                                      size: 14,
+                                      color: readableAccent,
+                                    ),
+                              label: Text(
+                                _isRefreshingPrompts ? 'Đang tải...' : 'Cập nhật',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: readableAccent,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              onPressed: _isRefreshingPrompts
+                                  ? null
+                                  : _refreshPromptConfig,
+                            ),
+                          ],
+                        ),
+                      ),
                       const SizedBox(height: 14),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            'PROMPT NGỮ CẢNH DỊCH (ZH ➔ VI):',
-                            style: TextStyle(
-                              color: palette.textPrimary,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.4,
+                          Expanded(
+                            child: Text(
+                              'PROMPT NGỮ CẢNH DỊCH (ZH ➔ VI):',
+                              style: TextStyle(
+                                color: palette.textPrimary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.4,
+                              ),
                             ),
                           ),
                           TextButton.icon(

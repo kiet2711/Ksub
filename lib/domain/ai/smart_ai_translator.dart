@@ -693,10 +693,10 @@ class SmartAiTranslator {
     final resolvedLang = HongguoPromptPresets.normalizeTargetLanguage(
       targetLanguage,
     );
-    final unifiedUserPrompt = HongguoPromptPresets.isChineseLanguage(resolvedLang)
-        ? 'Dịch toàn bộ các mục trong "items" sang $resolvedLang theo đúng JSON schema:\n\n$payloadJson'
-        : 'Dịch toàn bộ các mục trong "items" sang 100% $resolvedLang theo đúng JSON schema '
-              '(tuyệt đối không để sót chữ Hán trong "translation"):\n\n$payloadJson';
+    final unifiedUserPrompt = HongguoPromptPresets.buildTextSrtUserPrompt(
+      targetLanguage: resolvedLang,
+      payloadJson: payloadJson,
+    );
 
     final systemPrompt = _geminiTranslator.buildSystemPrompt(
       stylePreset,

@@ -715,7 +715,7 @@ class GeminiTranslator {
                   'translation': {
                     'type': 'STRING',
                     'description':
-                        'Bản dịch hoàn chỉnh 100% ngôn ngữ đích, tuyệt đối không lẫn chữ Hán',
+                        HongguoPromptPresets.activeConfig.textSrt.translationDesc,
                   },
                 },
                 'required': ['id', 'translation'],
@@ -882,59 +882,12 @@ class GeminiTranslator {
     String customPrompt, {
     bool isSrt = true,
     String? genrePresetId,
-  }) {
-    final resolvedLang = HongguoPromptPresets.normalizeTargetLanguage(
-      targetLanguage,
-    );
-    final normalizedGenre =
-        (genrePresetId != null && genrePresetId.trim().isNotEmpty)
-        ? HongguoPromptPresets.byId(genrePresetId)
-        : null;
-    final cleanedCustom = HongguoPromptPresets.extractCustomPromptNotes(
-      customPrompt,
-      stripCurrentDefault: normalizedGenre != null,
-    );
-
-    final styleLines = <String>[
-      if (normalizedGenre != null)
-        'THỂ LOẠI & XƯNG HÔ: ${normalizedGenre.promptRules}'
-      else if (cleanedCustom.isEmpty)
-        'PHONG CÁCH: Tự nhận diện thể loại để dịch tự nhiên, sát ngữ cảnh và khớp nhịp thoại.',
-      if (cleanedCustom.isNotEmpty)
-        'GHI CHÚ RIÊNG TỪ NGƯỜI DÙNG: $cleanedCustom',
-    ];
-
-    final languageRule = HongguoPromptPresets.isChineseLanguage(resolvedLang)
-        ? '1. Ngôn ngữ bản dịch: $resolvedLang, diễn đạt chuẩn xác và tự nhiên.'
-        : '1. NGÔN NGỮ 100% $resolvedLang: ${isSrt ? 'Trường "translation"' : 'Bản dịch'} TUYỆT ĐỐI KHÔNG được để lẫn bất kỳ chữ Hán (tiếng Trung) nào, kể cả 1 ký tự. Không dịch nửa vời; toàn bộ họ tên nhân vật, biệt danh, chức danh, địa danh, chiêu thức và thuật ngữ tiếng Trung phải chuyển sang âm Hán-Việt chuẩn hoặc dịch hoàn toàn sang $resolvedLang (ví dụ: 余昭昭 -> Dư Chiêu Chiêu, 顾总 -> Cố tổng, 陆爷 -> Lục gia).';
-
-    final rulesBlock = isSrt
-        ? '''
-QUY TẮC BẮT BUỘC:
-$languageRule
-2. Văn phong tự nhiên, ngắn gọn, dứt khoát, giữ nhất quán ngôi xưng hô xuyên suốt; dựa vào duration_ms (mili-giây) để khớp nhịp đọc phụ đề lẫn lồng tiếng.
-3. BẢO TOÀN 100% CẤU TRÚC SRT VÀ ID: Mỗi input ID trong "items" phải có đúng 1 bản dịch tương ứng trong output; KHÔNG bỏ qua bất kỳ khối nào, tuyệt đối không thêm, xóa, gộp (merge), tách (split) hoặc đổi số ID.
-4. "context" (nếu có) CHỈ dùng để tham khảo ngữ cảnh và xưng hô; TUYỆT ĐỐI KHÔNG dịch lại và không đưa vào mảng output "items".
-5. TUYỆT ĐỐI KHÔNG thay lời thoại bằng dấu chấm, dấu hỏi hay dấu ba chấm; câu ngắn và thán từ vẫn bắt buộc dịch đầy đủ sang $resolvedLang.
-6. Chỉ xuất JSON hợp lệ đúng schema {"items": [{"id": ..., "translation": "..."}]}; không xuất timestamp, timecode, markdown hay giải thích ngoài JSON.
-'''
-        : '''
-QUY TẮC BẮT BUỘC:
-$languageRule
-2. Văn phong tự nhiên, ngắn gọn, dứt khoát, giữ nhất quán ngôi xưng hô.
-3. Chỉ trả về đúng nội dung bản dịch $resolvedLang theo định dạng yêu cầu ở prompt đầu vào, không thêm giải thích hay markdown.
-4. Không bỏ sót câu, không thay lời thoại bằng dấu chấm, dấu hỏi hay dấu ba chấm; câu ngắn và thán từ vẫn phải dịch đầy đủ.
-''';
-
-    return '''
-Bạn là chuyên gia biên dịch phụ đề phim chuyên nghiệp sang $resolvedLang.
-Toàn bộ nội dung là kịch bản phim hư cấu (fictional creative drama): dịch trung thực, tự nhiên, trọn vẹn mọi lời thoại (kể cả phân đoạn kịch tính hay tình cảm); tuyệt đối không tự ý cắt bỏ, né tránh làm mất ý hoặc thay câu thoại bằng dấu chấm.
-
-${styleLines.join('\n')}
-
-${rulesBlock.trim()}
-'''.trim();
-  }
+  }) => HongguoPromptPresets.buildTextSrtSystemPrompt(
+    targetLanguage: targetLanguage,
+    customPrompt: customPrompt,
+    isSrt: isSrt,
+    genrePresetId: genrePresetId,
+  );
 
   String buildSystemPrompt(
     String stylePreset,

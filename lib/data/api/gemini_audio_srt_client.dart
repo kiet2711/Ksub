@@ -136,10 +136,10 @@ class GeminiAudioSrtClient {
       totalDurationMs: totalDurationMs,
     );
 
-    final userText =
-        'Hãy nghe toàn bộ đoạn âm thanh phim ngắn này (thời lượng ${(totalDurationMs / 1000).toStringAsFixed(2)}s), '
-        'tách lời thoại tiếng Trung vào "originalText" kèm timestamp chính xác và dịch 100% sang $resolvedTargetLang vào "translatedText" '
-        '(tuyệt đối không để sót chữ Hán trong "translatedText").';
+    final userText = HongguoPromptPresets.buildDirectAudioUserPrompt(
+      totalDurationMs: totalDurationMs,
+      targetLanguage: resolvedTargetLang,
+    );
 
     Object? lastError;
     final startIdx = _roundRobinCursor % apiKeys.length;
@@ -305,12 +305,12 @@ class GeminiAudioSrtClient {
                   'originalText': {
                     'type': 'STRING',
                     'description':
-                        'Lời thoại gốc tiếng Trung nghe được từ âm thanh',
+                        HongguoPromptPresets.activeConfig.audio.originalTextDesc,
                   },
                   'translatedText': {
                     'type': 'STRING',
                     'description':
-                        'Bản dịch hoàn chỉnh 100% ngôn ngữ đích, tuyệt đối không chứa chữ Hán',
+                        HongguoPromptPresets.activeConfig.audio.translatedTextDesc,
                   },
                 },
                 'required': [

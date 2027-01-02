@@ -153,9 +153,9 @@ void main() {
       expect(settings.geminiApiKeys, isEmpty);
       expect(settings.bilibiliSessData, isEmpty);
       expect(settings.selectedModel, equals('gemini-3.5-flash-lite'));
-      expect(settings.selectedTtsVoice, equals('BV074_streaming_dsp'));
-      expect(settings.bilibiliSelectedTtsVoice, equals('BV074_streaming_dsp'));
-      expect(settings.hongguoSelectedTtsVoice, equals('BV074_streaming_dsp'));
+      expect(settings.selectedTtsVoice, equals('BV074_streaming'));
+      expect(settings.bilibiliSelectedTtsVoice, equals('BV074_streaming'));
+      expect(settings.hongguoSelectedTtsVoice, equals('BV074_streaming'));
       expect(settings.geminiThreadCount, equals(7));
       expect(settings.geminiBatchSize, equals(100));
       expect(settings.capcutSttConcurrency, equals(10));

@@ -393,7 +393,7 @@ class SettingsRepository {
       prefs.setInt('tts_thread_count', v.clamp(1, 100));
 
   String get selectedTtsVoice =>
-      prefs.getString('selected_tts_voice') ?? 'BV074_streaming_dsp';
+      prefs.getString('selected_tts_voice') ?? 'BV074_streaming';
   set selectedTtsVoice(String v) => prefs.setString('selected_tts_voice', v);
 
   String get bilibiliSessData => _bilibiliSessData;
@@ -948,10 +948,10 @@ class SettingsRepository {
   /// Prompt ngữ cảnh dịch riêng dành riêng cho phim ngắn Hồng Quả
   String get hongguoCustomPrompt {
     final stored = prefs.getString('hongguo_custom_prompt');
-    if (stored == null) return defaultHongguoPrompt;
+    if (stored == null) return HongguoPromptPresets.defaultPrompt;
     final normalized = stored.replaceAll('\r\n', '\n').trim();
     if (normalized == legacyDefaultHongguoPrompt.trim()) {
-      return defaultHongguoPrompt;
+      return HongguoPromptPresets.defaultPrompt;
     }
     return stored;
   }
@@ -1120,4 +1120,15 @@ class SettingsRepository {
       prefs.getInt('cached_capcut_voices_updated_at_ms') ?? 0;
   set cachedCapcutVoicesUpdatedAtMs(int v) =>
       prefs.setInt('cached_capcut_voices_updated_at_ms', v);
+
+  // ===== CACHE CẤU HÌNH PROMPT HỒNG QUẢ TẢI ĐỘNG TỪ GITHUB =====
+  String get cachedHongguoPromptConfigJson =>
+      prefs.getString('cached_hongguo_prompt_config_json') ?? '';
+  set cachedHongguoPromptConfigJson(String v) =>
+      prefs.setString('cached_hongguo_prompt_config_json', v);
+
+  int get cachedHongguoPromptConfigUpdatedAtMs =>
+      prefs.getInt('cached_hongguo_prompt_config_updated_at_ms') ?? 0;
+  set cachedHongguoPromptConfigUpdatedAtMs(int v) =>
+      prefs.setInt('cached_hongguo_prompt_config_updated_at_ms', v);
 }

@@ -2678,7 +2678,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String _appVersion = 'v1.0.0';
   static const String _githubUsername = 'kiet2711';
   static const String _githubRepoUrl =
-      'https://github.com/kiet2711/app_dich_video';
+      'https://github.com/kiet2711/Ksub';
 
   Future<void> _copyToClipboard(String value, String message) async {
     await Clipboard.setData(ClipboardData(text: value));

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'data/repository/settings_repository.dart';
+import 'domain/ai/hongguo_prompt_config_service.dart';
 import 'domain/ai/offline_mlkit_translator.dart';
 import 'domain/font/custom_font_manager.dart';
 import 'domain/media/hongguo/hongguo_feed_warmup_service.dart';
@@ -42,10 +43,14 @@ Future<void> _initializeAppServices() async {
   await AppThemeController.instance.loadFromSettings(settings);
   await CustomFontManager.loadAllSavedFonts(settings);
   await VoiceCatalogService.instance.loadCachedVoices(settings);
+  await HongguoPromptConfigService.instance.loadCachedOrBundled(settings);
   await OfflineMlKitTranslator.loadPersistentCache();
   await AppNotificationService.instance.initialize();
   await HongguoReservationService.instance.initialize(startPeriodicTimer: true);
   unawaited(VoiceCatalogService.instance.refreshVoices(settings: settings));
+  unawaited(
+    HongguoPromptConfigService.instance.refreshFromRemote(settings: settings),
+  );
 }
 
 void main() {
