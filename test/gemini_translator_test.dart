@@ -16,14 +16,25 @@ void main() {
         'Dùng cách xưng hô anh/em.',
       );
 
-      expect(prompt, contains('NGÔN NGỮ ĐÍCH CẦN DỊCH: vi-VN'));
+      expect(prompt, contains('sang Tiếng Việt'));
+      expect(prompt, contains('NGÔN NGỮ 100% Tiếng Việt'));
+      expect(prompt, contains('TUYỆT ĐỐI KHÔNG được để lẫn bất kỳ chữ Hán'));
       expect(prompt, contains('Dùng cách xưng hô anh/em.'));
       expect(prompt, contains('BẢO TOÀN 100% CẤU TRÚC SRT'));
       expect(prompt, contains('KHÔNG bỏ qua bất kỳ khối nào'));
     });
 
-    test('applies Hongguo genre preset for text translation, strips legacy boilerplate, and respects isSrt=false', () {
+    test('applies Hongguo genre preset for text translation, strips default/legacy boilerplate, and respects isSrt=false', () {
       final translator = GeminiTranslator(apiKeys: const ['test-key']);
+
+      final defaultHongguoOnly = translator.buildSystemPrompt(
+        'Auto',
+        'vi-VN',
+        SettingsRepository.defaultHongguoPrompt,
+        genrePresetId: 'auto',
+      );
+      expect(defaultHongguoOnly, contains('THỂ LOẠI & XƯNG HÔ:'));
+      expect(defaultHongguoOnly, isNot(contains('GHI CHÚ RIÊNG TỪ NGƯỜI DÙNG:')));
 
       final hongguoPrompt = translator.buildSystemPrompt(
         'Auto',

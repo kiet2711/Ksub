@@ -126,16 +126,20 @@ class GeminiAudioSrtClient {
     }
 
     final mimeType = guessMimeType(audioFile.path);
+    final resolvedTargetLang = HongguoPromptPresets.normalizeTargetLanguage(
+      targetLanguage,
+    );
     final systemPrompt = HongguoPromptPresets.buildDirectAudioSystemPrompt(
       genrePresetId: genrePresetId,
-      targetLanguage: targetLanguage,
+      targetLanguage: resolvedTargetLang,
       customPrompt: customPrompt,
       totalDurationMs: totalDurationMs,
     );
 
     final userText =
         'Hãy nghe toàn bộ đoạn âm thanh phim ngắn này (thời lượng ${(totalDurationMs / 1000).toStringAsFixed(2)}s), '
-        'nhận diện chính xác lời thoại tiếng Trung kèm timestamp và dịch sang $targetLanguage theo đúng thể loại & quy tắc.';
+        'tách lời thoại tiếng Trung vào "originalText" kèm timestamp chính xác và dịch 100% sang $resolvedTargetLang vào "translatedText" '
+        '(tuyệt đối không để sót chữ Hán trong "translatedText").';
 
     Object? lastError;
     final startIdx = _roundRobinCursor % apiKeys.length;
@@ -298,8 +302,16 @@ class GeminiAudioSrtClient {
                     'description': 'Định dạng HH:MM:SS,mmm',
                   },
                   'speaker': {'type': 'STRING'},
-                  'originalText': {'type': 'STRING'},
-                  'translatedText': {'type': 'STRING'},
+                  'originalText': {
+                    'type': 'STRING',
+                    'description':
+                        'Lời thoại gốc tiếng Trung nghe được từ âm thanh',
+                  },
+                  'translatedText': {
+                    'type': 'STRING',
+                    'description':
+                        'Bản dịch hoàn chỉnh 100% ngôn ngữ đích, tuyệt đối không chứa chữ Hán',
+                  },
                 },
                 'required': [
                   'index',

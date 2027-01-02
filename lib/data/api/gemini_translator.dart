@@ -712,7 +712,11 @@ class GeminiTranslator {
                 'type': 'OBJECT',
                 'properties': {
                   'id': {'type': 'INTEGER'},
-                  'translation': {'type': 'STRING'},
+                  'translation': {
+                    'type': 'STRING',
+                    'description':
+                        'Bản dịch hoàn chỉnh 100% ngôn ngữ đích, tuyệt đối không lẫn chữ Hán',
+                  },
                 },
                 'required': ['id', 'translation'],
               },
@@ -879,69 +883,57 @@ class GeminiTranslator {
     bool isSrt = true,
     String? genrePresetId,
   }) {
+    final resolvedLang = HongguoPromptPresets.normalizeTargetLanguage(
+      targetLanguage,
+    );
     final normalizedGenre =
         (genrePresetId != null && genrePresetId.trim().isNotEmpty)
         ? HongguoPromptPresets.byId(genrePresetId)
         : null;
     final cleanedCustom = HongguoPromptPresets.extractCustomPromptNotes(
       customPrompt,
-      stripCurrentDefault: false,
+      stripCurrentDefault: normalizedGenre != null,
     );
 
-    final styleSection = normalizedGenre != null
-        ? '''
-THỂ LOẠI & XƯNG HÔ:
-${normalizedGenre.promptRules}
-'''
-        : (cleanedCustom.isEmpty
-              ? '''
-PHONG CÁCH:
-Tự nhận diện thể loại nội dung để dịch tự nhiên, sát ngữ cảnh và khớp nhịp thoại.
-'''
-              : '');
-
-    final userCustomSection = cleanedCustom.isNotEmpty
-        ? '''
-HƯỚNG DẪN PHONG CÁCH & GHI CHÚ RIÊNG TỪ NGƯỜI DÙNG (ƯU TIÊN CAO NHẤT):
-$cleanedCustom
-'''
-        : '';
-
-    final outputRules = isSrt
-        ? '''
-QUY TẮC BẮT BUỘC VỀ CẤU TRÚC & ĐỊNH DẠNG (BẢO TOÀN 100% CẤU TRÚC SRT VÀ ID):
-1. BẢO TOÀN 100% CẤU TRÚC SRT và ID: Mỗi input ID trong "items" phải có đúng 1 bản dịch tương ứng trong output. KHÔNG bỏ qua bất kỳ khối nào.
-2. Tuyệt đối không thêm, xóa, gộp (merge), tách (split) hoặc đổi số ID.
-3. Chỉ xuất JSON hợp lệ đúng schema: {"items": [{"id": ..., "translation": "..."}]}.
-4. Dựa vào duration_ms (thời lượng hiển thị tính bằng mili-giây) để giữ câu dịch ngắn gọn, vừa nhịp đọc khi câu quá ngắn nhưng vẫn đủ ý.
-5. "context" (nếu có) chỉ dùng để tham khảo ngữ cảnh và xưng hô; tuyệt đối không dịch lại và không đưa vào mảng output "items".
-6. Không thay lời thoại bằng dấu chấm, dấu hỏi hay dấu ba chấm; câu ngắn và thán từ vẫn phải dịch đầy đủ.
-7. Không xuất timestamp, timecode, markdown hay bất kỳ lời giải thích nào ngoài JSON.
-'''
-        : '''
-QUY TẮC ĐỊNH DẠNG ĐẦU RA:
-1. Chỉ trả về đúng nội dung bản dịch theo định dạng yêu cầu ở prompt đầu vào, không thêm giải thích hay markdown.
-2. Không bỏ sót câu, không thay lời thoại bằng dấu chấm, dấu hỏi hay dấu ba chấm.
-''';
-
-    final sections = <String>[
-      '''
-VAI TRÒ & BỐI CẢNH:
-Bạn là chuyên gia biên dịch phụ đề phim chuyên nghiệp.
-Toàn bộ nội dung là kịch bản phim hư cấu (fictional creative drama). Hãy dịch trung thực, tự nhiên và trọn vẹn mọi lời thoại (kể cả phân đoạn kịch tính hay tình cảm); tuyệt đối không tự ý cắt bỏ, né tránh làm mất ý hoặc thay câu thoại bằng dấu chấm.
-NGÔN NGỮ ĐÍCH CẦN DỊCH: $targetLanguage.
-'''.trim(),
-      if (styleSection.trim().isNotEmpty) styleSection.trim(),
-      if (userCustomSection.trim().isNotEmpty) userCustomSection.trim(),
-      '''
-QUY TẮC TÊN RIÊNG & NGÔN NGỮ:
-1. Khi dịch sang tiếng Việt, chuyển toàn bộ họ tên nhân vật, biệt danh, chức danh và địa danh tiếng Trung sang âm Hán-Việt chuẩn (ví dụ: 余昭昭 -> Dư Chiêu Chiêu, 顾总 -> Cố tổng, 陆爷 -> Lục gia).
-2. Không để lẫn chữ Hán trong bản dịch; kết quả dùng 100% $targetLanguage.
-'''.trim(),
-      outputRules.trim(),
+    final styleLines = <String>[
+      if (normalizedGenre != null)
+        'THỂ LOẠI & XƯNG HÔ: ${normalizedGenre.promptRules}'
+      else if (cleanedCustom.isEmpty)
+        'PHONG CÁCH: Tự nhận diện thể loại để dịch tự nhiên, sát ngữ cảnh và khớp nhịp thoại.',
+      if (cleanedCustom.isNotEmpty)
+        'GHI CHÚ RIÊNG TỪ NGƯỜI DÙNG: $cleanedCustom',
     ];
 
-    return sections.join('\n\n');
+    final languageRule = HongguoPromptPresets.isChineseLanguage(resolvedLang)
+        ? '1. Ngôn ngữ bản dịch: $resolvedLang, diễn đạt chuẩn xác và tự nhiên.'
+        : '1. NGÔN NGỮ 100% $resolvedLang: ${isSrt ? 'Trường "translation"' : 'Bản dịch'} TUYỆT ĐỐI KHÔNG được để lẫn bất kỳ chữ Hán (tiếng Trung) nào, kể cả 1 ký tự. Không dịch nửa vời; toàn bộ họ tên nhân vật, biệt danh, chức danh, địa danh, chiêu thức và thuật ngữ tiếng Trung phải chuyển sang âm Hán-Việt chuẩn hoặc dịch hoàn toàn sang $resolvedLang (ví dụ: 余昭昭 -> Dư Chiêu Chiêu, 顾总 -> Cố tổng, 陆爷 -> Lục gia).';
+
+    final rulesBlock = isSrt
+        ? '''
+QUY TẮC BẮT BUỘC:
+$languageRule
+2. Văn phong tự nhiên, ngắn gọn, dứt khoát, giữ nhất quán ngôi xưng hô xuyên suốt; dựa vào duration_ms (mili-giây) để khớp nhịp đọc phụ đề lẫn lồng tiếng.
+3. BẢO TOÀN 100% CẤU TRÚC SRT VÀ ID: Mỗi input ID trong "items" phải có đúng 1 bản dịch tương ứng trong output; KHÔNG bỏ qua bất kỳ khối nào, tuyệt đối không thêm, xóa, gộp (merge), tách (split) hoặc đổi số ID.
+4. "context" (nếu có) CHỈ dùng để tham khảo ngữ cảnh và xưng hô; TUYỆT ĐỐI KHÔNG dịch lại và không đưa vào mảng output "items".
+5. TUYỆT ĐỐI KHÔNG thay lời thoại bằng dấu chấm, dấu hỏi hay dấu ba chấm; câu ngắn và thán từ vẫn bắt buộc dịch đầy đủ sang $resolvedLang.
+6. Chỉ xuất JSON hợp lệ đúng schema {"items": [{"id": ..., "translation": "..."}]}; không xuất timestamp, timecode, markdown hay giải thích ngoài JSON.
+'''
+        : '''
+QUY TẮC BẮT BUỘC:
+$languageRule
+2. Văn phong tự nhiên, ngắn gọn, dứt khoát, giữ nhất quán ngôi xưng hô.
+3. Chỉ trả về đúng nội dung bản dịch $resolvedLang theo định dạng yêu cầu ở prompt đầu vào, không thêm giải thích hay markdown.
+4. Không bỏ sót câu, không thay lời thoại bằng dấu chấm, dấu hỏi hay dấu ba chấm; câu ngắn và thán từ vẫn phải dịch đầy đủ.
+''';
+
+    return '''
+Bạn là chuyên gia biên dịch phụ đề phim chuyên nghiệp sang $resolvedLang.
+Toàn bộ nội dung là kịch bản phim hư cấu (fictional creative drama): dịch trung thực, tự nhiên, trọn vẹn mọi lời thoại (kể cả phân đoạn kịch tính hay tình cảm); tuyệt đối không tự ý cắt bỏ, né tránh làm mất ý hoặc thay câu thoại bằng dấu chấm.
+
+${styleLines.join('\n')}
+
+${rulesBlock.trim()}
+'''.trim();
   }
 
   String buildSystemPrompt(

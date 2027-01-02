@@ -133,10 +133,12 @@ void main() {
 
       final schoolPrompt = HongguoPromptPresets.buildDirectAudioSystemPrompt(
         genrePresetId: 'school',
-        targetLanguage: 'Tiếng Việt',
+        targetLanguage: 'vi-VN',
         customPrompt: SettingsRepository.defaultHongguoPrompt,
         totalDurationMs: 45200,
       );
+      expect(schoolPrompt, contains('sang Tiếng Việt'));
+      expect(schoolPrompt, contains('Trường "translatedText" TUYỆT ĐỐI KHÔNG được để lẫn bất kỳ chữ Hán'));
       expect(schoolPrompt, contains('Học đường'));
       expect(schoolPrompt, contains('cậu - tớ'));
       expect(schoolPrompt, contains('45.20 giây'));

@@ -6,6 +6,7 @@ import 'package:ksub/data/api/gemini_translator.dart';
 import 'package:ksub/data/model/subtitle_document.dart';
 import 'package:ksub/data/model/subtitle_item.dart';
 import 'package:ksub/domain/ai/ai_model_registry.dart';
+import 'package:ksub/domain/ai/hongguo_prompt_presets.dart';
 import 'package:ksub/domain/ai/translation_checkpoint_manager.dart';
 
 /// Mục tiêu điều phối gồm: Nhà cung cấp, API Key và Model ID
@@ -689,12 +690,17 @@ class SmartAiTranslator {
       items: items,
       contextItems: contextItems,
     );
-    final unifiedUserPrompt =
-        'Dịch toàn bộ các mục trong "items" sang $targetLanguage theo đúng JSON schema:\n\n$payloadJson';
+    final resolvedLang = HongguoPromptPresets.normalizeTargetLanguage(
+      targetLanguage,
+    );
+    final unifiedUserPrompt = HongguoPromptPresets.isChineseLanguage(resolvedLang)
+        ? 'Dịch toàn bộ các mục trong "items" sang $resolvedLang theo đúng JSON schema:\n\n$payloadJson'
+        : 'Dịch toàn bộ các mục trong "items" sang 100% $resolvedLang theo đúng JSON schema '
+              '(tuyệt đối không để sót chữ Hán trong "translation"):\n\n$payloadJson';
 
     final systemPrompt = _geminiTranslator.buildSystemPrompt(
       stylePreset,
-      targetLanguage,
+      resolvedLang,
       customPrompt,
       genrePresetId: genrePresetId,
     );

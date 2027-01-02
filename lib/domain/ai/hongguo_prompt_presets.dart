@@ -129,7 +129,27 @@ class HongguoPromptPresets {
     return text;
   }
 
-  /// Tạo System Prompt tách bạch 5 phần cho luồng Gemini nghe & dịch trực tiếp phim ngắn Hồng Quả.
+  static String normalizeTargetLanguage(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return 'Tiếng Việt';
+    final lower = clean.toLowerCase();
+    if (lower == 'vi' ||
+        lower == 'vi-vn' ||
+        lower == 'vi_vn' ||
+        lower == 'vietnamese') {
+      return 'Tiếng Việt';
+    }
+    return clean;
+  }
+
+  static bool isChineseLanguage(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return lower.startsWith('zh') ||
+        lower.contains('trung') ||
+        lower.contains('chinese');
+  }
+
+  /// Tạo System Prompt gọn, chặt cho luồng Gemini nghe & dịch trực tiếp phim ngắn Hồng Quả.
   static String buildDirectAudioSystemPrompt({
     required String genrePresetId,
     required String targetLanguage,
@@ -137,45 +157,38 @@ class HongguoPromptPresets {
     int? totalDurationMs,
   }) {
     final preset = byId(genrePresetId);
+    final resolvedLang = normalizeTargetLanguage(targetLanguage);
     final customNotes = extractCustomPromptNotes(
       customPrompt,
       stripCurrentDefault: true,
     );
 
+    final languageRule = isChineseLanguage(resolvedLang)
+        ? '1. Ngôn ngữ bản dịch: $resolvedLang, diễn đạt chuẩn xác và tự nhiên.'
+        : '1. NGÔN NGỮ 100% $resolvedLang: Trường "translatedText" TUYỆT ĐỐI KHÔNG được để lẫn bất kỳ chữ Hán (tiếng Trung) nào, kể cả 1 ký tự. Không dịch nửa vời; toàn bộ họ tên nhân vật, biệt danh, chức danh, địa danh, chiêu thức và thuật ngữ tiếng Trung phải chuyển sang âm Hán-Việt chuẩn hoặc dịch hoàn toàn sang $resolvedLang (ví dụ: 余昭昭 -> Dư Chiêu Chiêu, 顾总 -> Cố tổng, 陆爷 -> Lục gia).';
+
     final durationRule = (totalDurationMs != null && totalDurationMs > 0)
-        ? '1. Tổng thời lượng âm thanh là ${(totalDurationMs / 1000).toStringAsFixed(2)} giây. Timestamp startTime/endTime phải chuẩn HH:MM:SS,mmm, tăng dần liên tục và KHÔNG vượt quá thời lượng này.'
-        : '1. Timestamp startTime/endTime phải chuẩn HH:MM:SS,mmm và tăng dần khớp chính xác thời điểm lời thoại vang lên.';
+        ? '4. Tổng thời lượng âm thanh là ${(totalDurationMs / 1000).toStringAsFixed(2)} giây. Timestamp startTime/endTime phải chuẩn HH:MM:SS,mmm, tăng dần liên tục và KHÔNG vượt quá thời lượng này.'
+        : '4. Timestamp startTime/endTime phải chuẩn HH:MM:SS,mmm và tăng dần khớp chính xác thời điểm lời thoại vang lên.';
 
-    final sections = <String>[
-      '''
-VAI TRÒ & BỐI CẢNH:
-Bạn là chuyên gia nhận diện lời thoại và biên dịch phụ đề phim ngắn Trung Quốc (Hồng Quả) sang $targetLanguage.
-Toàn bộ nội dung là kịch bản phim hư cấu (fictional creative drama). Nghe trực tiếp tệp âm thanh đính kèm, tách câu thoại kèm timestamp chính xác và dịch trung thực, trọn vẹn mọi phân đoạn kịch tính hay tình cảm; tuyệt đối không tự ý cắt bỏ hay né tránh làm mất ý gốc.
-'''.trim(),
-      '''
-THỂ LOẠI & XƯNG HÔ:
-${preset.promptRules}
-'''.trim(),
-      if (customNotes.isNotEmpty)
-        '''
-GHI CHÚ RIÊNG TỪ NGƯỜI DÙNG (ƯU TIÊN CAO NHẤT):
-$customNotes
-'''.trim(),
-      '''
-QUY TẮC DỊCH THUẬT & LỒNG TIẾNG:
-1. Văn phong phim ngắn: câu thoại ngắn gọn, dứt khoát, giàu cảm xúc, phù hợp vừa đọc phụ đề vừa lồng tiếng AI.
-2. Nghe kỹ chất giọng (nam/nữ, tuổi tác, thái độ thân mật/căng thẳng/kính trọng) để gán "speaker" và giữ xưng hô nhất quán xuyên suốt tập phim.
-3. Chuyển toàn bộ họ tên nhân vật, chức danh, địa danh tiếng Trung sang âm Hán-Việt chuẩn; không để lẫn chữ Hán trong bản dịch.
-'''.trim(),
-      '''
-QUY TẮC TIMESTAMP & ĐỊNH DẠNG:
+    final customLine = customNotes.isNotEmpty
+        ? '\nGHI CHÚ RIÊNG TỪ NGƯỜI DÙNG: $customNotes'
+        : '';
+
+    return '''
+Bạn là chuyên gia nhận diện lời thoại và biên dịch phụ đề phim ngắn Trung Quốc (Hồng Quả) sang $resolvedLang.
+Toàn bộ nội dung là kịch bản phim hư cấu (fictional creative drama): nghe trực tiếp tệp âm thanh đính kèm, tách câu thoại kèm timestamp chính xác và dịch trung thực, trọn vẹn mọi phân đoạn kịch tính hay tình cảm; tuyệt đối không tự ý cắt bỏ hay né tránh làm mất ý gốc.
+
+THỂ LOẠI & XƯNG HÔ: ${preset.promptRules}$customLine
+
+QUY TẮC BẮT BUỘC:
+$languageRule
+2. Văn phong phim ngắn: câu thoại ngắn gọn, dứt khoát, giàu cảm xúc, khớp nhịp thoại nhanh và phù hợp cả đọc phụ đề lẫn lồng tiếng AI.
+3. Nghe kỹ chất giọng (nam/nữ, tuổi tác, thái độ thân mật/căng thẳng/kính trọng) để gán "speaker" và giữ ngôi xưng hô NHẤT QUÁN xuyên suốt tập phim.
 $durationRule
-2. Ngắt câu theo nhịp thoại tự nhiên của phim ngắn; không gộp nhiều lượt đối đáp của các nhân vật khác nhau vào cùng 1 segment.
-3. Bỏ qua đoạn nhạc nền thuần không có tiếng người nói; tuyệt đối không bịa lời thoại ở khoảng im lặng.
-4. Chỉ trả về đúng JSON hợp lệ theo schema yêu cầu, không thêm văn bản hay giải thích ngoài JSON.
-'''.trim(),
-    ];
-
-    return sections.join('\n\n');
+5. Ngắt câu theo nhịp thoại tự nhiên; không gộp nhiều lượt đối đáp của các nhân vật khác nhau vào cùng 1 segment.
+6. Bỏ qua đoạn nhạc nền thuần không có tiếng người nói; tuyệt đối không bịa lời thoại ở khoảng im lặng.
+7. Chỉ trả về đúng JSON hợp lệ theo schema yêu cầu, không thêm văn bản hay giải thích ngoài JSON.
+'''.trim();
   }
 }
