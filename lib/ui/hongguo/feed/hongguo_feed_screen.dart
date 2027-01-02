@@ -504,8 +504,19 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           !_activeController!.isDisposed) {
         _wasPlayingBeforeBackground = false;
         unawaited(_activeController!.player.play());
-        _ttsScheduler?.resume();
+        if (_isTtsActive &&
+            _ttsScheduler != null &&
+            _ttsScheduler!.currentDocument != null) {
+          unawaited(_ttsScheduler!.recoverAfterResume());
+        } else {
+          _ttsScheduler?.resume();
+        }
         _scheduleCascadingPreloadIfNeeded();
+      } else if (_isTtsActive &&
+          !_isManuallyPaused &&
+          _ttsScheduler != null &&
+          _ttsScheduler!.currentDocument != null) {
+        unawaited(_ttsScheduler!.recoverAfterResume());
       }
     }
   }
@@ -8825,6 +8836,8 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
     final warmth = _settings?.ttsVoiceWarmth ?? 0.0;
     final brightness = _settings?.ttsVoiceBrightness ?? 0.0;
     final syncOffsetMs = _settings?.ttsSyncOffsetMs ?? 0;
+    final hadExistingScheduler = _ttsScheduler != null;
+    final wasTtsActive = _isTtsActive;
     _ttsScheduler ??= TtsAudioScheduler.withTone(
       doc,
       pitch: pitch,
@@ -8833,6 +8846,9 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
       syncOffsetMs: syncOffsetMs,
     );
     _ttsScheduler!.setDocument(doc);
+    if (hadExistingScheduler && !wasTtsActive) {
+      await _ttsScheduler!.recoverBackends(forceRebuild: true);
+    }
     await _ttsScheduler!.setSyncOffsetMs(syncOffsetMs);
     await _ttsScheduler!.setVoiceTone(
       pitch: pitch,
@@ -8850,12 +8866,12 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
 
   /// Dừng phát âm thanh lồng tiếng AI và phục hồi âm lượng video gốc
   Future<void> _stopTtsPlayback() async {
-    if (_ttsScheduler != null) {
-      await _ttsScheduler!.stop();
-      await _ttsScheduler!.setEnabled(false);
-    }
     _isTtsActive = false;
-    await _activeController?.setVolume(1.0);
+    final scheduler = _ttsScheduler;
+    await Future.wait(<Future<void>>[
+      if (_activeController != null) _activeController!.setVolume(1.0),
+      if (scheduler != null) scheduler.setEnabled(false),
+    ]);
     if (mounted) setState(() {});
   }
 

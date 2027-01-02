@@ -49,11 +49,13 @@ class _VideoState {
 abstract class TtsPlayerBackend {
   bool get playing;
   bool get isCompleted;
+  bool get isHealthy;
+  bool get supportsExactProgressCheck;
   double get speed;
   Duration get position;
 
   Future<Duration?> setFilePath(String path);
-  Future<void> play();
+  Future<bool> play();
   Future<void> pause();
   Future<void> stop();
   Future<void> seek(Duration position);
@@ -65,6 +67,7 @@ abstract class TtsPlayerBackend {
     required double brightness,
   });
   Future<int> getExactPositionMs();
+  Future<bool> recover({bool forceRebuild = true});
   Future<void> dispose();
 }
 
@@ -95,6 +98,12 @@ class _JustAudioTtsPlayer implements TtsPlayerBackend {
   bool get isCompleted => _player.processingState == ProcessingState.completed;
 
   @override
+  bool get isHealthy => true;
+
+  @override
+  bool get supportsExactProgressCheck => false;
+
+  @override
   double get speed => _player.speed;
 
   @override
@@ -104,7 +113,15 @@ class _JustAudioTtsPlayer implements TtsPlayerBackend {
   Future<Duration?> setFilePath(String path) => _player.setFilePath(path);
 
   @override
-  Future<void> play() => _player.play();
+  Future<bool> play() async {
+    // just_audio's play() resolves only when playback finishes/stops, so keep it fire-and-forget.
+    unawaited(
+      _player.play().catchError((Object error) {
+        debugPrint('_JustAudioTtsPlayer play error: $error');
+      }),
+    );
+    return true;
+  }
 
   @override
   Future<void> pause() => _player.pause();
@@ -157,6 +174,9 @@ class _JustAudioTtsPlayer implements TtsPlayerBackend {
   Future<int> getExactPositionMs() async => _player.position.inMilliseconds;
 
   @override
+  Future<bool> recover({bool forceRebuild = true}) async => true;
+
+  @override
   Future<void> dispose() => _player.dispose();
 }
 
@@ -165,6 +185,10 @@ class _IosChannelTtsPlayer implements TtsPlayerBackend {
     'com.ksub.app/ios_tts_player',
   );
   static const List<double> _eqBandsHz = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+  static const Duration _loadTimeout = Duration(seconds: 4);
+  static const Duration _playTimeout = Duration(seconds: 2);
+  static const Duration _controlTimeout = Duration(milliseconds: 1500);
+  static const Duration _recoverTimeout = Duration(seconds: 4);
   static int _nextPlayerId = 1;
   static final Map<int, _IosChannelTtsPlayer> _instances = {};
   static bool _handlerRegistered = false;
@@ -173,14 +197,19 @@ class _IosChannelTtsPlayer implements TtsPlayerBackend {
     if (_handlerRegistered) return;
     _handlerRegistered = true;
     _channel.setMethodCallHandler((call) async {
+      final args = call.arguments;
+      if (args is! Map) return;
+      final id = (args['playerId'] as num?)?.toInt();
+      if (id == null) return;
+      final instance = _instances[id];
+      if (instance == null) return;
+
       if (call.method == 'onCompleted') {
-        final args = call.arguments;
-        if (args is Map) {
-          final id = (args['playerId'] as num?)?.toInt();
-          if (id != null) {
-            _instances[id]?._handleNativeCompleted();
-          }
-        }
+        instance._handleNativeCompleted();
+      } else if (call.method == 'onStateChanged') {
+        final playing = args['playing'] == true;
+        final error = args['error'] as String?;
+        instance._handleNativeStateChanged(playing: playing, error: error);
       }
     });
   }
@@ -193,6 +222,8 @@ class _IosChannelTtsPlayer implements TtsPlayerBackend {
   bool _playing = false;
   bool _completed = false;
   bool _disposed = false;
+  bool _needsRecovery = false;
+  int _playAttemptEpoch = 0;
 
   _IosChannelTtsPlayer() : _playerId = _nextPlayerId++ {
     _ensureHandlerRegistered();
@@ -201,11 +232,29 @@ class _IosChannelTtsPlayer implements TtsPlayerBackend {
 
   void _handleNativeCompleted() {
     if (_disposed) return;
+    _playAttemptEpoch++;
     _playing = false;
     _completed = true;
     _playWatch.stop();
     _playWatch.reset();
     _basePositionMs = _durationMs;
+  }
+
+  void _handleNativeStateChanged({required bool playing, String? error}) {
+    if (_disposed) return;
+    _playAttemptEpoch++;
+    _playing = playing;
+    if (playing) {
+      _completed = false;
+      _needsRecovery = false;
+      _playWatch.start();
+    } else {
+      _playWatch.stop();
+      if (error != null && error.isNotEmpty) {
+        _needsRecovery = true;
+        debugPrint('_IosChannelTtsPlayer #$_playerId native error: $error');
+      }
+    }
   }
 
   int _estimatedPositionMs() {
@@ -222,6 +271,12 @@ class _IosChannelTtsPlayer implements TtsPlayerBackend {
   bool get isCompleted => _completed;
 
   @override
+  bool get isHealthy => !_disposed && !_needsRecovery;
+
+  @override
+  bool get supportsExactProgressCheck => true;
+
+  @override
   double get speed => _speed;
 
   @override
@@ -230,64 +285,130 @@ class _IosChannelTtsPlayer implements TtsPlayerBackend {
   @override
   Future<Duration?> setFilePath(String path) async {
     if (_disposed) return null;
+    _playAttemptEpoch++;
     _playing = false;
     _completed = false;
     _playWatch.stop();
     _playWatch.reset();
     _basePositionMs = 0;
-    final durMs = await _channel.invokeMethod<int>('setFilePath', {
-      'playerId': _playerId,
-      'path': path,
-    });
-    _durationMs = durMs ?? 0;
-    return durMs != null ? Duration(milliseconds: durMs) : null;
+    try {
+      final durMs = await _channel
+          .invokeMethod<int>('setFilePath', {
+            'playerId': _playerId,
+            'path': path,
+          })
+          .timeout(_loadTimeout);
+      if (durMs == null || durMs <= 0) {
+        _durationMs = 0;
+        return null;
+      }
+      _durationMs = durMs;
+      return Duration(milliseconds: durMs);
+    } catch (e) {
+      _needsRecovery = true;
+      _durationMs = 0;
+      rethrow;
+    }
   }
 
   @override
-  Future<void> play() async {
-    if (_disposed) return;
+  Future<bool> play() async {
+    if (_disposed) return false;
     if (_completed) {
       _basePositionMs = 0;
       _completed = false;
     }
-    _playing = true;
-    _playWatch.start();
-    await _channel.invokeMethod('play', {'playerId': _playerId});
+    final attempt = ++_playAttemptEpoch;
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('play', {'playerId': _playerId})
+          .timeout(_playTimeout);
+      if (_disposed || attempt != _playAttemptEpoch) {
+        return _playing;
+      }
+      if (ok == true) {
+        _playing = true;
+        _needsRecovery = false;
+        _playWatch.start();
+        return true;
+      }
+      _playing = false;
+      _needsRecovery = true;
+      _playWatch.stop();
+      return false;
+    } catch (e) {
+      if (!_disposed && attempt == _playAttemptEpoch) {
+        _playing = false;
+        _needsRecovery = true;
+        _playWatch.stop();
+      }
+      debugPrint('_IosChannelTtsPlayer #$_playerId play error: $e');
+      return false;
+    }
   }
 
   @override
   Future<void> pause() async {
     if (_disposed) return;
+    _playAttemptEpoch++;
     _basePositionMs = _estimatedPositionMs();
     _playWatch.stop();
     _playWatch.reset();
     _playing = false;
-    await _channel.invokeMethod('pause', {'playerId': _playerId});
+    try {
+      await _channel
+          .invokeMethod('pause', {'playerId': _playerId})
+          .timeout(_controlTimeout);
+    } catch (e) {
+      _needsRecovery = true;
+      rethrow;
+    }
   }
 
   @override
   Future<void> stop() async {
     if (_disposed) return;
+    _playAttemptEpoch++;
     _playing = false;
     _completed = false;
     _playWatch.stop();
     _playWatch.reset();
     _basePositionMs = 0;
-    await _channel.invokeMethod('stop', {'playerId': _playerId});
+    try {
+      await _channel
+          .invokeMethod('stop', {'playerId': _playerId})
+          .timeout(_controlTimeout);
+    } catch (e) {
+      _needsRecovery = true;
+      rethrow;
+    }
   }
 
   @override
   Future<void> seek(Duration position) async {
     if (_disposed) return;
+    _playAttemptEpoch++;
     final targetMs = max(0, position.inMilliseconds);
     _basePositionMs = _durationMs > 0 ? targetMs.clamp(0, _durationMs) : targetMs;
     _completed = false;
     _playWatch.reset();
     if (_playing) _playWatch.start();
-    await _channel.invokeMethod('seek', {
-      'playerId': _playerId,
-      'positionMs': _basePositionMs,
-    });
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('seek', {
+            'playerId': _playerId,
+            'positionMs': _basePositionMs,
+          })
+          .timeout(_playTimeout);
+      if (ok == false) {
+        _playing = false;
+        _needsRecovery = true;
+        _playWatch.stop();
+      }
+    } catch (e) {
+      _needsRecovery = true;
+      rethrow;
+    }
   }
 
   @override
@@ -299,19 +420,27 @@ class _IosChannelTtsPlayer implements TtsPlayerBackend {
       _playWatch.start();
     }
     _speed = speed;
-    await _channel.invokeMethod('setSpeed', {
-      'playerId': _playerId,
-      'speed': speed,
-    });
+    try {
+      await _channel
+          .invokeMethod('setSpeed', {'playerId': _playerId, 'speed': speed})
+          .timeout(_controlTimeout);
+    } catch (e) {
+      _needsRecovery = true;
+      rethrow;
+    }
   }
 
   @override
   Future<void> setVolume(double volume) async {
     if (_disposed) return;
-    await _channel.invokeMethod('setVolume', {
-      'playerId': _playerId,
-      'volume': volume,
-    });
+    try {
+      await _channel
+          .invokeMethod('setVolume', {'playerId': _playerId, 'volume': volume})
+          .timeout(_controlTimeout);
+    } catch (e) {
+      _needsRecovery = true;
+      rethrow;
+    }
   }
 
   @override
@@ -333,38 +462,82 @@ class _IosChannelTtsPlayer implements TtsPlayerBackend {
           ),
         )
         .toList(growable: false);
-    await _channel.invokeMethod('setVoiceTone', {
-      'playerId': _playerId,
-      'pitch': pitch,
-      'eqEnabled': eqActive,
-      'bandGainsDb': gains,
-    });
+    try {
+      await _channel
+          .invokeMethod('setVoiceTone', {
+            'playerId': _playerId,
+            'pitch': pitch,
+            'eqEnabled': eqActive,
+            'bandGainsDb': gains,
+          })
+          .timeout(_controlTimeout);
+    } catch (e) {
+      _needsRecovery = true;
+      rethrow;
+    }
   }
 
   @override
   Future<int> getExactPositionMs() async {
     if (_disposed) return 0;
-    final ms = await _channel.invokeMethod<int>('getPositionMs', {
-      'playerId': _playerId,
-    });
-    if (ms != null) {
-      _basePositionMs = ms;
-      _playWatch.reset();
-      if (_playing) _playWatch.start();
-      return ms;
+    try {
+      final ms = await _channel
+          .invokeMethod<int>('getPositionMs', {'playerId': _playerId})
+          .timeout(_controlTimeout);
+      if (ms != null) {
+        _basePositionMs = ms;
+        _playWatch.reset();
+        if (_playing) _playWatch.start();
+        return ms;
+      }
+      return _estimatedPositionMs();
+    } catch (e) {
+      _needsRecovery = true;
+      return _estimatedPositionMs();
     }
-    return _estimatedPositionMs();
+  }
+
+  @override
+  Future<bool> recover({bool forceRebuild = true}) async {
+    if (_disposed) return false;
+    _playAttemptEpoch++;
+    if (forceRebuild) {
+      _playing = false;
+      _playWatch.stop();
+      _playWatch.reset();
+    }
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('recover', {
+            'playerId': _playerId,
+            'forceRebuild': forceRebuild,
+          })
+          .timeout(_recoverTimeout);
+      if (ok == true) {
+        _needsRecovery = false;
+        return true;
+      }
+      _needsRecovery = true;
+      return false;
+    } catch (e) {
+      _needsRecovery = true;
+      debugPrint('_IosChannelTtsPlayer #$_playerId recover error: $e');
+      return false;
+    }
   }
 
   @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _playAttemptEpoch++;
     _playing = false;
     _playWatch.stop();
     _instances.remove(_playerId);
     try {
-      await _channel.invokeMethod('dispose', {'playerId': _playerId});
+      await _channel
+          .invokeMethod('dispose', {'playerId': _playerId})
+          .timeout(_playTimeout);
     } catch (_) {}
   }
 }
@@ -379,18 +552,27 @@ class TtsAudioScheduler {
   static const int preTriggerLookaheadMs = 60;
   static const int minSyncOffsetMs = -5000;
   static const int maxSyncOffsetMs = 5000;
+  static const Duration backendOpTimeout = Duration(seconds: 3);
+  static const Duration recoverOpTimeout = Duration(seconds: 4);
+  static const int maxRecoveryAttemptsPerItem = 2;
+  static const int progressCheckIntervalMs = 1800;
 
   late final List<TtsPlayerBackend> _players;
   final List<_PreparedAudio?> _prepared = [null, null];
   final List<int?> _preparingItemIds = [null, null];
+  final List<bool> _recoveringSlots = [false, false];
   final List<int> _loadEpochs = [0, 0];
   final List<String?> _appliedToneKeys = [null, null];
+  final List<int> _lastProgressCheckVideoPosMs = [-1, -1];
+  final List<int> _lastProgressCheckPlayerPosMs = [-1, -1];
 
   SubtitleDocument? _document;
   int _currentPlayerIndex = -1;
   int _activeItemId = -1;
   SubtitleItem? _activeItem;
   int _lastPlayedItemId = -1;
+  int _recoveryItemId = -1;
+  int _recoveryAttemptsForItem = 0;
   bool _explicitSeekPending = false;
   bool _needsResyncAfterInterruption = false;
   bool _isHandlingUpdate = false;
@@ -449,6 +631,23 @@ class TtsAudioScheduler {
   SubtitleDocument? get currentDocument => _document;
   int get syncOffsetMs => _syncOffsetMs;
 
+  void _resetProgressTracking([int? slotIndex]) {
+    if (slotIndex != null) {
+      _lastProgressCheckVideoPosMs[slotIndex] = -1;
+      _lastProgressCheckPlayerPosMs[slotIndex] = -1;
+      return;
+    }
+    _lastProgressCheckVideoPosMs[0] = -1;
+    _lastProgressCheckVideoPosMs[1] = -1;
+    _lastProgressCheckPlayerPosMs[0] = -1;
+    _lastProgressCheckPlayerPosMs[1] = -1;
+  }
+
+  void _resetRecoveryCounter() {
+    _recoveryItemId = -1;
+    _recoveryAttemptsForItem = 0;
+  }
+
   void setDocument(SubtitleDocument? document) {
     final alreadyCleared =
         document == null &&
@@ -468,6 +667,9 @@ class TtsAudioScheduler {
     _activeItem = null;
     _lastPlayedItemId = -1;
     _explicitSeekPending = false;
+    _needsResyncAfterInterruption = false;
+    _resetRecoveryCounter();
+    _resetProgressTracking();
     _lastRawVideoState = null;
     _lastRawVideoStateAt = null;
     final hadActiveOrPrepared =
@@ -478,27 +680,121 @@ class TtsAudioScheduler {
         _players[1].playing;
     _invalidateLoads();
     if (hadActiveOrPrepared) {
-      // Lưu Future stop() để _prepareItem/warmUp chờ xong trước khi nạp file mới,
-      // tránh lệnh stop() đến trễ đè lên câu đầu vừa warmUp của tập kế tiếp.
-      _pendingStopFuture = stop();
+      // Lưu Future stop() đã bọc timeout + catchError để _prepareItem/warmUp chờ xong
+      // mà không bao giờ bị "đầu độc" vĩnh viễn nếu backend ném lỗi.
+      _pendingStopFuture = stop()
+          .timeout(backendOpTimeout)
+          .catchError((Object e) {
+            debugPrint('TtsAudioScheduler setDocument stop error: $e');
+          });
+    } else {
+      _pendingStopFuture = Future<void>.value();
     }
   }
 
   Future<void> setEnabled(bool enabled) async {
     _enabled = enabled;
+    _resetRecoveryCounter();
+    _resetProgressTracking();
     if (!enabled) {
       _timelineEpoch++;
       _pendingVideoState = null;
-      await stop();
+      _lastPlayedItemId = -1;
+      _needsResyncAfterInterruption = false;
+      await stop()
+          .timeout(backendOpTimeout)
+          .catchError((Object e) {
+            debugPrint('TtsAudioScheduler setEnabled(false) stop error: $e');
+          });
+    } else {
+      _lastPlayedItemId = -1;
     }
+  }
+
+  /// Kiểm tra hoặc dựng lại backend TTS (ví dụ sau khi quay lại app hoặc bật lại lồng tiếng).
+  Future<void> recoverBackends({bool forceRebuild = false}) async {
+    if (_disposed) return;
+    _timelineEpoch++;
+    _resetRecoveryCounter();
+    _resetProgressTracking();
+    final invalidated = <bool>[false, false];
+
+    await Future.wait(
+      List<Future<void>>.generate(_players.length, (index) async {
+        final player = _players[index];
+        final wasUnhealthy = !player.isHealthy;
+        final shouldRebuild = forceRebuild || wasUnhealthy;
+        if (!shouldRebuild && !player.playing) {
+          return;
+        }
+        final wasPlaying = player.playing;
+        try {
+          await player
+              .recover(forceRebuild: shouldRebuild)
+              .timeout(recoverOpTimeout);
+        } catch (e) {
+          debugPrint('TtsAudioScheduler recover slot $index error: $e');
+        }
+        final stoppedByRecover = wasPlaying && !player.playing;
+        if (shouldRebuild || stoppedByRecover) {
+          invalidated[index] = true;
+          _loadEpochs[index]++;
+          _preparingItemIds[index] = null;
+          _prepared[index] = null;
+          _appliedToneKeys[index] = null;
+        }
+      }),
+    );
+
+    if (_disposed) return;
+    if (invalidated[0] || invalidated[1]) {
+      _currentPlayerIndex = -1;
+      _activeItemId = -1;
+      _activeItem = null;
+      _lastPlayedItemId = -1;
+      _explicitSeekPending = true;
+      _needsResyncAfterInterruption = true;
+    }
+
+    if (!_enabled) return;
+    final latest = _lastRawVideoState;
+    if (latest != null &&
+        latest.isPlaying &&
+        !latest.isBuffering &&
+        !latest.isScrubbing) {
+      unawaited(
+        onVideoStateUpdate(
+          positionMs: _estimateCurrentRawPositionMs(latest),
+          isPlaying: latest.isPlaying,
+          isBuffering: latest.isBuffering,
+          isScrubbing: latest.isScrubbing,
+          playbackSpeed: latest.playbackSpeed,
+        ),
+      );
+    }
+  }
+
+  /// Tự kiểm tra và phục hồi phiên âm thanh sau khi app quay lại từ nền/gián đoạn.
+  Future<void> recoverAfterResume() async {
+    if (_disposed || !_enabled) return;
+    await recoverBackends(forceRebuild: false);
   }
 
   Future<void> setVolume(double volume) async {
     _volume = volume.clamp(0, 1);
-    for (final p in _prepared) {
-      p?.appliedVolume = _volume;
-    }
-    await Future.wait(_players.map((player) => player.setVolume(_volume)));
+    await Future.wait(
+      List<Future<void>>.generate(_players.length, (index) async {
+        try {
+          await _players[index].setVolume(_volume).timeout(backendOpTimeout);
+          final prepared = _prepared[index];
+          if (prepared != null) {
+            prepared.appliedVolume = _volume;
+          }
+        } catch (e) {
+          debugPrint('TtsAudioScheduler setVolume slot $index error: $e');
+        }
+      }),
+    );
   }
 
   Future<void> setSyncOffsetMs(int offsetMs) async {
@@ -533,7 +829,12 @@ class TtsAudioScheduler {
         minDriftMs: 30,
       );
       if (!activePlayer.playing && !activePlayer.isCompleted) {
-        unawaited(activePlayer.play());
+        _triggerPlayWithRecovery(
+          _currentPlayerIndex,
+          matched,
+          effectivePos,
+          _timelineEpoch,
+        );
       }
       return;
     }
@@ -570,12 +871,18 @@ class TtsAudioScheduler {
     if (_disposed || index < 0 || index >= _players.length) return;
     final key = _toneKey;
     if (_appliedToneKeys[index] == key) return;
-    _appliedToneKeys[index] = key;
-    await _players[index].setVoiceTone(
-      pitch: _pitch,
-      warmth: _warmth,
-      brightness: _brightness,
-    );
+    try {
+      await _players[index]
+          .setVoiceTone(
+            pitch: _pitch,
+            warmth: _warmth,
+            brightness: _brightness,
+          )
+          .timeout(backendOpTimeout);
+      _appliedToneKeys[index] = key;
+    } catch (e) {
+      debugPrint('TtsAudioScheduler setVoiceTone slot $index error: $e');
+    }
   }
 
   /// Nạp trước câu đang chứa [positionMs], hoặc câu gần nhất sau vị trí này.
@@ -674,6 +981,141 @@ class TtsAudioScheduler {
     return null;
   }
 
+  void _triggerPlayWithRecovery(
+    int playerIndex,
+    SubtitleItem item,
+    int effectivePosMs,
+    int updateEpoch,
+  ) {
+    if (_disposed || !_enabled || playerIndex < 0 || playerIndex >= _players.length) {
+      return;
+    }
+    final player = _players[playerIndex];
+    final playFuture = player.play();
+    unawaited(
+      playFuture
+          .timeout(backendOpTimeout)
+          .then((ok) {
+            if (_disposed ||
+                !_enabled ||
+                updateEpoch != _timelineEpoch ||
+                _activeItemId != item.id ||
+                _currentPlayerIndex != playerIndex) {
+              return;
+            }
+            if ((!ok || !player.isHealthy) && !player.isCompleted) {
+              unawaited(
+                _recoverSlotAndReplay(
+                  playerIndex,
+                  item,
+                  effectivePosMs,
+                  updateEpoch,
+                ),
+              );
+            }
+          })
+          .catchError((Object error) {
+            debugPrint(
+              'TtsAudioScheduler play #${item.id} slot $playerIndex error: $error',
+            );
+            if (_disposed ||
+                !_enabled ||
+                updateEpoch != _timelineEpoch ||
+                _activeItemId != item.id ||
+                _currentPlayerIndex != playerIndex) {
+              return;
+            }
+            unawaited(
+              _recoverSlotAndReplay(
+                playerIndex,
+                item,
+                effectivePosMs,
+                updateEpoch,
+              ),
+            );
+          }),
+    );
+  }
+
+  Future<void> _recoverSlotAndReplay(
+    int playerIndex,
+    SubtitleItem item,
+    int effectivePosMs,
+    int updateEpoch,
+  ) async {
+    if (_disposed ||
+        !_enabled ||
+        updateEpoch != _timelineEpoch ||
+        playerIndex < 0 ||
+        playerIndex >= _players.length ||
+        _recoveringSlots[playerIndex]) {
+      return;
+    }
+    if (_recoveryItemId != item.id) {
+      _recoveryItemId = item.id;
+      _recoveryAttemptsForItem = 0;
+    }
+    if (_recoveryAttemptsForItem >= maxRecoveryAttemptsPerItem) {
+      return;
+    }
+    _recoveryAttemptsForItem++;
+    _recoveringSlots[playerIndex] = true;
+    try {
+      debugPrint(
+        'TtsAudioScheduler recovering slot $playerIndex for #${item.id} '
+        '(attempt $_recoveryAttemptsForItem/$maxRecoveryAttemptsPerItem)',
+      );
+      _loadEpochs[playerIndex]++;
+      _preparingItemIds[playerIndex] = null;
+      _prepared[playerIndex] = null;
+      _appliedToneKeys[playerIndex] = null;
+      _resetProgressTracking(playerIndex);
+      if (_currentPlayerIndex == playerIndex) {
+        _currentPlayerIndex = -1;
+        _activeItemId = -1;
+        _activeItem = null;
+      }
+
+      try {
+        await _players[playerIndex]
+            .recover(forceRebuild: true)
+            .timeout(recoverOpTimeout);
+      } catch (e) {
+        debugPrint('TtsAudioScheduler recover slot $playerIndex failed: $e');
+      }
+
+      if (_disposed || !_enabled || updateEpoch != _timelineEpoch) return;
+      final ready = await _prepareItem(
+        item,
+        playerIndex,
+        allowDuringRecovery: true,
+      );
+      if (!ready || _disposed || !_enabled || updateEpoch != _timelineEpoch) {
+        return;
+      }
+      final latest = _lastRawVideoState;
+      if (latest == null ||
+          !latest.isPlaying ||
+          latest.isBuffering ||
+          latest.isScrubbing) {
+        return;
+      }
+      _explicitSeekPending = true;
+      _lastPlayedItemId = -1;
+      unawaited(
+        onVideoStateUpdate(
+          positionMs: _estimateCurrentRawPositionMs(latest),
+          isPlaying: latest.isPlaying,
+          isBuffering: latest.isBuffering,
+          isScrubbing: latest.isScrubbing,
+          playbackSpeed: latest.playbackSpeed,
+        ),
+      );
+    } finally {
+      _recoveringSlots[playerIndex] = false;
+    }
+  }
+
   Future<void> _handleVideoState(_VideoState state) async {
     if (_disposed || !_enabled) return;
     final updateEpoch = _timelineEpoch;
@@ -700,16 +1142,28 @@ class TtsAudioScheduler {
     }
 
     if (_activeItemId == item.id && _currentPlayerIndex >= 0) {
-      final player = _players[_currentPlayerIndex];
-      final prepared = _prepared[_currentPlayerIndex];
+      final slot = _currentPlayerIndex;
+      if (_recoveringSlots[slot]) return;
+      final player = _players[slot];
+      final prepared = _prepared[slot];
+      if (!player.isHealthy) {
+        unawaited(_recoverSlotAndReplay(slot, item, effectivePosMs, updateEpoch));
+        return;
+      }
       if (prepared != null) {
         final effectiveSpeed = calculateAudioPlaybackSpeed(
           ttsSpeed: prepared.speed,
           videoSpeed: state.playbackSpeed,
         );
         if ((prepared.appliedSpeed - effectiveSpeed).abs() > 0.001) {
-          prepared.appliedSpeed = effectiveSpeed;
-          await player.setSpeed(effectiveSpeed);
+          try {
+            await player.setSpeed(effectiveSpeed).timeout(backendOpTimeout);
+            prepared.appliedSpeed = effectiveSpeed;
+          } catch (e) {
+            debugPrint('TtsAudioScheduler setSpeed slot $slot error: $e');
+            unawaited(_recoverSlotAndReplay(slot, item, effectivePosMs, updateEpoch));
+            return;
+          }
         }
       }
       if (_needsResyncAfterInterruption) {
@@ -718,7 +1172,39 @@ class TtsAudioScheduler {
       }
       if (updateEpoch != _timelineEpoch) return;
       if (!player.playing && !player.isCompleted) {
-        unawaited(player.play());
+        _triggerPlayWithRecovery(slot, item, effectivePosMs, updateEpoch);
+      } else if (player.playing &&
+          !player.isCompleted &&
+          prepared != null &&
+          player.supportsExactProgressCheck) {
+        final lastVideoPos = _lastProgressCheckVideoPosMs[slot];
+        if (lastVideoPos < 0 || effectivePosMs < lastVideoPos) {
+          _lastProgressCheckVideoPosMs[slot] = effectivePosMs;
+          _lastProgressCheckPlayerPosMs[slot] = player.position.inMilliseconds;
+        } else if (effectivePosMs - lastVideoPos >= progressCheckIntervalMs) {
+          final actualMs = await player
+              .getExactPositionMs()
+              .timeout(backendOpTimeout)
+              .catchError((Object _) => _lastProgressCheckPlayerPosMs[slot]);
+          if (updateEpoch != _timelineEpoch || _activeItemId != item.id) return;
+          final expectedMs = calculateSourceOffsetMs(
+            timelineOffsetMs: max(0, effectivePosMs - item.startMs),
+            speed: prepared.speed,
+            explicitSeek: true,
+          );
+          final prevPlayerPos = _lastProgressCheckPlayerPosMs[slot];
+          final frozen = actualMs <= prevPlayerPos + 20;
+          final severelyBehind = expectedMs - actualMs >= 1200;
+          if ((frozen || severelyBehind) &&
+              expectedMs < prepared.durationMs - 200) {
+            unawaited(
+              _recoverSlotAndReplay(slot, item, effectivePosMs, updateEpoch),
+            );
+            return;
+          }
+          _lastProgressCheckVideoPosMs[slot] = effectivePosMs;
+          _lastProgressCheckPlayerPosMs[slot] = actualMs;
+        }
       }
       _preloadAfter(item);
       return;
@@ -775,17 +1261,35 @@ class TtsAudioScheduler {
       return;
     }
 
+    final player = _players[preparedIndex];
+    if (!player.isHealthy) {
+      unawaited(
+        _recoverSlotAndReplay(preparedIndex, item, effectivePosMs, updateEpoch),
+      );
+      return;
+    }
+
     final oldPlayerIndex = _currentPlayerIndex;
     if (oldPlayerIndex >= 0 && oldPlayerIndex != preparedIndex) {
-      unawaited(_players[oldPlayerIndex].stop());
+      unawaited(
+        _players[oldPlayerIndex]
+            .stop()
+            .timeout(backendOpTimeout)
+            .catchError((Object e) {
+              debugPrint(
+                'TtsAudioScheduler stop old slot $oldPlayerIndex error: $e',
+              );
+            }),
+      );
     }
     if (updateEpoch != _timelineEpoch) return;
     _currentPlayerIndex = preparedIndex;
     _activeItemId = item.id;
     _activeItem = item;
     _lastPlayedItemId = item.id;
+    _lastProgressCheckVideoPosMs[preparedIndex] = effectivePosMs;
+    _lastProgressCheckPlayerPosMs[preparedIndex] = sourceOffsetMs;
 
-    final player = _players[preparedIndex];
     final needsSeek = sourceOffsetMs > 0 || !prepared.atStart;
     final targetSpeed = calculateAudioPlaybackSpeed(
       ttsSpeed: prepared.speed,
@@ -794,20 +1298,32 @@ class TtsAudioScheduler {
     final needsSpeed = (prepared.appliedSpeed - targetSpeed).abs() > 0.001;
     final needsVolume = (prepared.appliedVolume - _volume).abs() > 0.001;
 
-    if (needsSeek) {
-      await player.seek(Duration(milliseconds: sourceOffsetMs));
-    }
-    if (needsSpeed) {
-      prepared.appliedSpeed = targetSpeed;
-      await player.setSpeed(targetSpeed);
-    }
-    if (needsVolume) {
-      prepared.appliedVolume = _volume;
-      await player.setVolume(_volume);
+    try {
+      if (needsSeek) {
+        await player
+            .seek(Duration(milliseconds: sourceOffsetMs))
+            .timeout(backendOpTimeout);
+      }
+      if (needsSpeed) {
+        await player.setSpeed(targetSpeed).timeout(backendOpTimeout);
+        prepared.appliedSpeed = targetSpeed;
+      }
+      if (needsVolume) {
+        await player.setVolume(_volume).timeout(backendOpTimeout);
+        prepared.appliedVolume = _volume;
+      }
+    } catch (e) {
+      debugPrint(
+        'TtsAudioScheduler prepare-to-play #${item.id} slot $preparedIndex error: $e',
+      );
+      unawaited(
+        _recoverSlotAndReplay(preparedIndex, item, effectivePosMs, updateEpoch),
+      );
+      return;
     }
     if (updateEpoch != _timelineEpoch) return;
     prepared.atStart = false;
-    unawaited(player.play());
+    _triggerPlayWithRecovery(preparedIndex, item, effectivePosMs, updateEpoch);
     _preloadAfter(item);
   }
 
@@ -819,7 +1335,17 @@ class TtsAudioScheduler {
     _activeItemId = -1;
     _activeItem = null;
     _lastPlayedItemId = -1;
-    await Future.wait(_players.map((player) => player.stop()));
+    _resetRecoveryCounter();
+    _resetProgressTracking();
+    await Future.wait(
+      List<Future<void>>.generate(_players.length, (index) async {
+        try {
+          await _players[index].stop().timeout(backendOpTimeout);
+        } catch (e) {
+          debugPrint('TtsAudioScheduler onSeek stop slot $index error: $e');
+        }
+      }),
+    );
     _currentPlayerIndex = -1;
     for (final p in _prepared) {
       p?.atStart = false;
@@ -844,15 +1370,37 @@ class TtsAudioScheduler {
 
   Future<void> pause() async {
     if (_currentPlayerIndex >= 0 && _players[_currentPlayerIndex].playing) {
-      await _players[_currentPlayerIndex].pause();
+      _resetProgressTracking(_currentPlayerIndex);
+      try {
+        await _players[_currentPlayerIndex].pause().timeout(backendOpTimeout);
+      } catch (e) {
+        debugPrint('TtsAudioScheduler pause error: $e');
+      }
     }
   }
 
   Future<void> resume() async {
     if (!_enabled || _currentPlayerIndex < 0) return;
-    final player = _players[_currentPlayerIndex];
+    final slot = _currentPlayerIndex;
+    final player = _players[slot];
+    final item = _activeItem;
+    if (!player.isHealthy) {
+      unawaited(recoverBackends(forceRebuild: false));
+      return;
+    }
     if (!player.isCompleted) {
-      unawaited(player.play());
+      if (item != null) {
+        final rawPos = _lastRawVideoState != null
+            ? _estimateCurrentRawPositionMs(_lastRawVideoState!)
+            : item.startMs;
+        final effectivePos = calculateEffectivePositionMs(
+          videoPositionMs: rawPos,
+          syncOffsetMs: _syncOffsetMs,
+        );
+        _triggerPlayWithRecovery(slot, item, effectivePos, _timelineEpoch);
+      } else {
+        unawaited(player.play().timeout(backendOpTimeout).catchError((_) => false));
+      }
     }
   }
 
@@ -867,25 +1415,49 @@ class TtsAudioScheduler {
     _currentPlayerIndex = -1;
     _activeItemId = -1;
     _activeItem = null;
+    _resetProgressTracking();
     for (final p in _prepared) {
       p?.atStart = false;
     }
     if (!needsStop) return;
-    await Future.wait(_players.map((player) => player.stop()));
+    await Future.wait(
+      List<Future<void>>.generate(_players.length, (index) async {
+        try {
+          await _players[index].stop().timeout(backendOpTimeout);
+        } catch (e) {
+          debugPrint('TtsAudioScheduler stop slot $index error: $e');
+        }
+      }),
+    );
   }
 
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
     _invalidateLoads();
-    await Future.wait(_players.map((player) => player.dispose()));
+    await Future.wait(
+      _players.map(
+        (player) => player
+            .dispose()
+            .timeout(backendOpTimeout)
+            .catchError((Object _) {}),
+      ),
+    );
   }
 
-  Future<bool> _prepareItem(SubtitleItem item, int playerIndex) async {
+  Future<bool> _prepareItem(
+    SubtitleItem item,
+    int playerIndex, {
+    bool allowDuringRecovery = false,
+  }) async {
     if (_disposed || !_enabled || !_hasUsableAudio(item)) return false;
+    if (!allowDuringRecovery && _recoveringSlots[playerIndex]) return false;
     final path = item.audioFilePath!;
     final existing = _prepared[playerIndex];
-    if (existing?.itemId == item.id && existing?.path == path && existing!.atStart) {
+    if (existing?.itemId == item.id &&
+        existing?.path == path &&
+        existing!.atStart &&
+        _players[playerIndex].isHealthy) {
       return true;
     }
     if (_preparingItemIds[playerIndex] != null) return false;
@@ -901,15 +1473,31 @@ class TtsAudioScheduler {
     _preparingItemIds[playerIndex] = item.id;
     try {
       // Chờ lệnh stop() của lần setDocument trước kết thúc để không đua với setFilePath mới.
-      await _pendingStopFuture;
+      await _pendingStopFuture
+          .timeout(backendOpTimeout)
+          .catchError((Object _) {});
       if (_disposed || !_enabled || epoch != _loadEpochs[playerIndex]) {
         return false;
       }
       final player = _players[playerIndex];
-      if (player.playing || existing != null) {
-        await player.stop();
+      if (!player.isHealthy) {
+        await player.recover(forceRebuild: true).timeout(recoverOpTimeout);
+        _appliedToneKeys[playerIndex] = null;
+        if (_disposed || !_enabled || epoch != _loadEpochs[playerIndex]) {
+          return false;
+        }
       }
-      final duration = await player.setFilePath(path);
+      if (player.playing || existing != null) {
+        await player
+            .stop()
+            .timeout(backendOpTimeout)
+            .catchError((Object e) {
+              debugPrint(
+                'TtsAudioScheduler prepare stop slot $playerIndex error: $e',
+              );
+            });
+      }
+      final duration = await player.setFilePath(path).timeout(backendOpTimeout);
       if (_disposed || epoch != _loadEpochs[playerIndex]) return false;
       final durationMs = duration?.inMilliseconds ?? item.audioDurationMs;
       if (durationMs <= 0) return false;
@@ -924,9 +1512,9 @@ class TtsAudioScheduler {
         videoSpeed: _lastVideoSpeed,
       );
       if ((player.speed - effectiveSpeed).abs() > 0.001) {
-        await player.setSpeed(effectiveSpeed);
+        await player.setSpeed(effectiveSpeed).timeout(backendOpTimeout);
       }
-      await player.setVolume(_volume);
+      await player.setVolume(_volume).timeout(backendOpTimeout);
       await _applyToneToPlayer(playerIndex);
       _prepared[playerIndex] = _PreparedAudio(
         itemId: item.id,
@@ -941,6 +1529,14 @@ class TtsAudioScheduler {
     } catch (error) {
       debugPrint('TtsAudioScheduler prepare #${item.id} error: $error');
       _prepared[playerIndex] = null;
+      if (!_players[playerIndex].isHealthy && !allowDuringRecovery) {
+        unawaited(
+          _players[playerIndex]
+              .recover(forceRebuild: true)
+              .timeout(recoverOpTimeout)
+              .catchError((Object _) => false),
+        );
+      }
       return false;
     } finally {
       if (epoch == _loadEpochs[playerIndex]) {
@@ -955,24 +1551,40 @@ class TtsAudioScheduler {
     int effectivePositionMs, {
     int minDriftMs = resyncThresholdMs,
   }) async {
-    final prepared = _prepared[_currentPlayerIndex];
+    final slot = _currentPlayerIndex;
+    if (slot < 0 || slot >= _prepared.length) return;
+    final prepared = _prepared[slot];
     if (prepared == null) return;
     final expectedMs = calculateSourceOffsetMs(
       timelineOffsetMs: max(0, effectivePositionMs - item.startMs),
       speed: prepared.speed,
       explicitSeek: true,
     ).clamp(0, prepared.durationMs);
-    final actualMs = await player.getExactPositionMs();
-    final driftMs = (actualMs - expectedMs).abs();
-    if (driftMs > minDriftMs && expectedMs < prepared.durationMs) {
-      prepared.atStart = false;
-      await player.seek(Duration(milliseconds: expectedMs));
+    try {
+      final actualMs = await player.getExactPositionMs().timeout(backendOpTimeout);
+      final driftMs = (actualMs - expectedMs).abs();
+      if (driftMs > minDriftMs && expectedMs < prepared.durationMs) {
+        prepared.atStart = false;
+        await player
+            .seek(Duration(milliseconds: expectedMs))
+            .timeout(backendOpTimeout);
+        _lastProgressCheckVideoPosMs[slot] = effectivePositionMs;
+        _lastProgressCheckPlayerPosMs[slot] = expectedMs;
+      }
+    } catch (e) {
+      debugPrint('TtsAudioScheduler _resyncOnce error: $e');
     }
   }
 
   Future<void> _stopCurrentAudio() async {
     if (_currentPlayerIndex >= 0) {
-      await _players[_currentPlayerIndex].stop();
+      final slot = _currentPlayerIndex;
+      _resetProgressTracking(slot);
+      try {
+        await _players[slot].stop().timeout(backendOpTimeout);
+      } catch (e) {
+        debugPrint('TtsAudioScheduler _stopCurrentAudio slot $slot error: $e');
+      }
     }
     _currentPlayerIndex = -1;
     _activeItemId = -1;

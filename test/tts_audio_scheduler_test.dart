@@ -16,17 +16,33 @@ class _FakeTtsPlayerBackend implements TtsPlayerBackend {
   int setVolumeCount = 0;
   int playCount = 0;
   int stopCount = 0;
+  int recoverCount = 0;
   bool _playing = false;
   bool _completed = false;
+  bool _healthy = true;
+  bool supportsExactProgressCheckFlag = false;
+  bool playResult = true;
+  bool failPlayOnce = false;
+  bool throwOnStopOnce = false;
+  bool stopPlayingOnRecover = true;
   double _speed = 1.0;
   Duration _position = Duration.zero;
   int durationMs = 1500;
+  int exactPositionMsOverride = -1;
 
   @override
   bool get playing => _playing;
 
   @override
   bool get isCompleted => _completed;
+
+  @override
+  bool get isHealthy => _healthy;
+
+  set healthy(bool value) => _healthy = value;
+
+  @override
+  bool get supportsExactProgressCheck => supportsExactProgressCheckFlag;
 
   @override
   double get speed => _speed;
@@ -41,6 +57,7 @@ class _FakeTtsPlayerBackend implements TtsPlayerBackend {
     setVolumeCount = 0;
     playCount = 0;
     stopCount = 0;
+    recoverCount = 0;
   }
 
   @override
@@ -54,11 +71,24 @@ class _FakeTtsPlayerBackend implements TtsPlayerBackend {
   }
 
   @override
-  Future<void> play() async {
+  Future<bool> play() async {
     playCount++;
     calls.add('play');
+    if (failPlayOnce) {
+      failPlayOnce = false;
+      _playing = false;
+      _healthy = false;
+      return false;
+    }
+    if (!playResult) {
+      _playing = false;
+      _healthy = false;
+      return false;
+    }
     _playing = true;
     _completed = false;
+    _healthy = true;
+    return true;
   }
 
   @override
@@ -71,6 +101,10 @@ class _FakeTtsPlayerBackend implements TtsPlayerBackend {
   Future<void> stop() async {
     stopCount++;
     calls.add('stop');
+    if (throwOnStopOnce) {
+      throwOnStopOnce = false;
+      throw StateError('simulated stop error');
+    }
     _playing = false;
     _completed = false;
     _position = Duration.zero;
@@ -107,7 +141,19 @@ class _FakeTtsPlayerBackend implements TtsPlayerBackend {
   }
 
   @override
-  Future<int> getExactPositionMs() async => _position.inMilliseconds;
+  Future<int> getExactPositionMs() async =>
+      exactPositionMsOverride >= 0 ? exactPositionMsOverride : _position.inMilliseconds;
+
+  @override
+  Future<bool> recover({bool forceRebuild = true}) async {
+    recoverCount++;
+    calls.add('recover:$forceRebuild');
+    if (stopPlayingOnRecover) {
+      _playing = false;
+    }
+    _healthy = true;
+    return true;
+  }
 
   @override
   Future<void> dispose() async {
@@ -542,6 +588,220 @@ void main() {
       expect(p0.stopCount, 0);
       expect(p1.stopCount, 0);
 
+      await scheduler.dispose();
+    });
+
+    test('stop error during setDocument never poisons subsequent warmUp or playback', () async {
+      final doc1 = SubtitleDocument([
+        SubtitleItem(
+          id: 1,
+          startMs: 0,
+          endMs: 2000,
+          originalText: 'A',
+          translatedText: 'A',
+          audioFilePath: audio1.path,
+          audioDurationMs: 1500,
+        ),
+      ]);
+      final doc2 = SubtitleDocument([
+        SubtitleItem(
+          id: 2,
+          startMs: 0,
+          endMs: 2000,
+          originalText: 'B',
+          translatedText: 'B',
+          audioFilePath: audio2.path,
+          audioDurationMs: 1500,
+        ),
+      ]);
+      final p0 = _FakeTtsPlayerBackend();
+      final p1 = _FakeTtsPlayerBackend();
+      final scheduler = TtsAudioScheduler.forTesting(doc1, players: [p0, p1]);
+
+      await scheduler.warmUp(0);
+      await scheduler.onVideoStateUpdate(
+        positionMs: 100,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      expect(p0.playing, isTrue);
+
+      p0.throwOnStopOnce = true;
+      scheduler.setDocument(doc2);
+      await scheduler.warmUp(0);
+      await scheduler.onVideoStateUpdate(
+        positionMs: 100,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      expect(p0.playing, isTrue);
+      await scheduler.dispose();
+    });
+
+    test('play returning false automatically triggers recover and retries playback', () async {
+      final doc = SubtitleDocument([
+        SubtitleItem(
+          id: 1,
+          startMs: 0,
+          endMs: 3000,
+          originalText: 'A',
+          translatedText: 'A',
+          audioFilePath: audio1.path,
+          audioDurationMs: 2000,
+        ),
+      ]);
+      final p0 = _FakeTtsPlayerBackend()..failPlayOnce = true;
+      final p1 = _FakeTtsPlayerBackend();
+      final scheduler = TtsAudioScheduler.forTesting(doc, players: [p0, p1]);
+
+      await scheduler.warmUp(0);
+      await scheduler.onVideoStateUpdate(
+        positionMs: 100,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(p0.recoverCount, 1);
+      expect(p0.playCount, greaterThanOrEqualTo(2));
+      expect(p0.playing, isTrue);
+      expect(p0.isHealthy, isTrue);
+      await scheduler.dispose();
+    });
+
+    test('frozen exact position while video advances triggers render-stall recovery', () async {
+      final doc = SubtitleDocument([
+        SubtitleItem(
+          id: 1,
+          startMs: 0,
+          endMs: 5000,
+          originalText: 'A',
+          translatedText: 'A',
+          audioFilePath: audio1.path,
+          audioDurationMs: 4500,
+        ),
+      ]);
+      final p0 = _FakeTtsPlayerBackend()
+        ..durationMs = 4500
+        ..supportsExactProgressCheckFlag = true
+        ..exactPositionMsOverride = 100;
+      final p1 = _FakeTtsPlayerBackend();
+      final scheduler = TtsAudioScheduler.forTesting(doc, players: [p0, p1]);
+
+      await scheduler.warmUp(0);
+      await scheduler.onVideoStateUpdate(
+        positionMs: 100,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      // Seed progress tracking baseline.
+      await scheduler.onVideoStateUpdate(
+        positionMs: 200,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      // Video advanced >= 1800ms while exact native audio position stayed frozen at 100ms.
+      await scheduler.onVideoStateUpdate(
+        positionMs: 2100,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(p0.recoverCount, 1);
+      expect(p0.playing, isTrue);
+      await scheduler.dispose();
+    });
+
+    test('setEnabled false then true resets _lastPlayedItemId so current cue resumes', () async {
+      final doc = SubtitleDocument([
+        SubtitleItem(
+          id: 1,
+          startMs: 0,
+          endMs: 3000,
+          originalText: 'A',
+          translatedText: 'A',
+          audioFilePath: audio1.path,
+          audioDurationMs: 2500,
+        ),
+      ]);
+      final p0 = _FakeTtsPlayerBackend()..durationMs = 2500;
+      final p1 = _FakeTtsPlayerBackend();
+      final scheduler = TtsAudioScheduler.forTesting(doc, players: [p0, p1]);
+
+      await scheduler.warmUp(0);
+      await scheduler.onVideoStateUpdate(
+        positionMs: 100,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      expect(p0.playing, isTrue);
+
+      await scheduler.setEnabled(false);
+      expect(p0.playing, isFalse);
+
+      await scheduler.setEnabled(true);
+      await scheduler.onVideoStateUpdate(
+        positionMs: 400,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(p0.playing, isTrue);
+      await scheduler.dispose();
+    });
+
+    test('recoverBackends(forceRebuild: false) replays when native recover stops a dead engine', () async {
+      final doc = SubtitleDocument([
+        SubtitleItem(
+          id: 1,
+          startMs: 0,
+          endMs: 4000,
+          originalText: 'A',
+          translatedText: 'A',
+          audioFilePath: audio1.path,
+          audioDurationMs: 3500,
+        ),
+      ]);
+      final p0 = _FakeTtsPlayerBackend()
+        ..durationMs = 3500
+        ..stopPlayingOnRecover = true;
+      final p1 = _FakeTtsPlayerBackend();
+      final scheduler = TtsAudioScheduler.forTesting(doc, players: [p0, p1]);
+
+      await scheduler.warmUp(0);
+      await scheduler.onVideoStateUpdate(
+        positionMs: 100,
+        isPlaying: true,
+        isBuffering: false,
+        isScrubbing: false,
+        playbackSpeed: 1.0,
+      );
+      expect(p0.playing, isTrue);
+
+      p0.resetCounts();
+      await scheduler.recoverBackends(forceRebuild: false);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(p0.recoverCount, 1);
+      expect(p0.playCount, greaterThanOrEqualTo(1));
+      expect(p0.playing, isTrue);
       await scheduler.dispose();
     });
   });

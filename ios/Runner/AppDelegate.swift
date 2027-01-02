@@ -29,6 +29,7 @@ import KsubTinyAsr
     super.applicationDidBecomeActive(application)
     configurePlaybackAudioSession()
     livePcmPlayer?.resumeIfNeeded()
+    iosTtsPool?.recoverAllIfNeeded()
   }
 
   private func configurePlaybackAudioSession() {
@@ -1307,6 +1308,18 @@ private final class IosTtsAudioPool {
     players.removeAll()
   }
 
+  func recoverAllIfNeeded() {
+    queue.async { [weak self] in
+      guard let self = self, !self.disposed else { return }
+      for player in self.players.values {
+        player.recoverAfterSessionEventLocked(
+          reason: "app_active",
+          forceRebuild: false
+        )
+      }
+    }
+  }
+
   func handleMethodCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any]
     guard let playerId = (args?["playerId"] as? NSNumber)?.intValue else {
@@ -1423,6 +1436,17 @@ private final class IosTtsAudioPool {
         DispatchQueue.main.async { result(ms) }
       }
 
+    case "recover":
+      let forceRebuild = (args?["forceRebuild"] as? NSNumber)?.boolValue ?? true
+      queue.async { [weak self] in
+        guard let self = self, !self.disposed else {
+          DispatchQueue.main.async { result(false) }
+          return
+        }
+        let ok = self.players[playerId]?.recoverEngineLocked(forceRebuild: forceRebuild) ?? true
+        DispatchQueue.main.async { result(ok) }
+      }
+
     case "dispose":
       queue.async { [weak self] in
         guard let self = self else {
@@ -1444,11 +1468,27 @@ private final class IosTtsAudioPool {
     if let existing = players[id] {
       return existing
     }
-    let created = IosTtsAudioPlayer(playerId: id, pool: self) { [weak self] completedId in
-      DispatchQueue.main.async {
-        self?.channel.invokeMethod("onCompleted", arguments: ["playerId": completedId])
+    let created = IosTtsAudioPlayer(
+      playerId: id,
+      pool: self,
+      onCompleted: { [weak self] completedId in
+        DispatchQueue.main.async {
+          self?.channel.invokeMethod("onCompleted", arguments: ["playerId": completedId])
+        }
+      },
+      onStateChanged: { [weak self] changedId, playing, errorMessage in
+        DispatchQueue.main.async {
+          var payload: [String: Any] = [
+            "playerId": changedId,
+            "playing": playing,
+          ]
+          if let err = errorMessage, !err.isEmpty {
+            payload["error"] = err
+          }
+          self?.channel.invokeMethod("onStateChanged", arguments: payload)
+        }
       }
-    }
+    )
     players[id] = created
     return created
   }
@@ -1456,10 +1496,12 @@ private final class IosTtsAudioPool {
 
 private final class IosTtsAudioPlayer {
   private static let eqFrequencies: [Float] = [60.0, 230.0, 910.0, 3600.0, 14000.0]
+  private static let renderStallThresholdSec: TimeInterval = 1.5
 
   private let playerId: Int
   private weak var pool: IosTtsAudioPool?
   private let onCompleted: (Int) -> Void
+  private let onStateChanged: (Int, Bool, String?) -> Void
 
   // Mỗi slot TTS giữ AVAudioEngine riêng để preload câu kế tiếp ở slot dự phòng
   // KHÔNG bao giờ gọi attach/disconnect/connect lên engine đang chạy của slot còn lại.
@@ -1469,6 +1511,9 @@ private final class IosTtsAudioPlayer {
   private var equalizer: AVAudioUnitEQ?
   private var engineFormat: AVAudioFormat?
   private var configObserver: NSObjectProtocol?
+  private var interruptionObserver: NSObjectProtocol?
+  private var routeObserver: NSObjectProtocol?
+  private var mediaResetObserver: NSObjectProtocol?
 
   private var audioFile: AVAudioFile?
   private var totalFrames: AVAudioFramePosition = 0
@@ -1480,8 +1525,14 @@ private final class IosTtsAudioPlayer {
   private(set) var isPlaying = false
   private var isPaused = false
   private var isCompleted = false
+  private var wasPlayingBeforeInterruption = false
+  private var needsEngineRebuild = false
   private var pausedFrame: AVAudioFramePosition?
   private var disposed = false
+
+  private var playStartedUptime: TimeInterval = 0
+  private var lastObservedSampleTime: AVAudioFramePosition = -1
+  private var lastRenderProgressUptime: TimeInterval = 0
 
   private var playbackRate: Float = 1.0
   private var pitchFactor: Float = 1.0
@@ -1494,10 +1545,187 @@ private final class IosTtsAudioPlayer {
   private var appliedEqEnabled: Bool?
   private var appliedBandGainsDb: [Float] = []
 
-  init(playerId: Int, pool: IosTtsAudioPool, onCompleted: @escaping (Int) -> Void) {
+  init(
+    playerId: Int,
+    pool: IosTtsAudioPool,
+    onCompleted: @escaping (Int) -> Void,
+    onStateChanged: @escaping (Int, Bool, String?) -> Void
+  ) {
     self.playerId = playerId
     self.pool = pool
     self.onCompleted = onCompleted
+    self.onStateChanged = onStateChanged
+    registerSessionObservers()
+  }
+
+  deinit {
+    unregisterSessionObservers()
+  }
+
+  private func registerSessionObservers() {
+    let center = NotificationCenter.default
+    let session = AVAudioSession.sharedInstance()
+
+    interruptionObserver = center.addObserver(
+      forName: AVAudioSession.interruptionNotification,
+      object: session,
+      queue: nil
+    ) { [weak self] notification in
+      let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+      let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+      guard let self = self, let pool = self.pool else { return }
+      pool.queue.async { [weak self] in
+        guard let self = self, !self.disposed,
+              let rawType = rawType,
+              let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
+          return
+        }
+        switch type {
+        case .began:
+          if self.isPlaying {
+            self.pausedFrame = self.currentFrameLocked()
+            self.wasPlayingBeforeInterruption = true
+            self.playerNode?.pause()
+            self.isPlaying = false
+            self.isPaused = true
+            self.needsEngineRebuild = true
+            self.resetRenderTrackingLocked()
+            self.onStateChanged(self.playerId, false, nil)
+          } else if self.engine != nil {
+            self.needsEngineRebuild = true
+          }
+        case .ended:
+          let shouldResume = rawOptions.map {
+            AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume)
+          } ?? true
+          let autoResume = self.wasPlayingBeforeInterruption && shouldResume
+          self.wasPlayingBeforeInterruption = false
+          self.needsEngineRebuild = true
+          guard autoResume, self.isPaused, self.audioFile != nil else { return }
+          self.recoverAfterSessionEventLocked(
+            reason: "interruption_ended",
+            forceRebuild: true,
+            forceResumePaused: true
+          )
+        @unknown default:
+          break
+        }
+      }
+    }
+
+    routeObserver = center.addObserver(
+      forName: AVAudioSession.routeChangeNotification,
+      object: session,
+      queue: nil
+    ) { [weak self] notification in
+      let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+      guard let self = self, let pool = self.pool else { return }
+      pool.queue.async { [weak self] in
+        guard let self = self, !self.disposed else { return }
+        let reason = rawReason.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
+        let currentSession = AVAudioSession.sharedInstance()
+        let categoryClobbered = self.isAudioSessionClobbered(currentSession)
+        let relevant = reason == .newDeviceAvailable
+          || reason == .oldDeviceUnavailable
+          || reason == .override
+          || reason == .wakeFromSleep
+          || reason == .routeConfigurationChange
+          || (reason == .categoryChange && categoryClobbered)
+        guard relevant else { return }
+        let forceRebuild = reason == .newDeviceAvailable
+          || reason == .oldDeviceUnavailable
+          || reason == .wakeFromSleep
+          || reason == .routeConfigurationChange
+        self.recoverAfterSessionEventLocked(
+          reason: "route_change",
+          forceRebuild: forceRebuild
+        )
+      }
+    }
+
+    mediaResetObserver = center.addObserver(
+      forName: AVAudioSession.mediaServicesWereResetNotification,
+      object: session,
+      queue: nil
+    ) { [weak self] _ in
+      guard let self = self, let pool = self.pool else { return }
+      pool.queue.async { [weak self] in
+        guard let self = self, !self.disposed else { return }
+        let wasPlaying = self.isPlaying
+        if wasPlaying {
+          self.seekFrame = self.currentFrameLocked()
+        }
+        self.scheduleToken &+= 1
+        self.teardownEngineLocked()
+        self.needsEngineRebuild = true
+        self.isPlaying = false
+        self.wasPlayingBeforeInterruption = false
+        self.resetRenderTrackingLocked()
+        guard wasPlaying else { return }
+        self.recoverAfterSessionEventLocked(
+          reason: "media_services_reset",
+          forceRebuild: true,
+          forceResumePaused: true
+        )
+      }
+    }
+  }
+
+  private func unregisterSessionObservers() {
+    let center = NotificationCenter.default
+    if let observer = interruptionObserver {
+      center.removeObserver(observer)
+      interruptionObserver = nil
+    }
+    if let observer = routeObserver {
+      center.removeObserver(observer)
+      routeObserver = nil
+    }
+    if let observer = mediaResetObserver {
+      center.removeObserver(observer)
+      mediaResetObserver = nil
+    }
+  }
+
+  private func isAudioSessionClobbered(_ session: AVAudioSession) -> Bool {
+    return session.category != .playback
+      || session.mode != .default
+      || !session.categoryOptions.contains(.mixWithOthers)
+  }
+
+  private func markPlaybackStartedLocked() {
+    let now = ProcessInfo.processInfo.systemUptime
+    playStartedUptime = now
+    lastObservedSampleTime = -1
+    lastRenderProgressUptime = now
+  }
+
+  private func resetRenderTrackingLocked() {
+    playStartedUptime = 0
+    lastObservedSampleTime = -1
+    lastRenderProgressUptime = 0
+  }
+
+  private func updateRenderProgressLocked(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> AVAudioFramePosition? {
+    guard let node = playerNode,
+          hasScheduledSegment,
+          let renderTime = node.lastRenderTime,
+          let playerTime = node.playerTime(forNodeTime: renderTime) else {
+      return nil
+    }
+    let sampleTime = playerTime.sampleTime
+    if sampleTime >= 0 && sampleTime != lastObservedSampleTime {
+      lastObservedSampleTime = sampleTime
+      lastRenderProgressUptime = now
+    }
+    return sampleTime
+  }
+
+  private func isRenderStalledLocked(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    guard isPlaying, !isPaused, !isCompleted else { return false }
+    _ = updateRenderProgressLocked(now: now)
+    return playStartedUptime > 0
+      && (now - lastRenderProgressUptime) >= Self.renderStallThresholdSec
   }
 
   private static func detectLeadingSilenceFrame(
@@ -1566,17 +1794,22 @@ private final class IosTtsAudioPlayer {
 
       scheduleToken &+= 1
       playerNode?.stop()
+      timePitch?.reset()
+      equalizer?.reset()
       hasScheduledSegment = false
       isPlaying = false
       isPaused = false
       isCompleted = false
+      wasPlayingBeforeInterruption = false
       pausedFrame = nil
+      resetRenderTrackingLocked()
       leadingTrimFrame = trimFrame
       seekFrame = trimFrame
       audioFile = file
       totalFrames = frames
 
-      if setupEngineIfNeededLocked(format: format) {
+      if setupEngineIfNeededLocked(format: format, forceRebuild: needsEngineRebuild) {
+        needsEngineRebuild = false
         if let eng = engine, !eng.isRunning {
           eng.prepare()
         }
@@ -1594,18 +1827,31 @@ private final class IosTtsAudioPlayer {
     guard !disposed, let file = audioFile else {
       return false
     }
-    let wasRunning = engine?.isRunning ?? false
-    guard setupEngineIfNeededLocked(format: file.processingFormat),
-          ensureEngineRunningLocked(),
+    let stalled = isPlaying && isRenderStalledLocked()
+    let forceRebuild = needsEngineRebuild || stalled
+    let hadHealthyRunningEngine = !forceRebuild && (engine?.isRunning ?? false)
+    guard setupEngineIfNeededLocked(format: file.processingFormat, forceRebuild: forceRebuild) else {
+      needsEngineRebuild = true
+      isPlaying = false
+      onStateChanged(playerId, false, "engine_setup_failed")
+      return false
+    }
+    needsEngineRebuild = false
+    guard ensureEngineRunningLocked(forceSessionActivate: forceRebuild || !hadHealthyRunningEngine),
           let node = playerNode else {
+      needsEngineRebuild = true
+      isPlaying = false
+      onStateChanged(playerId, false, "engine_start_failed")
       return false
     }
 
-    // Nếu engine vừa khởi động lại sau khi dừng/đổi cấu hình CoreAudio,
-    // hủy và schedule lại segment để không bao giờ phát node rỗng (mất tiếng).
-    if !wasRunning {
+    // Nếu engine vừa dựng lại hoặc khởi động lại sau khi dừng/đổi cấu hình CoreAudio,
+    // hủy, reset DSP và schedule lại segment để không bao giờ phát node rỗng (mất tiếng).
+    if !hadHealthyRunningEngine {
       scheduleToken &+= 1
       node.stop()
+      timePitch?.reset()
+      equalizer?.reset()
       hasScheduledSegment = false
     }
 
@@ -1618,8 +1864,16 @@ private final class IosTtsAudioPlayer {
     if !hasScheduledSegment {
       scheduleFromCurrentFrameLocked()
     }
+    if isCompleted {
+      isPlaying = false
+      onStateChanged(playerId, false, nil)
+      return false
+    }
 
     applyEffectsLocked()
+    if let eng = engine, abs(eng.mainMixerNode.outputVolume - 1.0) > 0.001 {
+      eng.mainMixerNode.outputVolume = 1.0
+    }
     if abs(node.volume - volume) > 0.001 {
       node.volume = volume
     }
@@ -1627,30 +1881,38 @@ private final class IosTtsAudioPlayer {
     isPlaying = true
     isPaused = false
     pausedFrame = nil
+    wasPlayingBeforeInterruption = false
+    markPlaybackStartedLocked()
     return true
   }
 
   func pauseLocked() -> Bool {
     guard !disposed else { return false }
+    wasPlayingBeforeInterruption = false
     if isPlaying {
       pausedFrame = currentFrameLocked()
       playerNode?.pause()
     }
     isPlaying = false
     isPaused = true
+    resetRenderTrackingLocked()
     return true
   }
 
   func stopLocked() -> Bool {
     guard !disposed else { return true }
+    wasPlayingBeforeInterruption = false
     scheduleToken &+= 1
     playerNode?.stop()
+    timePitch?.reset()
+    equalizer?.reset()
     hasScheduledSegment = false
     seekFrame = leadingTrimFrame
     pausedFrame = nil
     isPlaying = false
     isPaused = false
     isCompleted = false
+    resetRenderTrackingLocked()
     return true
   }
 
@@ -1667,16 +1929,29 @@ private final class IosTtsAudioPlayer {
     let wasPlaying = isPlaying
     scheduleToken &+= 1
     playerNode?.stop()
+    timePitch?.reset()
+    equalizer?.reset()
     hasScheduledSegment = false
     scheduleFromCurrentFrameLocked()
 
-    if wasPlaying, ensureEngineRunningLocked() {
-      if !hasScheduledSegment {
-        scheduleFromCurrentFrameLocked()
+    if wasPlaying {
+      if ensureEngineRunningLocked(forceSessionActivate: needsEngineRebuild) {
+        if !hasScheduledSegment {
+          scheduleFromCurrentFrameLocked()
+        }
+        applyEffectsLocked()
+        playerNode?.volume = volume
+        playerNode?.play()
+        isPlaying = true
+        isPaused = false
+        markPlaybackStartedLocked()
+      } else {
+        needsEngineRebuild = true
+        isPlaying = false
+        resetRenderTrackingLocked()
+        onStateChanged(playerId, false, "seek_engine_start_failed")
+        return false
       }
-      playerNode?.play()
-      isPlaying = true
-      isPaused = false
     }
     return true
   }
@@ -1718,12 +1993,156 @@ private final class IosTtsAudioPlayer {
     return currentPositionMsLocked(sampleRate: file.processingFormat.sampleRate)
   }
 
+  func recoverEngineLocked(forceRebuild: Bool) -> Bool {
+    guard !disposed else { return false }
+    wasPlayingBeforeInterruption = false
+    let wasPlaying = isPlaying
+    let stalled = wasPlaying && isRenderStalledLocked()
+    let sessionClobbered = isAudioSessionClobbered(AVAudioSession.sharedInstance())
+    let engineNotRunning = engine != nil && !(engine?.isRunning ?? false)
+    let shouldRebuild = forceRebuild || needsEngineRebuild || stalled || engineNotRunning
+
+    if !shouldRebuild {
+      if wasPlaying && sessionClobbered {
+        configureAudioSessionLocked(forceActivate: true)
+      }
+      if let eng = engine, abs(eng.mainMixerNode.outputVolume - 1.0) > 0.001 {
+        eng.mainMixerNode.outputVolume = 1.0
+      }
+      return true
+    }
+
+    let resumeFrame = wasPlaying ? currentFrameLocked() : seekFrame
+    scheduleToken &+= 1
+    hasScheduledSegment = false
+    isPlaying = false
+    pausedFrame = nil
+    resetRenderTrackingLocked()
+
+    guard let file = audioFile else {
+      teardownEngineLocked()
+      needsEngineRebuild = false
+      return true
+    }
+
+    seekFrame = min(max(leadingTrimFrame, resumeFrame), max(leadingTrimFrame, totalFrames))
+    configureAudioSessionLocked(forceActivate: true)
+    guard setupEngineIfNeededLocked(format: file.processingFormat, forceRebuild: true) else {
+      needsEngineRebuild = true
+      onStateChanged(playerId, false, "recover_setup_failed")
+      return false
+    }
+    needsEngineRebuild = false
+    guard ensureEngineRunningLocked(forceSessionActivate: true) else {
+      needsEngineRebuild = true
+      onStateChanged(playerId, false, "recover_start_failed")
+      return false
+    }
+    if seekFrame < totalFrames {
+      scheduleFromCurrentFrameLocked()
+    }
+    onStateChanged(playerId, false, nil)
+    return engine?.isRunning ?? false
+  }
+
+  func recoverAfterSessionEventLocked(
+    reason: String,
+    forceRebuild: Bool,
+    forceResumePaused: Bool = false
+  ) {
+    guard !disposed else { return }
+    let shouldResume = isPlaying || forceResumePaused
+    // Không tự chiếm lại AVAudioSession khi slot đang nghỉ/đã tắt (tránh tranh chấp micro trợ lý AI).
+    guard shouldResume else {
+      if forceRebuild || (engine != nil && !(engine?.isRunning ?? false)) {
+        needsEngineRebuild = true
+      }
+      return
+    }
+    guard let file = audioFile else {
+      isPlaying = false
+      resetRenderTrackingLocked()
+      onStateChanged(playerId, false, "\(reason)_no_audio_file")
+      return
+    }
+
+    let resumeFrame = (isPaused ? pausedFrame : nil) ?? currentFrameLocked()
+    if resumeFrame >= totalFrames {
+      scheduleToken &+= 1
+      hasScheduledSegment = false
+      isPlaying = false
+      isPaused = false
+      isCompleted = true
+      pausedFrame = nil
+      seekFrame = totalFrames
+      resetRenderTrackingLocked()
+      onCompleted(playerId)
+      return
+    }
+
+    let stalled = isPlaying && isRenderStalledLocked()
+    let sessionClobbered = isAudioSessionClobbered(AVAudioSession.sharedInstance())
+    let engineNotRunning = !(engine?.isRunning ?? false)
+    if !forceRebuild && !needsEngineRebuild && !stalled && !sessionClobbered && !engineNotRunning && isPlaying && hasScheduledSegment {
+      return
+    }
+
+    seekFrame = max(leadingTrimFrame, resumeFrame)
+    pausedFrame = nil
+    isCompleted = false
+    scheduleToken &+= 1
+    playerNode?.stop()
+    timePitch?.reset()
+    equalizer?.reset()
+    hasScheduledSegment = false
+
+    let doRebuild = forceRebuild || needsEngineRebuild || stalled || engine == nil
+    configureAudioSessionLocked(forceActivate: true)
+    guard setupEngineIfNeededLocked(format: file.processingFormat, forceRebuild: doRebuild) else {
+      needsEngineRebuild = true
+      isPlaying = false
+      resetRenderTrackingLocked()
+      onStateChanged(playerId, false, "\(reason)_setup_failed")
+      return
+    }
+    needsEngineRebuild = false
+    guard ensureEngineRunningLocked(forceSessionActivate: true), let node = playerNode else {
+      needsEngineRebuild = true
+      isPlaying = false
+      resetRenderTrackingLocked()
+      onStateChanged(playerId, false, "\(reason)_start_failed")
+      return
+    }
+
+    if !hasScheduledSegment {
+      scheduleFromCurrentFrameLocked()
+    }
+    if isCompleted {
+      isPlaying = false
+      resetRenderTrackingLocked()
+      onCompleted(playerId)
+      return
+    }
+    applyEffectsLocked()
+    if abs(node.volume - volume) > 0.001 {
+      node.volume = volume
+    }
+    node.play()
+    isPlaying = true
+    isPaused = false
+    markPlaybackStartedLocked()
+    onStateChanged(playerId, true, nil)
+  }
+
   func disposeLocked() {
     guard !disposed else { return }
     disposed = true
     isPlaying = false
     isPaused = false
+    wasPlayingBeforeInterruption = false
     scheduleToken &+= 1
+    resetRenderTrackingLocked()
+    unregisterSessionObservers()
     teardownEngineLocked()
     audioFile = nil
   }
@@ -1736,11 +2155,8 @@ private final class IosTtsAudioPlayer {
       return pf
     }
     var currentFrame = seekFrame
-    if let node = playerNode,
-       hasScheduledSegment,
-       let renderTime = node.lastRenderTime,
-       let playerTime = node.playerTime(forNodeTime: renderTime) {
-      currentFrame = min(totalFrames, seekFrame + max(0, playerTime.sampleTime))
+    if let sampleTime = updateRenderProgressLocked() {
+      currentFrame = min(totalFrames, seekFrame + max(0, sampleTime))
     }
     return currentFrame
   }
@@ -1780,7 +2196,9 @@ private final class IosTtsAudioPlayer {
         self.isPaused = false
         self.isCompleted = true
         self.hasScheduledSegment = false
+        self.wasPlayingBeforeInterruption = false
         self.seekFrame = self.totalFrames
+        self.resetRenderTrackingLocked()
         self.onCompleted(self.playerId)
       }
     }
@@ -1825,6 +2243,7 @@ private final class IosTtsAudioPlayer {
     eng.connect(node, to: tp, format: format)
     eng.connect(tp, to: eq, format: format)
     eng.connect(eq, to: eng.mainMixerNode, format: format)
+    eng.mainMixerNode.outputVolume = 1.0
 
     node.volume = volume
 
@@ -1841,17 +2260,19 @@ private final class IosTtsAudioPlayer {
           self.seekFrame = self.currentFrameLocked()
         }
         // Khi CoreAudio đổi cấu hình, AVAudioEngine tự dừng và xóa các segment đã nạp.
-        // Luôn reset hasScheduledSegment = false để lần phát kế tiếp (hoặc resume) không phát node rỗng.
+        // Đánh dấu needsEngineRebuild để dựng lại engine sạch (tránh AVAudioUnitTimePitch/mixer kẹt im lặng).
         self.scheduleToken &+= 1
         self.playerNode?.stop()
+        self.timePitch?.reset()
+        self.equalizer?.reset()
         self.hasScheduledSegment = false
+        self.needsEngineRebuild = true
         guard wasPlaying else { return }
-        if self.ensureEngineRunningLocked() {
-          self.scheduleFromCurrentFrameLocked()
-          self.playerNode?.play()
-        } else {
-          self.isPlaying = false
-        }
+        self.recoverAfterSessionEventLocked(
+          reason: "config_change",
+          forceRebuild: true,
+          forceResumePaused: false
+        )
       }
     }
 
@@ -1865,21 +2286,27 @@ private final class IosTtsAudioPlayer {
     return true
   }
 
+  private func configureAudioSessionLocked(forceActivate: Bool = false) {
+    let session = AVAudioSession.sharedInstance()
+    let needsCategory = isAudioSessionClobbered(session)
+    if !needsCategory && !forceActivate {
+      return
+    }
+    do {
+      if needsCategory {
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+      }
+      try session.setActive(true)
+    } catch {
+      print("[IosTtsAudioPlayer] AVAudioSession error: \(error)")
+    }
+  }
+
   @discardableResult
-  private func ensureEngineRunningLocked() -> Bool {
+  private func ensureEngineRunningLocked(forceSessionActivate: Bool = false) -> Bool {
     guard let eng = engine else { return false }
 
-    // Tránh spam setCategory/setActive mỗi câu khi session đã ở `.playback` để không làm khựng libmpv;
-    // nhưng nếu engine.start() thất bại thì tự động kích hoạt lại AVAudioSession và dựng lại engine để không bao giờ mất tiếng.
-    let session = AVAudioSession.sharedInstance()
-    if session.category != .playback {
-      do {
-        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try session.setActive(true)
-      } catch {
-        print("[IosTtsAudioPlayer] AVAudioSession error: \(error)")
-      }
-    }
+    configureAudioSessionLocked(forceActivate: forceSessionActivate)
 
     if eng.isRunning {
       return true
@@ -1891,12 +2318,7 @@ private final class IosTtsAudioPlayer {
       return eng.isRunning
     } catch {
       print("[IosTtsAudioPlayer] engine.start error, recovering session/engine: \(error)")
-      do {
-        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try session.setActive(true)
-      } catch {
-        print("[IosTtsAudioPlayer] AVAudioSession recovery error: \(error)")
-      }
+      configureAudioSessionLocked(forceActivate: true)
       guard let format = audioFile?.processingFormat ?? engineFormat,
             setupEngineIfNeededLocked(format: format, forceRebuild: true),
             let rebuilt = engine else {
@@ -1920,6 +2342,7 @@ private final class IosTtsAudioPlayer {
     }
     playerNode?.stop()
     engine?.stop()
+    engine?.reset()
     engine = nil
     playerNode = nil
     timePitch = nil

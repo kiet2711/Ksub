@@ -31,7 +31,12 @@ class VoicePreviewHelper {
   static const String defaultPreviewText =
       'Xin chào, đây là bản nghe thử giọng đọc lồng tiếng tiếng Việt.';
 
-  final AudioPlayer _player = AudioPlayer();
+  final AudioPlayer _player = (!kIsWeb && Platform.isIOS)
+      ? AudioPlayer(
+          handleInterruptions: false,
+          handleAudioSessionActivation: false,
+        )
+      : AudioPlayer();
   final ValueNotifier<VoicePreviewState> stateNotifier =
       ValueNotifier<VoicePreviewState>(const VoicePreviewState());
 
