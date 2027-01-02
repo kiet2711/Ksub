@@ -237,7 +237,7 @@ void main() {
 
         final verticalScrollable = find.byType(Scrollable).first;
         await tester.scrollUntilVisible(
-          find.text('https://github.com/kiet2711/app_dich_video'),
+          find.text('https://github.com/kiet2711/Ksub'),
           250,
           scrollable: verticalScrollable,
         );
@@ -245,7 +245,7 @@ void main() {
 
         expect(find.text('kiet2711'), findsOneWidget);
         expect(
-          find.text('https://github.com/kiet2711/app_dich_video'),
+          find.text('https://github.com/kiet2711/Ksub'),
           findsOneWidget,
         );
         expect(find.text('Sao chép link Repo'), findsNothing);
@@ -257,13 +257,13 @@ void main() {
         expect(copiedText, 'kiet2711');
 
         await tester.ensureVisible(
-          find.text('https://github.com/kiet2711/app_dich_video'),
+          find.text('https://github.com/kiet2711/Ksub'),
         );
         await tester.tap(
-          find.text('https://github.com/kiet2711/app_dich_video'),
+          find.text('https://github.com/kiet2711/Ksub'),
         );
         await tester.pump();
-        expect(copiedText, 'https://github.com/kiet2711/app_dich_video');
+        expect(copiedText, 'https://github.com/kiet2711/Ksub');
 
         expect(tester.takeException(), isNull);
       },
