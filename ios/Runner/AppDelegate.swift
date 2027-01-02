@@ -1591,7 +1591,7 @@ private final class IosTtsAudioPlayer {
             self.needsEngineRebuild = true
             self.resetRenderTrackingLocked()
             self.onStateChanged(self.playerId, false, nil)
-          } else if self.engine != nil {
+          } else if self.engine != nil && !(self.engine?.isRunning ?? false) {
             self.needsEngineRebuild = true
           }
         case .ended:
@@ -1600,7 +1600,9 @@ private final class IosTtsAudioPlayer {
           } ?? true
           let autoResume = self.wasPlayingBeforeInterruption && shouldResume
           self.wasPlayingBeforeInterruption = false
-          self.needsEngineRebuild = true
+          if autoResume || (self.engine != nil && !(self.engine?.isRunning ?? false)) {
+            self.needsEngineRebuild = true
+          }
           guard autoResume, self.isPaused, self.audioFile != nil else { return }
           self.recoverAfterSessionEventLocked(
             reason: "interruption_ended",
@@ -1632,10 +1634,12 @@ private final class IosTtsAudioPlayer {
           || reason == .routeConfigurationChange
           || (reason == .categoryChange && categoryClobbered)
         guard relevant else { return }
-        let forceRebuild = reason == .newDeviceAvailable
-          || reason == .oldDeviceUnavailable
-          || reason == .wakeFromSleep
-          || reason == .routeConfigurationChange
+        let forceRebuild = self.isPlaying && (
+          reason == .newDeviceAvailable
+            || reason == .oldDeviceUnavailable
+            || reason == .wakeFromSleep
+            || reason == .routeConfigurationChange
+        )
         self.recoverAfterSessionEventLocked(
           reason: "route_change",
           forceRebuild: forceRebuild
@@ -1794,8 +1798,6 @@ private final class IosTtsAudioPlayer {
 
       scheduleToken &+= 1
       playerNode?.stop()
-      timePitch?.reset()
-      equalizer?.reset()
       hasScheduledSegment = false
       isPlaying = false
       isPaused = false
@@ -1837,7 +1839,7 @@ private final class IosTtsAudioPlayer {
       return false
     }
     needsEngineRebuild = false
-    guard ensureEngineRunningLocked(forceSessionActivate: forceRebuild || !hadHealthyRunningEngine),
+    guard ensureEngineRunningLocked(forceSessionActivate: forceRebuild),
           let node = playerNode else {
       needsEngineRebuild = true
       isPlaying = false
@@ -1846,12 +1848,10 @@ private final class IosTtsAudioPlayer {
     }
 
     // Nếu engine vừa dựng lại hoặc khởi động lại sau khi dừng/đổi cấu hình CoreAudio,
-    // hủy, reset DSP và schedule lại segment để không bao giờ phát node rỗng (mất tiếng).
+    // hủy và schedule lại segment để không bao giờ phát node rỗng (mất tiếng).
     if !hadHealthyRunningEngine {
       scheduleToken &+= 1
       node.stop()
-      timePitch?.reset()
-      equalizer?.reset()
       hasScheduledSegment = false
     }
 
@@ -1904,8 +1904,6 @@ private final class IosTtsAudioPlayer {
     wasPlayingBeforeInterruption = false
     scheduleToken &+= 1
     playerNode?.stop()
-    timePitch?.reset()
-    equalizer?.reset()
     hasScheduledSegment = false
     seekFrame = leadingTrimFrame
     pausedFrame = nil
@@ -1929,8 +1927,6 @@ private final class IosTtsAudioPlayer {
     let wasPlaying = isPlaying
     scheduleToken &+= 1
     playerNode?.stop()
-    timePitch?.reset()
-    equalizer?.reset()
     hasScheduledSegment = false
     scheduleFromCurrentFrameLocked()
 

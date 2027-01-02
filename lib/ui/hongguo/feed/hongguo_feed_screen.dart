@@ -1822,15 +1822,7 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
           ? (_settings?.originalVideoVolume ?? 0.25)
           : 1.0;
 
-      if (readyTtsDoc != null && _ttsScheduler != null) {
-        _ttsScheduler!.setDocument(readyTtsDoc);
-        unawaited(
-          _ttsScheduler!.warmUp(
-            _pendingInitialSeekMs ??
-                preparedController.value.position.inMilliseconds,
-          ),
-        );
-      }
+      final targetTtsSeekMs = _pendingInitialSeekMs;
 
       await preparedController.unmuteAndPlay(
         rate: _playbackSpeed,
@@ -1861,6 +1853,34 @@ class _HongguoFeedScreenState extends State<HongguoFeedScreen>
             preparedController.player.seek(Duration(milliseconds: seekMs)),
           );
         }
+      }
+
+      // Nhường 1 nhịp (~90ms) để libmpv/ao_audiounit khởi động mượt rồi mới nạp/bật lồng tiếng
+      // (trong ngưỡng lateStartToleranceMs = 100ms nên câu đầu giây 0 vẫn phát trọn vẹn).
+      if (readyTtsDoc != null && _ttsScheduler != null) {
+        unawaited(
+          Future<void>.delayed(const Duration(milliseconds: 90), () {
+            if (!_isTtsActive ||
+                _isManuallyPaused ||
+                _ttsScheduler == null ||
+                !_isActivationCurrent(
+                  requestId: requestId,
+                  feedGeneration: feedGeneration,
+                  mediaKey: mediaKey,
+                )) {
+              return;
+            }
+            if (!identical(_ttsScheduler!.currentDocument, readyTtsDoc)) {
+              _ttsScheduler!.setDocument(readyTtsDoc);
+              unawaited(
+                _ttsScheduler!.warmUp(
+                  targetTtsSeekMs ??
+                      preparedController.value.position.inMilliseconds,
+                ),
+              );
+            }
+          }),
+        );
       }
 
       // Nhường 240ms để video chính ổn định hoàn toàn và chỉ chạy tác vụ nền nặng
